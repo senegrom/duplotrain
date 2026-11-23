@@ -222,6 +222,135 @@ test("fitting keeps to the zoom range, so zooming out never zooms in", () => {
   assert.equal(e.run("view.scale"), 0.08);
 });
 
+test("fitting frames the track under the toolbar that lies over the canvas", () => {
+  // On a phone the toolbar wraps to two rows of buttons over the top of the canvas:
+  // an arrow fitted under them could not be tapped at its tip.
+  const e = editor();
+  const cross = "[{lines: [[[-500, 0], [500, 0]], [[0, -400], [0, 400]]]}]";
+  e.run(`fitView(${cross})`);
+  assert.deepEqual(Array.from(e.run("worldToScreen(0, 0)")), [250, 250]);  // nothing covered
+  const whole = e.run("view.scale");
+  Object.assign(e.el("toolbar"), {offsetTop: 10, offsetHeight: 94});
+  e.run(`fitView(${cross})`);
+  // The 396 px left under the toolbar hold the track's 800 mm and the margin around it.
+  assert.equal(e.run("view.scale"), 396 / 980);
+  assert.ok(e.run("view.scale") < whole);
+  assert.deepEqual(Array.from(e.run("worldToScreen(0, 0)")), [250, 104 + 396 / 2]);
+  assert.ok(e.run("worldToScreen(0, 400)[1]") > 104 + 30);  // an arrow's length clear of it
+  // A toolbar over most of a small canvas leaves the track half of it at least.
+  e.el("toolbar").offsetHeight = 470;
+  e.run(`fitView(${cross})`);
+  assert.equal(e.run("view.scale"), 250 / 980);
+});
+
+test("a road plate is painted, and picked, to its full length", () => {
+  // The plate lies 16 mm past each end of its track: the canvas shows what Check
+  // layout checks, a rim beyond either end, and the rails end where the track does.
+  const e = editor();
+  const plate = {name: "level crossing", width: 160, overhang: 16, ports: [], stone_marks: [],
+    lines: [[[0, 0, 0], [64, 0, 0], [128, 0, 0]]], mid: [64, 0]};
+  const plain = {...plate, name: "wide track", overhang: undefined};
+  e.context.pieces = [plate, plain];
+  const spans = e.run(`pieces.map(piece => {
+    const segments = drawingSegments([piece]);
+    const xs = segments.flatMap(s => s.edge.map(p => p[0]));
+    const rails = segments.flatMap(s => s.rails.flat().map(p => p[0]));
+    const track = segments.filter(s => !s.rim);
+    return [Math.min(...xs), Math.max(...xs), Math.min(...rails), Math.max(...rails),
+            Math.min(...track.map(s => s.a[0])), Math.max(...track.map(s => s.b[0])),
+            track.length, segments.length - track.length];
+  })`);
+  assert.deepEqual(Array.from(spans[0]), [-16, 144, 0, 128, 0, 128, 2, 2]);
+  assert.deepEqual(Array.from(spans[1]), [0, 128, 0, 128, 0, 128, 2, 0]);
+  // Each rim is a quad of the plate's width, wound as the track's own quads are.
+  const quads = Array.from(e.run("drawingSegments([pieces[0]]).map(s => s.edge.map(p => [p[0], p[1]]))"),
+    quad => Array.from(quad, p => Array.from(p)));
+  const turn = quad => quad.reduce((sum, [x, y], i) => {
+    const [nx, ny] = quad[(i + 1) % quad.length]; return sum + x * ny - nx * y; }, 0);
+  assert.deepEqual(quads.map(turn).map(Math.sign), [-1, -1, -1, -1]);
+  assert.deepEqual(quads.filter(quad => quad.some(([x]) => x < 0 || x > 128))
+    .map(quad => [Math.min(...quad.map(p => p[0])), Math.max(...quad.map(p => p[0])),
+                  Math.min(...quad.map(p => p[1])), Math.max(...quad.map(p => p[1]))]),
+    [[-16, 0, -80, 80], [128, 144, -80, 80]]);
+  // A tap on the overhang lands on the plate's paint, not beside it.
+  e.run("S = {...S, layout: {...S.layout, placements: [pieces[0]]}}; view = {x: 64, y: 0, scale: 1}");
+  const [sx, sy] = e.run("worldToScreen(-10, 40)");
+  assert.deepEqual(Array.from(e.run(`placementsAt(${sx}, ${sy})`), hit => hit.painted), [true]);
+  const [ox, oy] = e.run("worldToScreen(-30, 40)");
+  assert.deepEqual(Array.from(e.run(`placementsAt(${ox}, ${oy})`), hit => hit.painted), [false]);
+});
+
+test("fitting frames the track above the hint that lies over the foot of the canvas", () => {
+  // On a phone the hint wraps to two lines across the canvas's foot: track fitted
+  // under it shows through its text at a fifth of its contrast.
+  const e = editor();
+  const cross = "[{lines: [[[-500, 0], [500, 0]], [[0, -400], [0, 400]]]}]";
+  Object.assign(e.el("toolbar"), {offsetTop: 10, offsetHeight: 94});
+  Object.assign(e.el("hint"), {offsetTop: 449, offsetHeight: 41});  // 10 px above the foot
+  e.run(`fitView(${cross})`);
+  // 345 px show between the toolbar and the hint, for 800 mm and the margin around it.
+  assert.equal(e.run("view.scale"), 345 / 980);
+  assert.deepEqual(Array.from(e.run("worldToScreen(0, 0)")), [250, 104 + 345 / 2]);
+  assert.ok(e.run("worldToScreen(0, -400)[1]") < 449 - 30);  // an arrow's length clear of it
+  assert.ok(e.run("worldToScreen(0, 400)[1]") > 104 + 30);
+  // A hint not laid out (no box) covers nothing, and one over most of a small canvas
+  // leaves the track half of what the toolbar left.
+  Object.assign(e.el("hint"), {offsetTop: 0, offsetHeight: 0});
+  e.run(`fitView(${cross})`);
+  assert.equal(e.run("view.scale"), 396 / 980);
+  Object.assign(e.el("hint"), {offsetTop: 150, offsetHeight: 340});
+  e.run(`fitView(${cross})`);
+  assert.equal(e.run("view.scale"), 198 / 980);
+  assert.deepEqual(Array.from(e.run("worldToScreen(0, 0)")), [250, 104 + 198 / 2]);
+});
+
+test("a track too tall for the band takes the hint's strip back before it goes under the toolbar", () => {
+  // The hint shows the track through and lets taps pass; the toolbar does neither.
+  const e = editor();
+  Object.assign(e.el("toolbar"), {offsetTop: 10, offsetHeight: 94});
+  Object.assign(e.el("hint"), {offsetTop: 449, offsetHeight: 41});
+  const column = tall => `[{lines: [[[0, 0], [0, ${tall}]]]}]`;
+  // 3,862 mm fill the 345 px between toolbar and hint at the smallest zoom.
+  e.run(`fitView(${column(3800)})`);
+  assert.ok(e.run("view.scale") > 0.08);
+  assert.ok(e.run("worldToScreen(0, 0)[1]") + 16 <= 449);
+  // 4,200 mm need 372 px: 27 of the hint's 51 go back to the track, which then fits
+  // at the smallest zoom, its arrows clear of the toolbar and above what is left.
+  e.run(`fitView(${column(4200)})`);
+  assert.equal(e.run("view.scale"), 0.08);
+  const [, foot] = e.run("worldToScreen(0, 0)"), [, head] = e.run("worldToScreen(0, 4200)");
+  assert.ok(Math.abs(head - 16 - 2 - 104) < 1e-9, `the top arrow ends at the toolbar's edge: ${head}`);
+  assert.ok(Math.abs(foot + 16 + 2 - 476) < 1e-9, `the bottom one where the frame does: ${foot}`);
+  // 5,000 mm fit in nothing: the whole hint is given back, and only then does the
+  // track go under the toolbar, centred in what shows below it.
+  e.run(`fitView(${column(5000)})`);
+  assert.equal(e.run("view.scale"), 0.08);
+  assert.deepEqual(Array.from(e.run("worldToScreen(0, 2500)")), [250, 104 + 396 / 2]);
+});
+
+test("fitting leaves every arrow on the canvas and clear of the toolbar, however far it zooms out", () => {
+  // An arrow reaches a fixed 16 px beyond its end when zoomed far out, more than the
+  // 90 mm around the track then come to: the margin is never less than that arrow.
+  const e = editor();
+  Object.assign(e.el("toolbar"), {offsetTop: 10, offsetHeight: 94});
+  for (const [width, height] of [[100, 3000], [3000, 100], [2500, 2500], [0, 4000], [4000, 0]]) {
+    e.run(`fitView([{lines: [[[0, 0], [${width}, 0]], [[0, 0], [0, ${height}]]]}])`);
+    const scale = e.run("view.scale"), reach = e.run("arrowLength()");
+    assert.ok(scale < 16 / 90, `zoomed far out for ${width} x ${height}`);
+    const [left, bottom] = e.run("worldToScreen(0, 0)");
+    const [right, top] = e.run(`worldToScreen(${width}, ${height})`);
+    assert.ok(top - reach > 104, `the top arrow of ${width} x ${height} clears the toolbar`);
+    assert.ok(bottom + reach < 500 && left - reach > 0 && right + reach < 500,
+      `${width} x ${height} keeps its arrows on the canvas`);
+  }
+  // Zoomed in further, the 90 mm are the wider margin and stay the rule.
+  e.run("fitView([{lines: [[[0, 0], [1000, 0]], [[0, 0], [0, 800]]]}])");
+  assert.equal(e.run("view.scale"), 396 / 980);
+  // A track with no width asks no arrow margin of the scale, whatever the canvas.
+  e.run("canvas.clientWidth = 36; fitView([{lines: [[[0, 0], [0, 400]]]}])");
+  assert.equal(e.run("view.scale"), 36 / 180);
+});
+
 test("a paint keeps the canvas store at its CSS size times the pixel ratio", () => {
   const e = editor();
   e.context.devicePixelRatio = 2;
@@ -289,6 +418,12 @@ test("track colours count height from the lowest track: a layout raised or lower
   assert.deepEqual(begun.filter(([name]) => name === "fill").map(([, fill]) => fill),
     ["rgb(185,190,196)", "rgb(214,164,76)"]);
   for (const dz of [76.8, -76.8]) assert.deepEqual(painted(dz), begun);
+});
+
+test("track above the highest colour stop keeps that stop's colour", () => {
+  // Six crests up (460.8 mm) is the last stop: anything higher paints as it does.
+  const h = harness({state: scene([])});
+  for (const z of [460.8, 461, 1000]) assert.equal(h.run(`elevColor(${z})`), "rgb(225,230,238)");
 });
 
 test("a joint warning gives the height difference and heading error of the joint that is off", () => {

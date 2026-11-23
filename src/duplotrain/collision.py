@@ -1,7 +1,8 @@
 """Overlap detection between placed pieces.
 
-Each placement contributes the sampled centrelines of its paths; two placements clash
-when any two of their sample points come closer than the sum of their half-widths
+Each placement contributes discs: the sampled centrelines of its paths, with half the
+piece's width for their radius (``PieceType.body_points`` and ``body_radius``). Two
+placements clash when any two of their discs come closer than the sum of their radii
 (minus a small margin so that exactly-touching parallel tracks stay legal -- sidings
 laid side by side are a feature, not a collision).
 
@@ -18,6 +19,10 @@ road plate overhangs its connectors by 16 mm) -- the disc model cannot tell a le
 plate-over-plain-track join from an illegal plate-over-plate one.  That constraint is
 therefore enforced at link level instead: pieces declare an ``end_overhang`` and two
 overhanging ends refuse to mate (see ``PieceType.end_overhang`` and ``Layout.join``).
+Such a body is sampled across its width, with its overhang for the radius, so that its
+discs end where it does: half the plate's width past each connector would claim 64 mm
+of floor the plate does not cover. Smaller discs fill its corners, a second cloud of
+the placement that an overlap audit checks with the first (``Placement.body_clouds``).
 """
 
 from __future__ import annotations

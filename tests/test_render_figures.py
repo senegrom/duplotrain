@@ -141,8 +141,9 @@ def test_climbing_track_is_cut_between_its_sleepers_and_flat_track_stays_whole()
     assert len(ramp) == 10 and all(len(chunk[4]) == 1 for chunk in ramp)
     assert len(ramp[0][2]) == len(ramp[-1][2]) == 3
     assert all(len(chunk[2]) == 2 for chunk in ramp[1:-1])
-    heights = [chunk[0] for chunk in ramp]
+    heights = [height for (height, _after), *_rest in ramp]
     assert heights == sorted(heights) and 0 < heights[0] < heights[-1] < 57.6
+    assert all(chunk[0][1] == 0 for chunk in [straight, *ramp])
     # The deck is tinted finer than it is cut: about every 18 mm.
     tints = [tint for chunk in ramp for tint, _deck in chunk[1]]
     assert tints == sorted(tints) and len(tints) >= 18
@@ -154,6 +155,170 @@ def test_climbing_track_is_cut_between_its_sleepers_and_flat_track_stays_whole()
             assert x - min(xs) >= 10
         if index < len(ramp) - 1:
             assert max(xs) - x >= 10
+
+
+def test_a_road_plate_is_drawn_to_its_full_length():
+    # The plate lies 16 mm past each end of its 128 mm of track: the picture shows the
+    # 160 x 160 mm that an overlap check judges, and the rails end where the track does.
+    from matplotlib.collections import LineCollection, PolyCollection
+    from matplotlib.figure import Figure
+
+    catalog = default_catalog()
+    for heading, corners in ((0, [(-16, -80), (-16, 80), (144, -80), (144, 80)]),
+                             (6, [(-80, -16), (-80, 144), (80, -16), (80, 144)])):
+        layout = Layout((Placement(catalog["level_crossing"], Pose.make(heading=heading)),))
+        ax = Figure().subplots()
+        render_layout(layout, ax=ax)
+        [decks] = [c for c in ax.collections if isinstance(c, PolyCollection)]
+        [deck] = decks.get_paths()
+        outline = {(round(float(x), 6), round(float(y), 6)) for x, y in deck.vertices}
+        assert set(corners) <= outline
+        xs, ys = zip(*outline, strict=True)
+        assert (min(xs), max(xs), min(ys), max(ys)) == (
+            corners[0][0], corners[-1][0], corners[0][1], corners[-1][1])
+        edge, _sleepers, rails = [c for c in ax.collections if isinstance(c, LineCollection)]
+        along = [round(float(v[heading // 6]), 6) for segment in rails.get_segments()
+                 for v in segment]
+        assert (min(along), max(along)) == (0, 128)
+        # One line round the whole plate, and none across it where its track ends.
+        [around] = [[(round(float(x), 6), round(float(y), 6)) for x, y in line]
+                    for line in edge.get_segments()]
+        assert around[0] == around[-1] and set(corners) <= set(around)
+        assert set(around) == outline and edge.get_linewidths()[0] == 0.8
+    # Plain track is drawn from end to end, as before.
+    ax = Figure().subplots()
+    render_layout(build_chain([(catalog["straight"], 0, 1)]), ax=ax)
+    [decks] = [c for c in ax.collections if isinstance(c, PolyCollection)]
+    xs = [float(x) for x, _y in decks.get_paths()[0].vertices]
+    assert (min(xs), max(xs)) == (0, 128)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (0, 2, 1), (2, 1, 0)])
+def test_track_joined_to_a_road_plate_lies_on_its_rim(order):
+    # The plate reaches 16 mm under the end of the track joined to it. Whichever piece was
+    # laid first, that track's deck and rails run on to the joint, the plate's edge is
+    # no line across it, and the rim shows beside it in the plate's colour.
+    from duplotrain.render import BALLAST_EDGE
+
+    pieces = [placed("straight", 0, 0), placed("level_crossing", 128, 0),
+              placed("straight", 256, 0)]
+    pixel = raster(Layout([pieces[i] for i in order]), (60, 330, -75, 75), dpi=200)
+    deck = elevation_color(0)
+    for x in (114, 119, 124, 260, 265, 270):
+        for y in (GAUGE / 2, -GAUGE / 2):
+            assert off(pixel(x, y), RAIL) <= 12, (x, y)
+        assert off(pixel(x, 60), deck) <= 3
+    for x in (112, 272):  # the plate's own edges, across the neighbours' decks
+        assert off(pixel(x, 29.5), deck) <= 3, x
+        assert off(pixel(x, 60), BALLAST_EDGE) <= 40, x
+    for x in (128, 256):  # the neighbours' ends, drawn on the plate
+        assert off(pixel(x, 29.5), BALLAST_EDGE) <= 40, x
+    assert off(pixel(106, 60), deck) > 40  # floor beyond the rim
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_track_that_climbs_to_a_raised_road_plate_keeps_its_rails_to_the_joint(reverse):
+    # A slope reaches the plate's height only at the joint: ordered by height alone, the
+    # plate's rim would cover the slope's last rails. The rim keeps the plate's colour.
+    catalog = default_catalog()
+    chain = build_chain([(catalog["slope"], 0, 1), (catalog["level_crossing"], 0, 1),
+                         (catalog["slope"], 1, 0)])
+    plate = chain.placements[1]
+    (x0, y0), (x1, y1) = ((float(pose.x), float(pose.y))
+                          for pose in (plate.port_pose(0), plate.port_pose(1)))
+    assert y0 == y1 == 0 and x1 - x0 == 128 and float(plate.frame.z) == 5.6
+    pieces = list(chain.placements)
+    pixel = raster(Layout(pieces[::-1] if reverse else pieces),
+                   (x0 - 70, x1 + 70, -75, 75), dpi=200)
+    for x in (x0 - 13, x0 - 7, x0 - 3, x1 + 3, x1 + 7, x1 + 13):
+        for y in (GAUGE / 2, -GAUGE / 2):
+            assert off(pixel(x, y), RAIL) <= 12, (x, y)
+        assert off(pixel(x, 60), elevation_color(5.6)) <= 3
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("height", ["28/5", "56/5"])
+def test_a_road_plate_covers_lower_track_that_only_crosses_it(reverse, height):
+    # A plate one or two slight slopes up, across a ground straight, is the higher piece:
+    # it covers the straight's rail under its deck and the straight's sleeper under its
+    # rim, whichever was laid first. Only the pieces that meet a plate's end lie on its rim.
+    from fractions import Fraction
+
+    plate = placed("level_crossing", 0, 0, height)
+    colour = elevation_color(float(Fraction(height)))
+    for x, at in ((64, (64 + GAUGE / 2, 40)), (-8, (-8, 48))):
+        pieces = [plate, placed("straight", x, -64, 0, 6)]
+        pixel = raster(Layout(pieces[::-1] if reverse else pieces), (-60, 190, -90, 90), dpi=200)
+        assert off(pixel(*at), colour) <= 3, (x, at)
+
+
+def test_the_end_of_track_that_meets_a_road_plate_is_of_the_plates_height_and_drawn_after_it():
+    # *rims* are the ends of the layout's road plates, each with its height and how far
+    # the plate reaches past it.
+    catalog = default_catalog()
+    straight, ramp = (catalog[pid].all_centrelines(6.0) for pid in ("straight", "ramp"))
+
+    def bands(lines, *rims):
+        return [chunk[0] for chunk in _track_chunks(lines, 32, 0.0, rims)]
+
+    assert bands(straight) == [(0.0, 0)]
+    # A plate's end where the track ends, a joint's play off, or as far off as its rim reaches.
+    for rim in ((128.0, 0.0, 0.0, 16.0), (131.0, 2.0, 0.0, 16.0), (0.0, 16.0, 0.0, 16.0)):
+        assert bands(straight, rim) == [(0.0, 1)], rim
+    # The band is of the plate's own height: track that ends a hair lower is still drawn after it.
+    assert bands(straight, (128.0, 0.0, 0.04, 16.0)) == [(0.04, 1)]
+    # Between two plates a hair apart in height, after the higher one.
+    low, level = (128.0, 0.0, -0.04, 16.0), (0.0, 0.0, 0.0, 16.0)
+    assert bands(straight, low, level) == bands(straight, level, low) == [(0.0, 1)]
+    low, level = (0.0, 0.0, -0.04, 16.0), (128.0, 0.0, 0.0, 16.0)
+    assert bands(straight, low, level) == bands(straight, level, low) == [(0.0, 1)]
+    low, level = (128.0, 0.0, -0.04, 16.0), (130.0, 0.0, 0.0, 16.0)  # both at one end
+    assert bands(straight, low, level) == bands(straight, level, low) == [(0.0, 1)]
+    # Out of its reach, at another height, or a plate the track only crosses.
+    for rim in ((144.5, 0.0, 0.0, 16.0), (128.0, 0.0, 0.1, 16.0), (128.0, 0.0, 5.6, 16.0),
+                (64.0, 0.0, 0.0, 16.0)):
+        assert bands(straight, rim) == [(0.0, 0)], rim
+    # A climb that meets a plate at its top: its last piece is of the plate's height
+    # there, and the others keep their own.
+    *below, (top, after) = bands(ramp, (320.0, 0.0, 57.6, 16.0))
+    assert (top, after) == (pytest.approx(57.6), 1) and below == bands(ramp)[:-1]
+    # At its foot likewise; with a rim longer than a sleeper's spacing, two pieces lie on it.
+    assert bands(ramp, (0.0, 0.0, 0.0, 16.0)) == [(0.0, 1), *bands(ramp)[1:]]
+    assert bands(ramp, (0.0, 0.0, 0.0, 40.0)) == [(0.0, 1), (0.0, 1), *bands(ramp)[2:]]
+    # Of the plate's own height, where the climb's end is a hair off it.
+    assert bands(ramp, (0.0, 0.0, 0.04, 16.0)) == [(0.04, 1), *bands(ramp)[1:]]
+    assert bands(ramp, (320.0, 0.0, 57.56, 16.0)) == [*bands(ramp)[:-1], (57.56, 1)]
+    # A flat piece lies on a rim as a whole: a switch's other branch too, at its own end
+    # far from the plate. A climb beside it keeps its own bands.
+    left, right = catalog["switch"].all_centrelines(6.0)
+    assert bands([left, right], (*right[-1][:2], 0.0, 16.0)) == [(0.0, 1), (0.0, 1)]
+    assert bands([left, right], (*left[-1][:2], 0.0, 16.0)) == [(0.0, 1), (0.0, 1)]
+    assert bands([left, right], (*left[-1][:2], 5.6, 16.0)) == [(0.0, 0), (0.0, 0)]
+    assert bands([straight[0], ramp[0]], (128.0, 0.0, 0.0, 16.0)) == [(0.0, 1), *bands(ramp)]
+    assert bands([ramp[0], straight[0]], (320.0, 0.0, 57.6, 16.0))[-1] == (0.0, 0)
+    # A road plate itself lies on no rim: not on its own, not on another's, flat or climbing.
+    plate = catalog["level_crossing"].all_centrelines(6.0)
+    ends = ((0.0, 0.0, 0.0, 16.0), (128.0, 0.0, 0.0, 16.0))
+    assert [chunk[0] for chunk in _track_chunks(plate, 80, 16.0, ends)] == [(0.0, 0)]
+    top = ((320.0, 0.0, 57.6, 16.0),)
+    assert [chunk[0] for chunk in _track_chunks(ramp, 32, 16.0, top)] == bands(ramp)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("branch", [1, 2])
+def test_a_switch_keeps_both_branches_rails_with_a_road_plate_on_one(branch, reverse):
+    # The branch joined to the plate lies on its rim. Drawn in a band of its own, its deck
+    # covered the other branch's rails where the two overlap near the stem: the switch
+    # lies on the rim as a whole.
+    catalog = default_catalog()
+    chain = build_chain([(catalog["switch"], 0, branch), (catalog["level_crossing"], 0, 1)])
+    pieces = list(chain.placements)
+    pixel = raster(Layout(pieces[::-1] if reverse else pieces), (-20, 250, -75, 75), dpi=200)
+    side = 1 if branch == 2 else -1  # the other branch turns away to this side
+    for degrees in (8, 10, 12):  # along its outer rail, inside the joined branch's deck
+        t = math.radians(degrees)
+        x, y = (256 + GAUGE / 2) * math.sin(t), side * (256 - (256 + GAUGE / 2) * math.cos(t))
+        assert off(pixel(x, y), RAIL) <= 12, (degrees, x, y)
 
 
 def test_flat_track_draws_as_one_outlined_deck_per_path():
@@ -243,6 +408,27 @@ def test_heights_count_from_the_lowest_track_and_stand_clear_of_stones():
     render_layout(up.with_accessory(2, "stone_direction"), ax=ax)
     offsets = {text.get_text(): tuple(text.xyann) for text in ax.texts if text.get_text()}
     assert offsets["+77mm"] == (0, -12) and offsets["+29mm"] == (0, 0)
+
+
+def test_a_stone_is_drawn_where_it_is_clipped_and_stones_sharing_a_place_fan_out():
+    from matplotlib.figure import Figure
+
+    def drawn(heading):
+        layout = build_chain([(default_catalog()["straight"], 0, 1)],
+                             Pose.make(heading=heading))
+        for stone, at_port in (("stone_stop", 0), ("stone_direction", None), ("stone_horn", 1),
+                               ("stone_lights", None), ("stone_refuel", None)):
+            layout = layout.with_accessory(0, stone, at_port=at_port)
+        ax = Figure().subplots()
+        render_layout(layout, ax=ax)
+        return [(round(float(line.get_xdata()[0]), 2), round(float(line.get_ydata()[0]), 2))
+                for line in ax.lines if line.get_markersize() == 11]
+
+    # One stone by each face, on the track; the three at the midpoint side by side
+    # across it, none of them pushed off the track by the stones elsewhere.
+    assert drawn(0) == [(11.52, 0), (64, -30), (116.48, 0), (64, 0), (64, 30)]
+    # Across the track whichever way it runs: here it runs up the picture.
+    assert drawn(6) == [(0, 11.52), (30, 64), (0, 116.48), (0, 64), (-30, 64)]
 
 
 def test_track_on_slight_slopes_is_labelled_once_it_stands_a_brick_high():

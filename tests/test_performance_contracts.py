@@ -16,7 +16,7 @@ from duplotrain.gui import Session
 from duplotrain.layout import (
     Layout,
     Placement,
-    _centreline_points,
+    _body_points,
     _heading_trig,
     _local_footprint_bounds,
     _port_pose,
@@ -95,7 +95,7 @@ def test_all_shared_caches_are_bounded():
     assert _rotated_local_pose.cache_parameters()["maxsize"] == 2048
     assert _heading_trig.cache_parameters()["maxsize"] == 24
     assert _local_footprint_bounds.cache_parameters()["maxsize"] == 2048
-    assert _centreline_points.cache_parameters()["maxsize"] == 2048
+    assert _body_points.cache_parameters()["maxsize"] == 2048
     assert _cached_canonical_traversals.cache_parameters()["maxsize"] == 128
     assert _cached_port_landings.cache_parameters()["maxsize"] == 128
     assert _cached_mirror_traversals.cache_parameters()["maxsize"] == 128
@@ -157,13 +157,14 @@ def test_state_and_candidate_return_values_cannot_poison_later_responses(monkeyp
     session.attach("curve", 0, None)
     session.candidates = [Solution(layout=session.layout, steps=(), gap=0,
                                    exact=False, open_stubs=2, signature=())]
+    session._candidate_revision = session.revision
     expected = session.state()
     returned = session.state()
     returned["palette"][0]["variants"].clear()
     returned["layout"]["placements"][0]["ports"][0]["x"] = 1e9
     returned["layout"]["placements"][0]["lines"][0].clear()
-    returned["candidates"][0]["preview"]["placements"].clear()
-    returned["candidates"][0]["size_cm"].clear()
+    returned["search_job"]["candidates"][0]["preview"]["placements"].clear()
+    returned["search_job"]["candidates"][0]["size_cm"].clear()
     assert session.state() == expected
 
     calls = []
@@ -319,7 +320,7 @@ def test_cached_sample_clouds_are_bit_identical_and_immutable():
     for placement in layout:
         for spacing in (8.0, 10.0):
             flat = [p for line in placement.centrelines(spacing) for p in line]
-            cloud = placement.centreline_points(spacing)
+            cloud = placement.body_points(spacing)
             assert isinstance(cloud, tuple) and list(cloud) == flat
             assert all(a == b and str(a) == str(b) for a, b in zip(cloud, flat, strict=True))
-            assert placement.centreline_points(spacing) is cloud  # cached
+            assert placement.body_points(spacing) is cloud  # cached

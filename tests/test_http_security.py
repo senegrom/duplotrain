@@ -302,6 +302,306 @@ def test_the_graceful_close_is_bounded_when_the_client_never_closes(local_editor
         assert time.monotonic() - started < 2.0
 
 
+def test_answered_editor_requests_share_a_connection_and_a_refusal_ends_it(local_editor):
+    """A search asks some forty times a second. On a connection each, every request
+    left a closed one waiting out its minutes in the system's tables, thousands at a
+    time; a browser's requests now follow each other on one, for as long as the
+    session answers them.
+    """
+    session, port = local_editor
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    json_body = {"Content-Type": "application/json", "Connection": "TE, Keep-Alive"}
+    try:
+        conn.request("POST", "/api/state", b"{}", json_body)
+        response = conn.getresponse()
+        first = conn.sock
+        assert response.status == 200 and response.version == 11
+        assert response.getheader("Connection") is None
+        assert json.loads(response.read())["revision"] == session.revision
+        # An edit, and a stale one answered with the state, on the same connection.
+        for body, status in ((b'{"revision": 1}', 200), (b'{"revision": 1}', 409)):
+            conn.request("POST", "/api/clear", body, json_body)
+            response = conn.getresponse()
+            assert response.status == status and response.getheader("Connection") is None
+            response.read()
+            assert conn.sock is first is not None
+        assert not session.layout.placements
+        # A refusal says that it closes the connection, and does.
+        conn.request("POST", "/api/undo", b'{"revision": 2}',
+                     {**json_body, "Origin": "https://attacker.invalid"})
+        response = conn.getresponse()
+        assert response.status == 403 and response.getheader("Connection") == "close"
+        response.read()
+        assert conn.sock is None  # told so, the client has closed its end
+        assert not session.layout.placements  # the refused undo changed nothing
+    finally:
+        conn.close()
+
+
+def test_a_client_that_does_not_ask_keeps_no_connection(local_editor):
+    """A script on http.client names no Connection option and reuses its connection
+    object. Every answer to it closes, as before any connection was kept, and the
+    client connects anew: kept unasked, the connection would be closed under it
+    after ten idle seconds, and the request it sent next be lost.
+    """
+    session, port = local_editor
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        for _ in range(3):
+            conn.request("POST", "/api/state", b"{}", {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == 200 and response.getheader("Connection") == "close"
+            assert json.loads(response.read())["revision"] == session.revision
+            assert conn.sock is None  # closed with the answer; the next request opens another
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("head", [
+    "POST /api/state HTTP/1.1\r\n",                       # a client that does not ask,
+    "POST /api/state HTTP/1.1\r\nConnection: TE\r\n",     # or asks for something else,
+    "POST /api/state HTTP/1.0\r\n",                       # one that cannot keep it,
+    "POST /api/state HTTP/1.0\r\nConnection: keep-alive\r\n",  # whatever it asks for
+    "POST /api/state HTTP/1.1\r\nConnection: close\r\n",  # one that asks to close,
+    "POST /api/state HTTP/1.1\r\nConnection: TE, close\r\n",  # among other options
+    "POST /api/state HTTP/1.1\r\nConnection: Keep-Alive ,CLOSE\r\n",
+    "POST /api/state HTTP/1.1\r\nConnection: keep-alive\r\nConnection: close\r\n",  # or lines
+    "GET / HTTP/1.1\r\n",                                 # the page and its files
+    "GET /editor.js HTTP/1.1\r\n",
+], ids=["not-asked", "asked-for-other-things", "http-1.0", "http-1.0-keep-alive",
+        "asked-to-close", "close-among-options", "close-in-any-case",
+        "close-on-a-second-line", "page", "asset"])
+def test_only_an_answered_editor_request_keeps_its_connection(local_editor, head):
+    _, port = local_editor
+    request_head = (f"{head}Host: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n"
+                    "Content-Length: 2\r\n\r\n" if head.startswith("POST") else
+                    f"{head}Host: 127.0.0.1:{port}\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.sendall(request_head.encode() + (b"{}" if head.startswith("POST") else b""))
+        started = time.monotonic()
+        response = b""
+        while chunk := sock.recv(65536):  # to the server's close: no second request fits
+            response += chunk
+        assert time.monotonic() - started < 2.0
+    status_line, _, rest = response.partition(b"\r\n")
+    assert status_line.endswith(b" 200 OK")
+    headers = rest.split(b"\r\n\r\n", 1)[0].lower()
+    assert b"connection: close" in headers
+
+
+def test_a_client_that_resets_a_kept_connection_ends_it_quietly(monkeypatch):
+    """A browser that closes, or is killed, resets the connections it kept.
+
+    That is how most of them end, with the server waiting for a next request: no
+    error of the server's, and nothing for it to report on the terminal.
+    """
+    import struct
+    import sys
+    import threading
+
+    reported = []
+    with running_server(Session()) as server:
+        monkeypatch.setattr(server, "handle_error",
+                            lambda request, address: reported.append(sys.exc_info()[1]))
+        port = server.server_port
+        threads = threading.active_count()
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        try:
+            sock.sendall((f"POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                          "Connection: keep-alive\r\n"
+                          "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+                         .encode())
+            response = http.client.HTTPResponse(sock, method="POST")
+            response.begin()
+            assert response.status == 200 and response.read()
+            assert threading.active_count() == threads + 1  # waiting for the next request
+            # Lingering for no time at all makes the close a reset.
+            linger = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+        finally:
+            sock.close()
+        deadline = time.monotonic() + 3
+        while threading.active_count() > threads and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert threading.active_count() == threads
+    assert reported == []
+
+
+def test_a_response_leaves_in_one_write_and_waits_for_no_acknowledgement(monkeypatch):
+    """A body written after its head waits, on a kept connection, for the client to
+    acknowledge the head, which a client that is waiting for the body puts off:
+    tens of milliseconds a request. Head and body leave together, and the
+    connection sends small segments at once.
+    """
+    import io
+    from email.message import Message
+    from types import SimpleNamespace
+
+    import duplotrain.gui as gui
+
+    def answer(method, path, body=b""):
+        handler = object.__new__(gui._handler_for(Session()))
+        handler.headers = Message()
+        for name, value in (("Host", "127.0.0.1:8137"), ("Content-Type", "application/json"),
+                            ("Content-Length", str(len(body)))):
+            handler.headers[name] = value
+        handler.command, handler.path, handler.request_version = method, path, "HTTP/1.1"
+        handler.requestline = f"{method} {path} HTTP/1.1"
+        handler.client_address = ("127.0.0.1", 50000)
+        handler.server = SimpleNamespace(server_port=8137)
+        handler.close_connection = False
+        handler.connection = SimpleNamespace(gettimeout=lambda: 10.0, settimeout=lambda _v: None)
+        handler.rfile = io.BytesIO(body)
+        written = []
+        handler.wfile = SimpleNamespace(write=lambda data: written.append(bytes(data)))
+        handler._body_bytes_read, handler._body_read_failed = 0, False
+        getattr(handler, "do_" + method)()
+        return written
+
+    for method, path, body, status in (("POST", "/api/state", b"{}", b"200 OK"),
+                                       ("POST", "/api/clear", b"{}", b"409 Conflict"),
+                                       ("POST", "/api/nowhere", b"{}", b"409 Conflict"),
+                                       ("GET", "/", b"", b"200 OK"),
+                                       ("GET", "/editor.js", b"", b"200 OK"),
+                                       ("GET", "/api/state", b"", b"404 Not Found")):
+        [whole] = answer(method, path, body)
+        head, _, payload = whole.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 " + status + b"\r\n"), (method, path)
+        assert payload and f"Content-Length: {len(payload)}\r\n".encode() in head + b"\r\n"
+
+    nodelay = []
+    handler_for = gui._handler_for
+
+    def spying(session):
+        class Spy(handler_for(session)):
+            def setup(self):
+                super().setup()
+                nodelay.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+        return Spy
+
+    monkeypatch.setattr(gui, "_handler_for", spying)
+    with running_server(Session()) as server:
+        port = server.server_port
+        assert request(port, path="/api/state")[0] == 200
+        # A request older than HTTP/1.0 has no head to answer with: its refusal is the
+        # body alone, as before.
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.sendall(b"GET /\r\n\r\n")
+            answered = b""
+            while chunk := sock.recv(65536):
+                answered += chunk
+        assert answered == b'{"error":"invalid local editor host"}'
+    assert len(nodelay) == 2 and all(nodelay)
+
+
+def test_a_kept_connection_closes_once_it_idles(monkeypatch):
+    import duplotrain.gui as gui
+
+    handler_for = gui._handler_for
+
+    def impatient(session):
+        handler = handler_for(session)
+        handler.BODY_SECONDS = 0.3
+        return handler
+
+    monkeypatch.setattr(gui, "_handler_for", impatient)
+    with running_server(Session()) as server:
+        port = server.server_port
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.sendall((f"POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                          "Connection: keep-alive\r\n"
+                          "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+                         .encode())
+            response = http.client.HTTPResponse(sock, method="POST")
+            response.begin()
+            assert response.status == 200 and response.read()
+            answered = time.monotonic()
+            # Kept, not closed at once; then the server's FIN, with nothing asked.
+            assert select.select([sock], [], [], 0.1)[0] == []
+            assert sock.recv(1) == b""
+            assert 0.2 < time.monotonic() - answered < 2.0
+
+
+def test_a_kept_connection_starts_every_request_unread(monkeypatch):
+    """What one request read of its body is no part of the next one's.
+
+    The drain before a refusal counts what was read of the refused body. On a kept
+    connection the count of the request before it, left standing, made a refused
+    GET's promised body look read already: answered at once, with the body still
+    to come.
+    """
+    import duplotrain.gui as gui
+
+    handler_for = gui._handler_for
+
+    def patient(session):
+        handler = handler_for(session)
+        handler.DRAIN_SECONDS = 2.0
+        return handler
+
+    monkeypatch.setattr(gui, "_handler_for", patient)
+    session = Session()
+    body = b"{}" + b" " * 998
+    with running_server(session) as server:
+        port = server.server_port
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall((f"POST /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                          "Connection: keep-alive\r\nContent-Type: application/json\r\n"
+                          f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
+            response = http.client.HTTPResponse(sock, method="POST")
+            response.begin()
+            assert response.status == 200 and response.read()
+            sent = time.monotonic()
+            sock.sendall((f"GET /api/clear HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                          f"Content-Length: {len(body)}\r\n\r\n").encode())
+            # Inside the drain window no answer has come: that body is still due.
+            wait = max(0.0, sent + 1.0 - time.monotonic())
+            assert select.select([sock], [], [], wait)[0] == []
+            sock.sendall(body)
+            response = http.client.HTTPResponse(sock, method="GET")
+            response.begin()
+            assert response.status == 404 and b"error" in response.read()
+            assert response.getheader("Connection") == "close"
+
+
+def test_callers_wait_for_a_server_that_is_slow_to_accept():
+    """A browser loads the page over six connections at a time, a second browser as many.
+
+    While the server's accept loop does not get to run, a starved process, the system
+    keeps as many callers as the listen backlog holds and refuses the rest: with
+    socketserver's five, a page load lost a script and stayed dead.
+    """
+    import threading
+
+    from duplotrain.gui import make_server
+
+    server = make_server(Session(), 0)
+    port = server.server_port
+    callers = []
+    try:
+        # Nobody accepts yet: the callers of two browsers loading the page all connect and ask.
+        for _ in range(12):
+            sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+            callers.append(sock)
+            sock.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            for sock in callers:
+                response = http.client.HTTPResponse(sock, method="GET")
+                response.begin()
+                assert response.status == 200 and b"<canvas" in response.read()
+                sock.close()
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+    finally:
+        for sock in callers:
+            sock.close()
+        server.server_close()
+
+
 def test_both_hosts_refuse_deep_nesting_before_parsing_it(local_editor):
     # The browser engine's stack overflowed at a few thousand levels and left the
     # runtime unusable; no legitimate request nests more than about ten.

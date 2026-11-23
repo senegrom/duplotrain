@@ -98,18 +98,19 @@ def check_session(session: Session) -> dict[str, Any]:
     spatial = CollisionField(clearance=DEFAULT_CLEARANCE) if len(layout) >= 128 else None
     complete = True
     for i, placement in enumerate(layout):
-        points = placement.centreline_points(8.0)
-        width = placement.piece.width / 2
-        bounds = bounds_of(points)
-        candidates = (spatial.nearby_placements(bounds, width)
+        # Every cloud of the body is shortlisted for and stored by its own bounds and
+        # radius: a turned road plate's corner fill stands outside the box of its rows.
+        parts = [(pts, half, bounds_of(pts)) for pts, half in placement.body_clouds(8.0)]
+        arch = placement.piece.underpass
+        candidates = (sorted({j for _pts, half, box in parts
+                              for j in spatial.nearby_placements(box, half)})
                       if spatial is not None else range(len(clouds)))
         for j in candidates:
             if j in neighbours.get(i, ()):
                 continue
             cloud = clouds[j]
-            if cloud.near(bounds, width, set()) and cloud.clashes(
-                points, width, set(), underpass=placement.piece.underpass,
-            ):
+            if any(cloud.near(box, half, set()) and cloud.clashes(pts, half, set(), underpass=arch)
+                   for pts, half, box in parts):
                 overlaps.append([j, i])
                 if len(overlaps) >= 200:
                     complete = False
@@ -117,11 +118,12 @@ def check_session(session: Session) -> dict[str, Any]:
         if not complete:
             break
         cloud = CollisionField(clearance=DEFAULT_CLEARANCE)
-        cloud.add(i, points, width, underpass=placement.piece.underpass)
+        for pts, half, _box in parts:
+            cloud.add(i, pts, half, underpass=arch)
         clouds.append(cloud)
         if spatial is not None:
-            spatial.add_deferred(i, points, (0.0, 0.0, 0.0), width, bounds,
-                                 underpass=placement.piece.underpass)
+            for pts, half, box in parts:
+                spatial.add_deferred(i, pts, (0.0, 0.0, 0.0), half, box, underpass=arch)
     used_stones = Counter(entry[1] for entry in layout.accessories)
     missing = []
     for used, owned, catalog in (

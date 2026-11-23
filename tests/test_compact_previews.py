@@ -37,7 +37,7 @@ def test_compact_preview_reconstructs_the_candidate_drawing_and_keeps_its_metric
     session = candidate_session()
     before = unchanged(session)
     state = session.state()
-    candidate = state["candidates"][0]
+    candidate = state["search_job"]["candidates"][0]
     preview = candidate["preview"]
     assert preview["format"] == PREVIEW_FORMAT
     assert preview["base_revision"] == state["revision"] == 4
@@ -52,10 +52,23 @@ def test_compact_preview_reconstructs_the_candidate_drawing_and_keeps_its_metric
     assert unchanged(session) == before
 
 
+def test_a_state_names_only_suggestions_that_can_be_applied():
+    session = candidate_session()
+    told = session.state()["search_job"]
+    assert (told["status"], told["found"], told["page"], told["sort"]) == (
+        "published", 1, 0, "discovery")
+    assert told["revision"] == told["candidates"][0]["revision"] == session.revision
+    # Published for another revision, they are stale; none found, there are none.
+    session._candidate_revision = 3
+    assert "search_job" not in session.state()
+    session._candidate_revision, session.candidates = 4, []
+    assert "search_job" not in session.state()
+
+
 @pytest.mark.parametrize("count", [0, 12])
 def test_empty_base_and_zero_additions_keep_the_drawing_contract(count):
     session = candidate_session(count)
-    preview = session.state()["candidates"][0]["preview"]
+    preview = session.state()["search_job"]["candidates"][0]["preview"]
     assert preview["base_count"] == count
     assert len(preview["placements"]) == 12 - count
 
@@ -66,7 +79,7 @@ def test_changed_base_geometry_falls_back_to_full_drawing_without_sharing():
     placements = list(solution.layout.placements)
     placements[0] = replace(placements[0], frame=Pose.make(x=100))
     session.candidates = [replace(solution, layout=Layout(tuple(placements)))]
-    compact = session.state()["candidates"][0]["preview"]
+    compact = session.state()["search_job"]["candidates"][0]["preview"]
     assert compact["base_count"] == 0
     assert compact["placements"] == full_drawing(session.candidates[0].layout)
 
@@ -76,7 +89,7 @@ def test_modifying_a_compact_response_cannot_change_exact_candidates_or_later_re
     before = unchanged(session)
     state = session.state()
     original = session.state()
-    state["candidates"][0]["preview"]["placements"][0]["lines"][0][0][0] = 99999
+    state["search_job"]["candidates"][0]["preview"]["placements"][0]["lines"][0][0][0] = 99999
     state["layout"]["placements"][0]["lines"][0][0][0] = 99999
     assert unchanged(session) == before
     assert session.state() == original
@@ -100,9 +113,9 @@ def test_compact_previews_apply_export_and_undo_over_every_transport(transport):
 
         baseline = layout_to_dict(session.layout)
         state = request("/api/state", {})
-        assert state["candidates"][0]["preview"]["format"] == PREVIEW_FORMAT
+        assert state["search_job"]["candidates"][0]["preview"]["format"] == PREVIEW_FORMAT
         state = request("/api/apply", {"revision": state["revision"], "index": 0})
-        assert state["layout"]["exactly_closed"] and not state["candidates"]
+        assert state["layout"]["exactly_closed"] and "search_job" not in state
         exported = state["snapshot"]["layout"]
         assert exported["format"] == "duplotrain-layout/1"
         assert len(exported["placements"]) == 12
@@ -117,7 +130,7 @@ def test_reported_bridge_payload_is_small_and_keeps_eight_audited_candidates():
     assert len(complete(session, max_pieces=26, max_results=8).solutions) == 8
     state = session.state()
     assert len(json.dumps(state, separators=(",", ":")).encode()) < 135_000
-    for candidate, slim in zip(session.candidates, state["candidates"], strict=True):
+    for candidate, slim in zip(session.candidates, state["search_job"]["candidates"], strict=True):
         assert len(candidate.layout) == 83 and candidate.layout.is_closed
         assert candidate.layout.placements[:59] == base.placements
         assert not candidate.layout.joint_issues()
@@ -148,7 +161,7 @@ def test_search_job_previews_are_compact(transport):
         job = request("/api/search/tick", {"job_id": job["job_id"]})
     published = request("/api/search/publish", {"job_id": job["job_id"]})
     for candidates in (job["candidates"], published["search_job"]["candidates"],
-                       request("/api/state", {})["candidates"]):
+                       request("/api/state", {})["search_job"]["candidates"]):
         assert candidates
         assert all(c["preview"]["format"] == PREVIEW_FORMAT for c in candidates)
 
@@ -172,8 +185,8 @@ def test_publication_builds_one_page_and_keeps_every_exact_candidate(monkeypatch
     response = dispatch_session(session, "/api/search/publish", {
         "job_id": job["job_id"], "revision": 0, "page": 1, "sort": "pieces",
     })
-    # The requested page alone: the state leaves the suggestions out.
-    assert len(built) == 8 and response["candidates"] == []
+    # The requested page alone, in place of the first a state would name them by.
+    assert len(built) == 8 and "candidates" not in response
     shown = response["search_job"]["candidates"]
     assert len(shown) == 8 and len(session.candidates) == 16
     assert session.snapshot() == before
@@ -208,9 +221,11 @@ def test_publication_answers_alike_over_the_worker_and_http(transport):
         while job["status"] == "running":
             job = request("/api/search/tick", {"job_id": job["job_id"]})
         published = request("/api/search/publish", {"job_id": job["job_id"]})
-        assert published["candidates"] == []
-        assert published["search_job"]["candidates"] == request(
-            "/api/state", {})["candidates"] == session.state()["candidates"]
+        # Any later state names the same suggestions, without the job's controls.
+        told = request("/api/state", {})["search_job"]
+        assert published["search_job"]["candidates"] == told["candidates"]
+        assert told == session.state()["search_job"] and told["status"] == "published"
+        assert "job_id" not in told and published["search_job"]["job_id"] == job["job_id"]
 
 
 @pytest.mark.parametrize("transport", ["worker", "http"])
@@ -225,4 +240,4 @@ def test_a_stale_request_answers_with_compact_previews(transport):
             status, reply = post(server, "/api/clear", body)
             assert status == 409
     assert reply["code"] == "stale_revision"
-    assert reply["state"]["candidates"][0]["preview"]["format"] == PREVIEW_FORMAT
+    assert reply["state"]["search_job"]["candidates"][0]["preview"]["format"] == PREVIEW_FORMAT

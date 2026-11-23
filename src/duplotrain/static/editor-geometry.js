@@ -26,29 +26,46 @@ function previewPlacements(candidate, state = S) {
   return placements;
 }
 
+function traceDecks(batch) {
+  for (const segment of batch) {
+    segment.edge.forEach(([x, y], i) => {
+      const [sx, sy] = worldToScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+    });
+    ctx.closePath();
+  }
+}
 function drawLayout(layout, ghost) {
+  const batches = drawingBatches(layout.placements);
+  if (ghost) {
+    // A ghost is one translucent colour. The pieces of one level share a path, wound
+    // one way, so the colour is laid once where they overlap: a road plate's rim under
+    // the end of its neighbour, which is of the plate's level there however it climbs.
+    // Track at another height shows through where it crosses.
+    const heights = new Map();
+    for (const batch of batches) {
+      if (!batchVisible(batch)) continue;
+      const level = batch.find(segment => segment.level !== undefined)?.level ?? batch[0].z;
+      if (!heights.has(level)) heights.set(level, []);
+      heights.get(level).push(batch);
+    }
+    ctx.fillStyle = "rgba(44,138,75,.35)";
+    for (const level of heights.values()) { ctx.beginPath(); level.forEach(traceDecks); ctx.fill(); }
+    return;
+  }
   // Same-height segments of one piece share a fill/stroke, while ramps keep
   // their local elevation order. This avoids thousands of separate flat strokes.
-  for (const batch of drawingBatches(layout.placements)) {
+  for (const batch of batches) {
     if (!batchVisible(batch)) continue;
-    ctx.beginPath();
-    for (const segment of batch) {
-      segment.edge.forEach(([x, y], i) => {
-        const [sx, sy] = worldToScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
-      });
-      ctx.closePath();
-    }
-    ctx.fillStyle = ghost ? "rgba(44,138,75,.35)" : elevColor(batch[0].z - groundOf(layout.placements));
+    ctx.beginPath(); traceDecks(batch);
+    ctx.fillStyle = elevColor(batch[0].z - groundOf(layout.placements));
     ctx.fill();
-    if (!ghost) {
-      ctx.beginPath();
-      for (const segment of batch) for (const rail of segment.rails) {
-        const a = worldToScreen(rail[0][0], rail[0][1]), b = worldToScreen(rail[1][0], rail[1][1]);
-        ctx.moveTo(...a); ctx.lineTo(...b);
-      }
-      ctx.lineWidth = Math.max(1, 1.5 * view.scale); ctx.lineCap = "butt";
-      ctx.strokeStyle = "#6d7278"; ctx.stroke();
+    ctx.beginPath();
+    for (const segment of batch) for (const rail of segment.rails) {
+      const a = worldToScreen(rail[0][0], rail[0][1]), b = worldToScreen(rail[1][0], rail[1][1]);
+      ctx.moveTo(...a); ctx.lineTo(...b);
     }
+    ctx.lineWidth = Math.max(1, 1.5 * view.scale); ctx.lineCap = "butt";
+    ctx.strokeStyle = "#6d7278"; ctx.stroke();
   }
 }
 
@@ -125,11 +142,44 @@ function drawFloorConstraints() {
   ctx.restore();
 }
 
-function offsetLine(line, d) {
+// The unit vector of a heading in degrees. Headings half a turn apart give vectors that
+// differ by their sign alone, to the last bit: two pieces that meet square their ends alike.
+function headingVector(deg) {
+  const turn = ((deg % 360) + 360) % 360, back = turn >= 180, t = (back ? turn - 180 : turn) * Math.PI / 180;
+  return back ? [-Math.cos(t), -Math.sin(t)] : [Math.cos(t), Math.sin(t)];
+}
+// The engine's track ends on one of its headings, this many degrees apart.
+const HEADING_STEP = 15;
+// The direction of travel at each end of a centre line, as the connector there faces, out
+// of the piece. Where the piece has no connector at that end (a previewed piece comes
+// without its connectors), the heading nearest the chord that ends there: the chords of a
+// sampled curve end a degree off it. None where that chord is more than three degrees
+// off every heading, or of no length.
+function endTravel(pl, line) {
+  if (line.length < 2) return [];
+  const last = line.length - 1;
+  return [[line[0], line[1], -1], [line[last], line[last - 1], 1]].map(([point, inner, way]) => {
+    const ox = point[0] - inner[0], oy = point[1] - inner[1];
+    for (const port of pl.ports || []) {
+      if (Math.abs(port.x - point[0]) > 0.02 || Math.abs(port.y - point[1]) > 0.02) continue;
+      const [ux, uy] = headingVector(port.deg);
+      if (ux * ox + uy * oy >= 0.7 * Math.hypot(ox, oy)) return [ux * way, uy * way];
+    }
+    const out = Math.atan2(oy, ox) * 180 / Math.PI, heading = Math.round(out / HEADING_STEP) * HEADING_STEP;
+    if (!(ox || oy) || Math.abs(out - heading) > 3) return null;
+    const [ux, uy] = headingVector(heading);
+    return [ux * way, uy * way];
+  });
+}
+// A line beside a centre line. An end is square to the *travel* given for it, or else to
+// the chord that ends there: given their connectors' headings, two pieces that meet end
+// on one line, however each is sampled.
+function offsetLine(line, d, travel = []) {
   const out = [];
   for (let i = 0; i < line.length; i++) {
     const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)];
-    let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+    const [tx, ty] = (i === 0 ? travel[0] : i === line.length - 1 ? travel[1] : null) ?? [b[0] - a[0], b[1] - a[1]];
+    let nx = -ty, ny = tx;
     const len = Math.hypot(nx, ny) || 1;
     out.push([line[i][0] + nx / len * d, line[i][1] + ny / len * d]);
   }
@@ -160,14 +210,53 @@ function groundOf(placements) {
   }
   return geometry.ground;
 }
+// A body that lies past its connectors, a road plate, has a rim beyond each end of its
+// track: a quad of the body's width from the end (*to*) on *out* of the piece as far as
+// the body reaches, wound as the deck's own quads are (left of the way out, then right),
+// and no rails. The pieces that meet the plate there lie on it.
+function rimSegment(placement, pl, to, out, left, right) {
+  const k = pl.overhang / (Math.hypot(out[0], out[1]) || 1), dx = out[0] * k, dy = out[1] * k;
+  const on = p => [p[0] + dx, p[1] + dy], z = to[2] || 0;
+  return {placement, a: [to[0], to[1], z], b: [...on(to), z], width: pl.width, z,
+    rim: true, reach: pl.overhang, edge: [left, on(left), on(right), right], rails: []};
+}
+// Does track that ends at *end* end on a rim: at the plate's height, within the rim's reach
+// of the plate's own end? The route joined to the plate there does, and one that meets it
+// a joint's play off; track that only crosses the plate does not, whatever its height.
+function meetsRim(end, rim) {
+  return Math.abs((end[2] || 0) - rim.z) < 0.05 && Math.hypot(end[0] - rim.a[0], end[1] - rim.a[1]) <= rim.reach;
+}
+// Painted in the order of height, and at one height in the order laid. Track on a road
+// plate's rim is of the plate's *level*, however it climbs to the plate, and painted
+// after everything else of that level.
+const paintOrder = (a, b) => (a.level ?? a.z) - (b.level ?? b.z) ||
+  Number(a.level !== undefined) - Number(b.level !== undefined) || a.placement - b.placement;
+// Do two convex quads share floor, more than an edge? (No side of either parts them:
+// across each side, the extents of the two quads overlap. A side of no length parts nothing.)
+function quadsOverlap(p, q) {
+  for (const quad of [p, q]) for (let i = 0; i < 4; i++) {
+    const [x0, y0] = quad[i], [x1, y1] = quad[(i + 1) % 4], nx = y0 - y1, ny = x1 - x0;
+    const touch = 1e-6 * Math.hypot(nx, ny);
+    let pLow = Infinity, pHigh = -Infinity, qLow = Infinity, qHigh = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const a = p[k][0] * nx + p[k][1] * ny, b = q[k][0] * nx + q[k][1] * ny;
+      pLow = Math.min(pLow, a); pHigh = Math.max(pHigh, a);
+      qLow = Math.min(qLow, b); qHigh = Math.max(qHigh, b);
+    }
+    if (touch && (pHigh <= qLow + touch || qHigh <= pLow + touch)) return false;
+  }
+  return true;
+}
 function drawingSegments(placements) {
   const geometry = drawingGeometry(placements);
   if (geometry.segments) return geometry.segments;
-  const segments = [];
+  const segments = [], spans = [];
   placements.forEach((pl, placement) => {
+    const first = segments.length, routes = [];
     for (const line of pl.lines) {
-      const rails = [offsetLine(line, 24), offsetLine(line, -24)];
-      const edges = [offsetLine(line, pl.width / 2), offsetLine(line, -pl.width / 2)];
+      const travel = endTravel(pl, line), begin = segments.length;
+      const rails = [offsetLine(line, 24, travel), offsetLine(line, -24, travel)];
+      const edges = [offsetLine(line, pl.width / 2, travel), offsetLine(line, -pl.width / 2, travel)];
       for (let i = 0; i + 1 < line.length; i++) {
         const a = line[i], b = line[i + 1];
         // Flat sampled chords have no height-order ambiguity; only climbing
@@ -177,10 +266,8 @@ function drawingSegments(placements) {
         for (let j = 0; j < divisions; j++) {
           const from = j / divisions, to = (j + 1) / divisions;
           const start = interpolate(a, b, from), end = interpolate(a, b, to);
-          // A piece's own ends are painted flat: picking must not round them.
           segments.push({placement, a: start, b: end, width: pl.width,
-            z: (start[2] + end[2]) / 2, first: i === 0 && j === 0,
-            last: i + 2 === line.length && j + 1 === divisions,
+            z: (start[2] + end[2]) / 2,
             edge: [interpolate(edges[0][i], edges[0][i + 1], from),
               interpolate(edges[0][i], edges[0][i + 1], to),
               interpolate(edges[1][i], edges[1][i + 1], to),
@@ -188,9 +275,57 @@ function drawingSegments(placements) {
             rails: rails.map(r => [interpolate(r[i], r[i + 1], from), interpolate(r[i], r[i + 1], to)])});
         }
       }
+      routes.push([line, begin, segments.length]);
+      if (pl.overhang && line.length > 1) {
+        const last = line.length - 1, [head, tail] = [line[0], line[last]], [next, before] = [line[1], line[last - 1]];
+        segments.push(
+          rimSegment(placement, pl, head, travel[0] ? [-travel[0][0], -travel[0][1]] : [head[0] - next[0], head[1] - next[1]],
+            edges[1][0], edges[0][0]),
+          rimSegment(placement, pl, tail, travel[1] ?? [tail[0] - before[0], tail[1] - before[1]],
+            edges[0][last], edges[1][last]));
+      }
     }
+    spans.push([first, segments.length, routes]);
   });
-  segments.sort((a, b) => a.z - b.z || a.placement - b.placement);
+  // The track that ends on a road plate's rim lies on it. Of a route whose end meets the
+  // plate's, the segments that share the rim's floor name the plate they lie *on* and are
+  // of its level: those from that end on, as far along the route as a rim can lie under
+  // it, not track the same route brings by again at another height. With them goes all of
+  // the piece that is of their height (a flat piece is one fill, and stays one: painted
+  // route by route, a switch's branch on the rim would cover the other branch's rails),
+  // which lies on the rim where it shares its floor. Another route of the piece at another
+  // height only crosses the plate. On two plates' rims track is of the higher one's level.
+  // No plate lies on a rim. A layout has thousands of segments and a rim under a few of
+  // them: only the pieces whose centre lines come within the rim's reach of the plate's end
+  // are looked at.
+  const bounds = pieceBounds(placements);
+  for (const rim of segments) if (rim.rim) {
+    const x = rim.a[0], y = rim.a[1], reach = rim.reach, along = rim.width + 2 * reach;
+    bounds.forEach((b, placement) => {
+      if (b.reach || x < b.x0 - reach || x > b.x1 + reach || y < b.y0 - reach || y > b.y1 + reach) return;
+      const [first, end, routes] = spans[placement], shared = [], levelled = [];
+      const shares = i => shared[i - first] ??= quadsOverlap(segments[i].edge, rim.edge);
+      const lies = i => {
+        const segment = segments[i];
+        if (!segment.on?.includes(rim.placement)) (segment.on ??= []).push(rim.placement);
+        if (levelled.includes(segment.z)) return;
+        levelled.push(segment.z);
+        for (let j = first; j < end; j++) if (segments[j].z === segment.z) {
+          segments[j].level = Math.max(rim.z, segments[j].level ?? rim.z);
+          if (j !== i && shares(j)) lies(j);
+        }
+      };
+      const run = i => Math.hypot(segments[i].b[0] - segments[i].a[0], segments[i].b[1] - segments[i].a[1]);
+      for (const [line, begin, stop] of routes) {
+        if (stop === begin) continue;
+        if (meetsRim(line[0], rim))
+          for (let i = begin, gone = 0; i < stop && gone < along; gone += run(i++)) if (shares(i)) lies(i);
+        if (meetsRim(line[line.length - 1], rim))
+          for (let i = stop - 1, gone = 0; i >= begin && gone < along; gone += run(i--)) if (shares(i)) lies(i);
+      }
+    });
+  }
+  segments.sort(paintOrder);
   geometry.segments = segments;
   geometry.byPlacement = placements.map(() => []);
   for (const segment of segments) geometry.byPlacement[segment.placement].push(segment);
@@ -209,25 +344,26 @@ function drawingBatches(placements) {
   return batches;
 }
 
-function hitCandidates(sx, sy, placements) {
+// The bounds of each piece's centre lines, with its width and how far its body lies past
+// its ends: what a pick shortlists by, and the search for track on a rim.
+function pieceBounds(placements) {
   const geometry = drawingGeometry(placements);
-  let bounds = geometry.bounds;
-  if (!bounds) {
-    bounds = placements.map(pl => {
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const line of pl.lines) for (const [x, y] of line) {
-        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      }
-      return {x0, x1, y0, y1, width: pl.width};
-    });
-    geometry.bounds = bounds;
-  }
+  geometry.bounds ??= placements.map(pl => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const line of pl.lines) for (const [x, y] of line) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+    return {x0, x1, y0, y1, width: pl.width, reach: pl.overhang || 0};
+  });
+  return geometry.bounds;
+}
+function hitCandidates(sx, sy, placements) {
   const candidates = new Set();
-  bounds.forEach((b, i) => {
+  pieceBounds(placements).forEach((b, i) => {
     const a = worldToScreen(b.x0, b.y0), c = worldToScreen(b.x1, b.y1);
     // Outward guard is deliberately permissive at translated/zoomed boundaries.
-    const pad = Math.max(14, b.width * view.scale / 2) +
+    const pad = Math.max(14, b.width * view.scale / 2) + b.reach * view.scale +
       1e-7 + 1e-9 * Math.max(1, ...a.map(Math.abs), ...c.map(Math.abs));
     if (![...a, ...c, pad].every(Number.isFinite) ||
         (sx >= Math.min(a[0], c[0]) - pad && sx <= Math.max(a[0], c[0]) + pad &&
@@ -235,34 +371,53 @@ function hitCandidates(sx, sy, placements) {
   });
   return candidates;
 }
+// Does the quad painted for a segment hold a point of the screen?
+function quadHolds(quad, sx, sy) {
+  let inside = false, [px, py] = worldToScreen(quad[3][0], quad[3][1]);
+  for (const [wx, wy] of quad) {
+    const [x, y] = worldToScreen(wx, wy);
+    if ((y > sy) !== (py > sy) && sx < (px - x) * (sy - y) / (py - y) + x) inside = !inside;
+    px = x; py = y;
+  }
+  return inside;
+}
 function placementsAt(sx, sy) {
   if (!S) return [];
   const hits = new Map(), candidates = hitCandidates(sx, sy, S.layout.placements);
   if (!candidates.size) return [];
   drawingSegments(S.layout.placements);
   const grouped = drawingGeometry(S.layout.placements).byPlacement;
+  // The plates on whose rims track painted under the pointer lies.
+  const covered = new Set();
   // Preserve each piece's elevation-ordered segments, but visit only pieces in
   // the conservative shortlist rather than testing every segment's membership.
   for (const placement of candidates) for (const seg of grouped[placement]) {
     const [ax, ay] = worldToScreen(seg.a[0], seg.a[1]), [bx, by] = worldToScreen(seg.b[0], seg.b[1]);
     const dx = bx - ax, dy = by - ay;
-    const along = ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1);
-    const t = Math.max(0, Math.min(1, along));
+    const t = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1)));
     const d = Math.hypot(sx - ax - t * dx, sy - ay - t * dy);
-    const half = seg.width * view.scale / 2;
-    if (d >= Math.max(14, half)) continue;
-    const beyond = (seg.first && along < 0) || (seg.last && along > 1);
-    const hit = {placement: seg.placement, d, z: seg.z, painted: d < half && !beyond};
+    // Painted is what the segment's quad holds, flat at both ends as it is painted:
+    // a round reach about every chord would run on past a piece's end, into its
+    // neighbour. Within that reach, and beside thin track, a piece is merely near.
+    const painted = quadHolds(seg.edge, sx, sy);
+    if (!painted && d >= Math.max(14, seg.width * view.scale / 2)) continue;
+    if (painted && seg.on) for (const plate of seg.on) covered.add(plate);
+    const hit = {placement: seg.placement, d, z: seg.z, level: seg.level, painted, rim: !!seg.rim};
     const prev = hits.get(hit.placement);
     if (!prev || compareHits(hit, prev) < 0) hits.set(hit.placement, hit);
   }
   const sorted = [...hits.values()].sort(compareHits);
-  // Track painted under the pointer outranks the padding of thin or nearby
-  // pieces: only painted pieces that overlap there make a choice.
-  return sorted[0]?.painted ? sorted.filter(hit => hit.painted) : sorted;
+  // Track painted under the pointer outranks pieces that are merely near, and a road
+  // plate's rim gives way to the track that lies on it, painted there, be it under another
+  // route of its own piece: never to track that only crosses it. What is left is the
+  // choice, if more than one, the last painted first.
+  if (!sorted[0]?.painted) return sorted;
+  const painted = sorted.filter(hit => hit.painted);
+  return painted.filter(hit => !hit.rim || !covered.has(hit.placement));
 }
 function compareHits(a, b) {
-  // Painted area wins over hit-padding; within it the last painted surface wins.
-  return Number(b.painted) - Number(a.painted) ||
-    (a.painted && b.painted ? b.z - a.z || b.placement - a.placement : a.d - b.d) || a.d - b.d;
+  // Painted area wins over hit-padding, and nearer padding over farther. Otherwise the
+  // last painted surface comes first: of pieces as near as each other, the topmost.
+  return Number(b.painted) - Number(a.painted) || (a.painted && b.painted ? 0 : a.d - b.d) ||
+    paintOrder(b, a);
 }

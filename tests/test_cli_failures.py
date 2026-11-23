@@ -178,7 +178,11 @@ def test_solve_refuses_a_min_pieces_above_max_pieces_before_searching(runner, mo
     monkeypatch.setattr("duplotrain.cli.solve", lambda *args: pytest.fail("searched first"))
     result = runner.invoke(main, ["solve", "--curve", "12", "--min-pieces", "13",
                                   "--max-pieces", "12"])
-    assert result.exit_code == 2 and "--min-pieces is above --max-pieces" in result.output
+    assert result.exit_code == 2 and (
+        "--min-pieces 13 is above --max-pieces 12: no loop fits between them" in result.output)
+    # One that gave only --max-pieces reads the default it ran into.
+    result = runner.invoke(main, ["solve", "--curve", "12", "--max-pieces", "3"])
+    assert result.exit_code == 2 and "--min-pieces 4 is above --max-pieces 3" in result.output
 
 
 def test_an_output_directory_that_cannot_be_written_is_refused_before_the_search(

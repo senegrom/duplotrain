@@ -168,10 +168,20 @@ function localServerTabs() {
     return stateOf();
   };
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  // What one tab stores reaches the others as the browser's storage event, a turn later.
+  const tabs = [];
+  const storageOf = tab => ({get length() { return values.size; }, key: storage.key,
+    getItem: storage.getItem, removeItem: storage.removeItem,
+    setItem(k, v) {
+      storage.setItem(k, v);
+      for (const other of tabs) if (other !== tab) setImmediate(() => other.windowEvents.storage({key: k}));
+    }});
   const open = async () => {
+    const tab = {};
     const h = harness({state: null, events: true, omit: ["api", "saveSession"], overrides: {
-      localStorage: storage, navigator: {locks}, crypto: {randomUUID},
+      localStorage: storageOf(tab), navigator: {locks}, crypto: {randomUUID},
       setTimeout: fn => { fn(); return 1; }, location: {pathname: "/"}}});
+    tab.windowEvents = h.windowEvents; tabs.push(tab);
     h.context.window.duplotrainApi = api;
     await h.run("refresh()"); await settle();
     return {h, shown: () => h.context.S.layout.placements.map(p => p.name).join(","),
@@ -249,9 +259,30 @@ test("a tab that restored another tab's newer autosave keeps autosaving its own 
   await newer.attach("curve");
   const stale = await open();
   await newer.attach("straight");
+  // The other tab's save paused this one, which must not write over it.
+  assert.equal(stale.h.run("autosaveReady"), false);
+  assert.match(stale.h.el("save-status").textContent, /Autosave paused here/);
   Object.assign(server, {instance: "B", revision: 0, pieces: []});   // the server restarts
   assert.match(await stale.attach("switch"), /another tab saved last was restored/);
-  assert.equal(await stale.attach("buffer"), "ok");
+  // It continues that save now, no competing writer of it, and saves its own edits.
   assert.equal(stale.h.run("autosaveReady"), true);
+  assert.match(stale.h.el("save-status").textContent, /^Autosaved on this device/);
+  assert.equal(await stale.attach("buffer"), "ok");
   assert.equal(saved(), "curve,straight,buffer");
+  // The tab whose save it took over is the one paused now.
+  assert.equal(newer.h.run("autosaveReady"), false);
+});
+
+test("a restored tab whose autosave was off for another reason stays off", async () => {
+  const {server, open, saved} = localServerTabs();
+  const newer = await open();
+  await newer.attach("curve");
+  const stale = await open();
+  stale.h.run("autosaveReady = false");   // say, no safe locking in this browser
+  await newer.attach("straight");
+  Object.assign(server, {instance: "B", revision: 0, pieces: []});
+  assert.match(await stale.attach("switch"), /another tab saved last was restored/);
+  assert.equal(stale.h.run("autosaveReady"), false);
+  assert.equal(await stale.attach("buffer"), "ok");
+  assert.equal(saved(), "curve,straight");
 });

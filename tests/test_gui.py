@@ -76,6 +76,9 @@ def test_editor_page_serves(server):
     status, state = server("/api/attach", {"piece": "buffer", "entry": 0, "at": [1, 1]})
     assert [traits(p) for p in state["layout"]["placements"]] == [
         {}, {"plate": True}, {"drivable": False}]
+    # A drawing carries how far a body reaches past its connectors, where it does: the
+    # canvas paints the road plate as long as Check layout checks it.
+    assert [p.get("overhang") for p in state["layout"]["placements"]] == [None, 16.0, None]
 
 
 def test_attach_undo_clear(server):
@@ -186,6 +189,14 @@ def test_stone_toggles_on_straights_only(server):
     status, err = server("/api/stone", {"placement": 1, "id": "stone_stop"})
     assert status == 409
     assert "clip onto straights" in err["error"]
+    # Where a stone cannot go is said before how many are left: with the one stop
+    # stone on the straight, the curve is still refused as a curve.
+    status, state = server("/api/stone", {"placement": 0, "id": "stone_stop"})
+    assert status == 200 and state["stones"]["remaining"]["stone_stop"] == 0
+    status, err = server("/api/stone", {"placement": 1, "id": "stone_stop"})
+    assert status == 409 and "clip onto straights" in err["error"]
+    status, err = server("/api/stone", {"placement": 0, "id": "stone_stop", "at_port": 0})
+    assert status == 409 and "no 'stone_stop' left" in err["error"]
 
 
 def test_sealed_buffer_end_is_not_clickable(server):

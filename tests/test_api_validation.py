@@ -153,6 +153,10 @@ def test_imported_stones_follow_the_stone_tool_rules(endpoint, stones, message):
     with pytest.raises(ValueError, match=message):
         layout_from_dict(data, catalog)
     reject("/api/import", {"data": data})
+    # The library's own way to clip a stone on follows the same rules.
+    with pytest.raises(ValueError, match=message):
+        layout.with_accessory(*stones[0])
+    assert layout.accessories == ()
     data["accessories"] = [[0, "stone_stop"], [1, "stone_direction", 0]]
     assert layout_from_dict(data, catalog).accessories == ((0, "stone_stop"),
                                                           (1, "stone_direction", 0))

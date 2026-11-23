@@ -3,6 +3,9 @@
 // build (see webapp/) installs window.duplotrainApi to run the same Python engine
 // in-browser via Pyodide. Checked at call time so either host works unmodified.
 let apiBusy = false;
+// The message of the request that failed last, as its caller shows it: a line that
+// still shows it gives way when that request is asked again and answered.
+let failedRequest = null;
 async function send(path, body) {
   if (window.duplotrainApi) return window.duplotrainApi(path, body);
   const res = await fetch(path, {
@@ -34,6 +37,7 @@ async function api(path, body, fromJob = false) {
     return await send(path, body);
   } catch (error) {
     if (error.code === "stale_revision" && error.state) await adoptConflictState(error);
+    failedRequest = error.message;  // adopting a state may have reworded it
     throw error; // Refresh only: never replay a stale deletion/attachment.
   } finally {
     apiBusy = false;
@@ -55,8 +59,11 @@ async function adoptConflictState(error) {
       S = await send("/api/restore", {data: newer?.snapshot || S.snapshot, revision: 0,
                                       instance: current.instance});
       // This tab now continues the session another tab saved: its save is this
-      // tab's baseline, not a competing writer that should pause autosave.
-      if (newer) { savedCheckpoint = newer.raw; lastSavedSnapshot = JSON.stringify(newer.snapshot); }
+      // tab's baseline, not a competing writer, and the autosave it paused is on again.
+      if (newer) {
+        savedCheckpoint = newer.raw; lastSavedSnapshot = JSON.stringify(newer.snapshot);
+        if (autosavePaused) { autosavePaused = false; autosaveReady = true; }
+      }
       error.message = (newer ? "The editor engine restarted; the session another tab saved last was " :
         "The editor engine restarted; this tab's last confirmed session was ") +
         "restored and undo history reset. Your last action was not applied.";
@@ -119,6 +126,7 @@ const CHECKPOINT_FORMAT = "duplotrain-checkpoint/1";
 let savedCheckpoint = null;       // exact revision this tab read or last committed
 let lastSavedSnapshot = null;     // ignore redraws and other non-mutating actions
 let keptCheckpoint = null;        // {key, raw}: a stored session this tab could not restore
+let autosavePaused = false;       // autosave is off because another tab saved, nothing else
 
 function saveNotice(message, error = false) {
   const notice = document.getElementById("save-status");
@@ -127,7 +135,7 @@ function saveNotice(message, error = false) {
 }
 
 function pauseAutosave() {
-  autosaveReady = false;
+  autosaveReady = false; autosavePaused = true;
   saveNotice("Another tab changed the saved session. Autosave paused here; " +
              "export JSON to keep this tab's work before reloading.", true);
 }
@@ -353,7 +361,8 @@ const takesEnd = (p, pl) => kindTaken(p) && !(armed.plate && pl.plate);
 // Does open end (i, port) meet a mate (S.matable)? A click there joins the two.
 const meetsMate = (i, port) => S.matable.some(pair => pair.some(e => e[0] === i && e[1] === port));
 // An open end's arrow runs from its dot outward, longer as the view zooms in.
-const arrowLength = () => Math.max(16, 30 * view.scale);
+const MIN_ARROW = 16;  // px: an arrow zoomed far out
+const arrowLength = () => Math.max(MIN_ARROW, 30 * view.scale);
 function openEndScreenPos() {
   const out = [];
   if (!S) return out;
@@ -422,34 +431,77 @@ function placementAt(sx, sy) {
 
 // Where a click puts an armed stone: the nearest connector face (the stone then acts
 // only on trains running into it -- the reversing-terminator trick at a buffer) or
-// midpoint of a piece that takes stones. When such places at different heights are
-// in reach, a piece among them painted under the pointer sets the height, as in track
-// picking, and the nearest place at that height takes the stone; where such pieces at
-// different heights are painted there, each one's nearest place, topmost first.
+// midpoint of a piece that takes stones. When such places at different heights are in
+// reach, what is painted under the pointer sets the height, as in track picking. A
+// place is meant where its piece is painted there, where a piece painted there ends
+// on it at its height (a click just past a face is on the piece that follows), and
+// where the click is within STONE_HIT px of the place itself: a face lies on the very
+// edge of its piece's paint. The nearest place at a height so meant takes the stone;
+// where more heights than one are meant, each one's nearest place is offered, topmost
+// first. Where none is, on bare floor or on a piece that has nothing to do with these
+// places, the nearest place takes the stone, and places within a pixel as near at
+// other heights, a face shared in plan, are a choice too: the order the pieces were
+// laid in never decides between heights. A joint is a face of two pieces, and so two
+// stones: of places within a pixel as near at one height, the one whose piece is under
+// the pointer takes the stone, the side of the joint clicked on. The faces the layout
+// joins are one joint however much play a forced fit left between them: it is in reach
+// where either face is, the piece joined at a face follows it, and of its two faces the
+// one of the straight under the pointer takes the stone though the other is the nearer.
+const STONE_HIT = 6;
+// The connector a connector is joined to, [placement, port], as the state's exact layout
+// links them; null for an open one.
+const jointLinks = new WeakMap();
+function joinedTo(placement, port) {
+  const links = S.snapshot?.layout?.links;
+  if (!Array.isArray(links)) return null;
+  let across = jointLinks.get(links);
+  if (!across) {
+    across = new Map();
+    for (const [a, p, b, q] of links) { across.set(`${a}:${p}`, [b, q]); across.set(`${b}:${q}`, [a, p]); }
+    jointLinks.set(links, across);
+  }
+  return across.get(`${placement}:${port}`) ?? null;
+}
 function stoneMountsAt(sx, sy) {
   if (!S) return [];
-  const mounts = [];
-  S.layout.placements.forEach((pl, placement) => {
+  const placements = S.layout.placements, mounts = [];
+  const seen = p => { const [x, y] = worldToScreen(p.x, p.y); return {d: Math.hypot(x - sx, y - sy), x, y}; };
+  placements.forEach((pl, placement) => {
     if (!pl.stone_ok) return;
     let best = null;
     const z = stoneHeight(pl);
     pl.ports.forEach(p => {
-      const [px, py] = worldToScreen(p.x, p.y), d = Math.hypot(px - sx, py - sy);
-      if (d < 20 && (!best || d < best.d)) best = {placement, at_port: p.port, d, z};
+      const {d, x, y} = seen(p), to = joinedTo(placement, p.port);
+      const other = to && placements[to[0]]?.ports?.find(q => q.port === to[1]);
+      // A joint is in reach where either of its faces is.
+      if (Math.min(d, other ? seen(other).d : Infinity) < 20 && (!best || d < best.d))
+        best = {placement, at_port: p.port, d, z, x, y};
     });
-    const [mx, my] = worldToScreen(pl.mid[0], pl.mid[1]), d = Math.hypot(mx - sx, my - sy);
-    if (d < 28 && (!best || d < best.d)) best = {placement, at_port: null, d, z};
+    const [x, y] = worldToScreen(pl.mid[0], pl.mid[1]), d = Math.hypot(x - sx, y - sy);
+    if (d < 28 && (!best || d < best.d)) best = {placement, at_port: null, d, z, x, y};
     if (best) mounts.push(best);
   });
-  const nearest = list => list.sort((a, b) => a.d - b.d).slice(0, 1);
-  if (new Set(mounts.map(m => m.z)).size > 1) {
-    const painted = new Map(placementsAt(sx, sy).filter(h => h.painted).map(h => [h.placement, h]));
-    const under = mounts.filter(m => painted.has(m.placement));
-    if (new Set(under.map(m => m.z)).size > 1)
-      return under.sort((a, b) => compareHits(painted.get(a.placement), painted.get(b.placement)));
-    if (under.length) return nearest(mounts.filter(m => m.z === under[0].z));
+  const painted = placementsAt(sx, sy).filter(hit => hit.painted).map(hit => placements[hit.placement]);
+  const endsOn = (pl, face) => pl.lines.some(line => [line[0], line[line.length - 1]].some(end => {
+    if (!end || Math.abs((end[2] || 0) - face.z) >= 0.05) return false;
+    const [x, y] = worldToScreen(end[0], end[1]);
+    return Math.hypot(x - face.x, y - face.y) < STONE_HIT;
+  }));
+  const follows = (pl, m) => m.at_port !== null && placements[joinedTo(m.placement, m.at_port)?.[0]] === pl;
+  const meant = new Set(mounts.filter(m => m.d < STONE_HIT || painted.some(pl =>
+    pl === placements[m.placement] || follows(pl, m) || endsOn(pl, m))).map(m => m.z));
+  if (!meant.size) {
+    const tie = Math.min(...mounts.map(m => m.d)) + 1;
+    for (const m of mounts) if (m.d < tie) meant.add(m.z);
   }
-  return nearest(mounts);
+  const nearest = z => {
+    const places = mounts.filter(m => m.z === z).sort((a, b) => a.d - b.d), [first] = places;
+    const across = first.at_port === null ? null : joinedTo(first.placement, first.at_port);
+    // As near as the nearest: within a pixel of it, or the other face of its joint.
+    const beside = m => m.d < first.d + 1 || (across !== null && m.placement === across[0] && m.at_port === across[1]);
+    return places.find(m => beside(m) && painted.includes(placements[m.placement])) ?? first;
+  };
+  return [...meant].sort((a, b) => b - a).map(nearest);
 }
 
 function paint() {
@@ -567,10 +619,26 @@ function fitView(placements = S && S.layout.placements) {
         x0 = Math.min(x0, x); x1 = Math.max(x1, x);
         y0 = Math.min(y0, y); y1 = Math.max(y1, y);
       }
-  view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2;
-  const pad = 180;
-  view.scale = clampScale(Math.min((canvas.clientWidth) / (x1 - x0 + pad),
-                                   (canvas.clientHeight) / (y1 - y0 + pad), 1.6));
+  // The toolbar lies over the top of the canvas, two rows of buttons on a phone, and
+  // the hint over its foot, two lines of text there: the track is framed in what
+  // shows between them, at least half the canvas under the toolbar and half of
+  // that above the hint.
+  const bar = el("toolbar"), hint = el("hint"), height = canvas.clientHeight;
+  const covered = Math.min(height / 2, bar.offsetTop + bar.offsetHeight || 0);
+  // 90 mm around the track, and on screen never less than an arrow zoomed far out
+  // reaches beyond its end.
+  const pad = 180, edge = 2 * (MIN_ARROW + 2);
+  // The hint shows the track through and lets taps pass, the toolbar does neither:
+  // a track too tall for the band at the smallest zoom takes the hint's strip back,
+  // as much of it as it needs, before any of it goes under the toolbar.
+  const foot = Math.max(0, Math.min((height - covered) / 2,
+                                    hint.offsetHeight ? height - hint.offsetTop : 0,
+                                    height - covered - (MIN_SCALE * (y1 - y0) + edge)));
+  const fit = (pixels, extent) =>
+    Math.min(pixels / (extent + pad), extent ? (pixels - edge) / extent : Infinity);
+  view.scale = clampScale(Math.min(fit(canvas.clientWidth, x1 - x0),
+                                   fit(height - covered - foot, y1 - y0), 1.6));
+  view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2 + (covered - foot) / 2 / view.scale;
 }
 
 // ---------- UI wiring ----------
@@ -815,7 +883,12 @@ function renderCandidates() {
           selectedCandidate = null;
           fitted = false;
           redraw();
-        } catch (e) { status(e.message, "err"); }
+        } catch (e) {
+          // A stale revision was adopted on the way; any other refusal says the
+          // engine has this suggestion no longer.
+          if (e.refused && e.code !== "stale_revision") withdrawSuggestions();
+          status(e.message, "err");
+        }
       });
       buttons.append(show, apply);
       div.append(buttons);
@@ -847,6 +920,7 @@ function renderCandidates() {
 
 function redraw() {
   discardStaleInteraction();
+  adoptPublishedPage();
   if (!fitted) { fitView(); fitted = true; }
   renderPalette(); renderSets(); renderStones(); renderCandidates();
   const rev = el("reversing");
@@ -877,7 +951,8 @@ const canvasPoint = (e) => {
   return {x: e.clientX - r.left, y: e.clientY - r.top};
 };
 // Every way of zooming, fitting included, keeps to one range.
-function clampScale(scale) { return Math.min(4, Math.max(0.08, scale)); }
+const MIN_SCALE = 0.08;
+function clampScale(scale) { return Math.min(4, Math.max(MIN_SCALE, scale)); }
 function zoomAt(factor, sx, sy) {
   const [wx, wy] = screenToWorld(sx, sy);
   view.scale = clampScale(view.scale * factor);

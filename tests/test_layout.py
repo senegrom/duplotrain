@@ -8,6 +8,7 @@ from fractions import Fraction
 import pytest
 
 from duplotrain.catalog import default_catalog
+from duplotrain.editor_tools import check_session
 from duplotrain.exact import Alg
 from duplotrain.geometry import DEGREES_PER_STEP, ORIGIN, Pose
 from duplotrain.gui import Session
@@ -113,6 +114,203 @@ def test_level_crossing_reports_its_plate_footprint(catalog):
     lc = build_chain([(catalog["level_crossing"], 0, 1)])
     width, height = lc.size()
     assert (round(width), round(height)) == (160, 160)
+
+
+def test_track_is_sampled_along_its_centreline_and_a_road_plate_across_its_width(catalog):
+    # Track is its centreline swept by a disc of half its width: every piece but the
+    # level crossing is sampled exactly there, as its drawing is.
+    for piece in catalog.values():
+        centreline = tuple(point for line in piece.all_centrelines(8.0) for point in line)
+        if piece.end_overhang:
+            assert piece.id == "level_crossing" and piece.body_points(8.0) != centreline
+        else:
+            assert piece.body_points(8.0) == centreline
+            assert piece.body_radius == piece.width / 2
+    # The plate's discs have its overhang for their radius, in nine rows across it:
+    # together they end where the plate does, 16 mm past each connector and 80 mm to
+    # either side, and nowhere reach farther from the track than half its width.
+    plate = catalog["level_crossing"]
+    centres = plate.body_points(8.0)
+    assert plate.body_radius == 16 and len(centres) == 9 * 17
+    assert {y for _x, y, _z in centres} == {16.0 * row for row in range(-4, 5)}
+    assert {x for x, _y, _z in centres} == {8.0 * step for step in range(17)}
+    assert {z for _x, _y, z in centres} == {0.0}
+    # Along the track the rows take the centreline's own samples, so every disc of
+    # theirs lies inside the one the centreline had there; sampled more coarsely than
+    # their radius, they keep to a radius apart.
+    middle = [point for point in centres if point[1] == 0.0]
+    assert middle == [point for line in plate.all_centrelines(8.0) for point in line]
+    assert {x for x, _y, _z in plate.body_points(32.0)} == {16.0 * step for step in range(9)}
+    # A body overhanging by its half width or more keeps the centreline's discs. So
+    # does one overhanging by too little for discs of that size to cover it, and one
+    # more than eighteen such discs wide: rows without end would cost more to sample
+    # than a piece's paths are allowed to.
+    for overhang in (4, 6, 8, 80, 200):
+        other = replace(plate, end_overhang=float(overhang))
+        assert other.body_radius == 80 and other.body_points(8.0) == tuple(
+            point for line in other.all_centrelines(8.0) for point in line)
+        assert len(other.body_clouds(8.0)) == 1
+    assert replace(plate, end_overhang=10.0).body_radius == 10
+    assert replace(plate, width=100.0, end_overhang=7.0).body_radius == 50  # under 8 mm
+    narrow = replace(plate, width=144.0, end_overhang=8.0)  # eighteen discs wide
+    assert narrow.body_radius == 8 and len(narrow.body_points(8.0)) == 17 * 17
+    assert replace(plate, width=145.0, end_overhang=8.0).body_radius == 72.5
+    # Rows follow the track round a bend, a quarter turn to its left and right.
+    bend = parse_piece({"id": "bend", "width": 96, "end_overhang": 16, "paths": [
+        {"segments": [{"type": "arc", "radius": 256, "degrees": 90}]}]})
+    radii = sorted({round(math.hypot(x, y - 256), 6) for x, y, _z in bend.body_points(8.0)})
+    assert bend.body_radius == 16 and radii == [224, 240, 256, 272, 288]
+
+
+@pytest.mark.parametrize("between, overlap", [
+    (["straight"], False), (["curve"], False), (["curve", "curve"], False),
+])
+def test_road_plates_a_piece_apart_stand_clear_of_each_other(catalog, between, overlap):
+    # Two plates with one piece between them are 96 mm apart at the least: the plate
+    # ends 16 mm past its connector, not half its width past it.
+    from duplotrain.solver import _solution_overlaps
+
+    plate = catalog["level_crossing"]
+    chain = build_chain([(plate, 0, 1)] + [(catalog[pid], 0, 1) for pid in between]
+                        + [(plate, 0, 1)])
+    assert _solution_overlaps(chain, 0, 120, 8) is overlap
+
+
+@pytest.mark.parametrize("pose, overlap", [
+    # Beside the plate: 80 mm of plate, 32 mm of track, less the 2 mm that touching takes.
+    (Pose.make(y=109), True), (Pose.make(y=110), False), (Pose.make(y=-110), False),
+    # Across the track beyond the plate's ends, 16 mm before its start and 144 mm after:
+    # clear from 30 mm off them.
+    (Pose.make(x=172, y=-64, heading=6), True), (Pose.make(x=176, y=-64, heading=6), False),
+    (Pose.make(x=-48, y=-64, heading=6), False), (Pose.make(x=-44, y=-64, heading=6), True),
+    # Past a corner: the plate's corners are rounded by its overhang, 16 mm.
+    (Pose.make(x=174, y=110, heading=0), False), (Pose.make(x=150, y=90, heading=0), True),
+])
+def test_a_road_plate_claims_its_own_floor_and_no_more(catalog, pose, overlap):
+    from duplotrain.solver import _solution_overlaps
+
+    layout, _ = Layout().with_piece(catalog["level_crossing"], ORIGIN)
+    layout, _ = layout.with_piece(catalog["straight"], pose)
+    assert _solution_overlaps(layout, 0, 120, 8) is overlap
+    # Check layout reports the same pair.
+    assert check_session(Session(history=[layout]))["overlaps"] == ([[0, 1]] if overlap else [])
+
+
+def test_a_road_plates_corners_are_filled_with_small_discs(catalog):
+    # Rows of discs leave each corner round, 6.6 mm of the plate's diagonal that a
+    # second plate could lie on. Three discs of a quarter of their radius fill each
+    # corner, inside the plate: one in it and one along each of its edges.
+    plate = catalog["level_crossing"]
+    (rows, radius), (corners, small) = plate.body_clouds(8.0)
+    assert rows == plate.body_points(8.0) and (radius, small) == (16, 4) and len(corners) == 12
+    assert {z for _x, _y, z in corners} == {0.0}
+    assert {(abs(x - 64), abs(y)) for x, y, _z in corners} == {(76, 76), (72, 76), (76, 72)}
+    assert (-12.0, -76.0, 0.0) in corners and (136.0, 76.0, 0.0) in corners
+    for piece in catalog.values():
+        if not piece.end_overhang:
+            assert piece.body_clouds(8.0) == ((piece.body_points(8.0), piece.width / 2),)
+    # An audit takes a placement's body as its clouds of discs, each with its radius.
+    chain = build_chain([(catalog["straight"], 0, 1), (plate, 0, 1)])
+    straight, crossing = chain.placements
+    assert straight.body_clouds(8.0) == ((straight.body_points(8.0), 32.0),)
+    (rows, radius), (fill, small) = crossing.body_clouds(8.0)
+    assert rows == crossing.body_points(8.0) and (radius, small) == (16, 4)
+    assert fill == tuple((x + 128, y, z) for x, y, z in corners)
+    # Round a bend the fill follows the ends: a quarter turn's far end faces up the page.
+    bend = parse_piece({"id": "bend", "width": 96, "end_overhang": 16, "paths": [
+        {"segments": [{"type": "arc", "radius": 256, "degrees": 90}]}]})
+    far = sorted((round(x, 6), round(y, 6)) for x, y, _z in bend.body_clouds(8.0)[1][0] if y > 128)
+    assert far == [(212.0, 264.0), (212.0, 268.0), (216.0, 268.0),
+                   (296.0, 268.0), (300.0, 264.0), (300.0, 268.0)]
+    # And up a slope: each end's fill lies at that end's height.
+    slope = parse_piece({"id": "slope", "width": 96, "end_overhang": 16, "paths": [
+        {"segments": [{"type": "ramp", "run": 128, "rise": 32}]}]})
+    heights = sorted(z for _x, _y, z in slope.body_clouds(8.0)[1][0])
+    assert heights == [0.0] * 6 + [32.0] * 6
+
+
+@pytest.mark.parametrize("piece, pose, overlap", [
+    # Corner on corner, plates square to each other: they may share the 2 mm that
+    # touching takes and the corner's last 1.7 mm, and no more.
+    ("level_crossing", Pose.make(x=158, y=158), False),
+    ("level_crossing", Pose.make(x=156, y=156), True),
+    ("level_crossing", Pose.make(x=156, y=156, z=120), False),  # a storey up: clear
+    ("level_crossing", Pose.make(x=156, y=-156), True),
+    ("level_crossing", Pose.make(x=-156, y=156), True),
+    ("level_crossing", Pose.make(x=-156, y=-156), True),
+    ("level_crossing", Pose.make(x=222, y=94, heading=6), False),
+    ("level_crossing", Pose.make(x=220, y=92, heading=6), True),
+    # A plate turned by 15 degrees, its corner 11 mm into the other's edge.
+    ("level_crossing", Pose.make(x=130, y=150, heading=1), True),
+    # A straight's side across a corner, 8 mm into it.
+    ("straight", Pose.make(x=226, y=14, heading=16), True),
+    # Edge to edge nothing changed: flush plates are legal, and 2 mm of overlap too.
+    ("level_crossing", Pose.make(x=0, y=160), False),
+    ("level_crossing", Pose.make(x=0, y=158), False),
+    ("level_crossing", Pose.make(x=0, y=157), True),
+    ("level_crossing", Pose.make(x=160, y=0), False),
+    ("level_crossing", Pose.make(x=157, y=0), True),
+])
+def test_a_road_plate_claims_its_corners(catalog, piece, pose, overlap):
+    from duplotrain.solver import _OverlapAudit, _solution_overlaps
+
+    layout, _ = Layout().with_piece(catalog["level_crossing"], ORIGIN)
+    layout, _ = layout.with_piece(catalog[piece], pose)
+    assert _solution_overlaps(layout, 0, 120, 8) is overlap
+    assert _OverlapAudit(None, 120, 8).overlaps(layout) is overlap
+    # Over a base that holds the plate: its corners are in the field with its rows.
+    held = Layout(layout.placements[:1])
+    assert _OverlapAudit(held, 120, 8).overlaps(layout) is overlap
+    assert check_session(Session(history=[layout]))["overlaps"] == ([[0, 1]] if overlap else [])
+    # Either piece first: the corner's discs are checked whichever comes second.
+    swapped, _ = Layout().with_piece(catalog[piece], pose)
+    swapped, _ = swapped.with_piece(catalog["level_crossing"], ORIGIN)
+    assert _solution_overlaps(swapped, 0, 120, 8) is overlap
+    assert check_session(Session(history=[swapped]))["overlaps"] == ([[0, 1]] if overlap else [])
+
+
+@pytest.mark.parametrize("between", ["SSSSLRLLLLLLLSLSRR", "LSSRRRRRRRRLR"])
+def test_track_that_lays_one_road_plate_on_another_corner_overlaps(catalog, between):
+    # Exact joints of built-in pieces bring a second plate's corner onto the first:
+    # a square of 10.3 mm of both plates after eighteen pieces, 69 mm2 after thirteen.
+    from duplotrain.solver import _OverlapAudit, _solution_overlaps
+
+    step = {"X": (catalog["level_crossing"], 0, 1), "S": (catalog["straight"], 0, 1),
+            "L": (catalog["curve"], 0, 1), "R": (catalog["curve"], 1, 0)}
+    chain = build_chain([step[c] for c in "X" + between + "X"])
+    last = len(between) + 1
+    assert _solution_overlaps(chain, 0, 120, 8)
+    assert check_session(Session(history=[chain]))["overlaps"] == [[0, last]]
+    # The audit over a base agrees, whichever plate the base holds, and after a
+    # candidate it kept (a plate's two clouds leave the field together).
+    base = build_chain([step[c] for c in "X" + between[:4]])
+    audit = _OverlapAudit(base, 120, 8)
+    clear = build_chain([step[c] for c in "X" + between[:4] + "XSS"])
+    for layout, verdict in ((clear, False), (chain, True), (clear, False), (chain, True)):
+        assert audit.overlaps(layout) is verdict
+    assert _solution_overlaps(chain, last, 120, 8)  # the second plate alone is new
+
+
+def test_a_narrow_overhanging_body_refuses_nothing_its_centreline_accepted():
+    # A kerb 40 mm wide that overhangs by 12 mm, round a quarter bend: its rows take
+    # the centreline's samples, each disc inside the one the centreline had, so a
+    # straight the centreline's discs cleared stays clear.
+    from duplotrain.solver import _solution_overlaps
+
+    spec = {"id": "kerb", "width": 40, "paths": [
+        {"segments": [{"type": "arc", "radius": 256, "degrees": 90}]}]}
+    plain, kerb = parse_piece(spec), parse_piece({**spec, "end_overhang": 12})
+    assert (plain.body_radius, kerb.body_radius) == (20, 12)
+    centreline = [point for line in kerb.all_centrelines(8.0) for point in line]
+    for index, (x, y, _z) in enumerate(kerb.body_points(8.0)):
+        cx, cy, _cz = centreline[index // 3]  # three rows: a sample's discs follow each other
+        assert math.hypot(x - cx, y - cy) + 12 <= 20 + 1e-9
+    straight = default_catalog()["straight"]
+    pose = Pose.make(x=171, y=Fraction(-11, 2), heading=3)
+    for piece in (plain, kerb):
+        layout, _ = Layout().with_piece(piece, ORIGIN)
+        layout, _ = layout.with_piece(straight, pose)
+        assert not _solution_overlaps(layout, 0, 120, 8)
 
 
 def test_overhanging_plates_refuse_to_mate(catalog):

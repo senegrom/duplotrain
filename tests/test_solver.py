@@ -1,5 +1,7 @@
 """The loop finder: correctness, completeness on small inventories, and dedup."""
 
+from dataclasses import replace
+
 import pytest
 
 import duplotrain.solver as solver_module
@@ -328,6 +330,10 @@ def test_node_and_result_caps_report_incomplete():
     assert stopped.stats.aborted
     assert not stopped.stats.complete
     assert stopped.stats.stop_reason == "node_limit"
+    # A search cut short searched its budget of states, to the node.
+    for budget in (1, 5, 100):
+        cut = solve({"curve": 12, "straight": 4}, catalog, SolverConfig(max_nodes=budget))
+        assert cut.stats.aborted and cut.stats.nodes == budget
     capped = solve({"curve": 12}, catalog, SolverConfig(max_results=1))
     assert capped.solutions
     assert not capped.stats.complete
@@ -775,12 +781,378 @@ def test_a_teardrop_tail_may_end_at_a_ramp_top(catalog):
     everything = solve(box, catalog, SolverConfig(reversing_loops=True, use_all_pieces=True))
     assert everything.solutions
     assert all("ramp" in s.layout.piece_counts for s in everything.solutions)
+    # A walk has one open tip: it places one such ramp however many the box holds,
+    # and the others cost the search nothing.
+    for config, one in ((SolverConfig(reversing_loops=True), result),
+                        (SolverConfig(reversing_loops=True, use_all_pieces=True), everything)):
+        three = solve({**box, "ramp": 3}, catalog, config)
+        assert {s.signature for s in three.solutions} == {s.signature for s in one.solutions}
+        assert three.stats.nodes == one.stats.nodes
+    # Of two kinds of such ramp either may stand there, the other left in the box.
+    kinds = {**catalog, "ramp2": replace(catalog["ramp"], id="ramp2")}
+    either = solve({**box, "ramp2": 1}, kinds,
+                   SolverConfig(reversing_loops=True, use_all_pieces=True))
+    assert [s.piece_count for s in either.solutions] == [13, 13]
+    assert sorted("ramp2" in s.layout.piece_counts for s in either.solutions) == [False, True]
+    # A tail belongs to a teardrop, which closes into a junction: with none in the
+    # box no ramp is placed, and the circle uses every piece.
+    circle = solve({"curve": 12, "ramp": 1}, catalog,
+                   SolverConfig(reversing_loops=True, use_all_pieces=True))
+    assert [(s.kind, s.piece_count) for s in circle.solutions] == [("loop", 12)]
+    assert circle.stats.max_pieces_searched == 12
     # A completion has no open tail, even one that may end in a teardrop: its walk
-    # begins at the base. Left out, the ramp keeps no completion from using every piece.
+    # begins at the base. Left out, the ramp keeps no completion from using every
+    # piece, a switch among them or not.
     base = build_chain([(catalog["curve"], 0, 1)] * 8)
     closing = SolverConfig(min_pieces=1, reversing_loops=True, use_all_pieces=True)
     completed = solve({"curve": 4, "ramp": 1}, catalog, closing, base=base)
     assert [s.piece_count for s in completed.solutions] == [12]
+    switched = solve({"curve": 3, "switch": 1, "ramp": 1}, catalog, closing, base=base)
+    assert switched.solutions and {s.piece_count for s in switched.solutions} == {12}
+
+
+def test_a_switch_that_can_only_begin_a_teardrop_closes_into_its_own_branch():
+    from duplotrain.catalog import DEFAULT_CATALOG_SPECS
+    from duplotrain.pieces import parse_pieces
+
+    # A switch whose stem is a ramp's top: with no arch in the box it joins no walk
+    # between two joints, yet a teardrop begins with it, the stem its tail's open tip,
+    # and closes into the branch its way out does not lead to.
+    switch = next(spec for spec in DEFAULT_CATALOG_SPECS if spec["id"] == "switch")
+    kinds = parse_pieces([*DEFAULT_CATALOG_SPECS, {
+        **switch, "id": "tipsw", "port_kinds": ["ramp_top", "track", "track"]}])
+    both = SolverConfig(reversing_loops=True)
+    result = solve({"curve": 12, "tipsw": 1}, kinds, both)
+    assert result.stats.complete
+    assert [(s.kind, s.piece_count) for s in result.solutions] == [("loop", 12), ("reversing", 13)]
+    teardrop = result.solutions[1].layout
+    assert teardrop.connectable_ends() == [(0, 0)] and teardrop.placements[0].piece.id == "tipsw"
+    assert not teardrop.joint_issues()
+    # One of them begins a walk: a second, or a straight no teardrop of it takes, changes
+    # nothing, and using every piece means the curves and one such switch.
+    every = SolverConfig(reversing_loops=True, use_all_pieces=True)
+    for box in ({"curve": 12, "tipsw": 1}, {"curve": 12, "tipsw": 2}):
+        used = solve(box, kinds, every)
+        assert [s.signature for s in used.solutions] == [result.solutions[1].signature]
+    two = solve({"curve": 12, "tipsw": 2}, kinds, both)
+    assert [s.signature for s in two.solutions] == [s.signature for s in result.solutions]
+    assert two.stats.nodes == result.stats.nodes
+    # A ramp beside it would have to begin the walk too, with no junction to follow
+    # it: it stays in the box.
+    ramped = solve({"curve": 12, "tipsw": 1, "ramp": 1}, kinds, every)
+    assert [s.signature for s in ramped.solutions] == [result.solutions[1].signature]
+    # With an ordinary switch in the box either may begin a teardrop, one of them a walk.
+    either = solve({"curve": 12, "tipsw": 1, "switch": 1, "ramp": 1}, kinds, every)
+    assert either.solutions and {s.piece_count for s in either.solutions} == {14}
+    assert {pid for s in either.solutions for pid in ("tipsw", "ramp")
+            if pid in s.layout.piece_counts} == {"tipsw", "ramp"}
+    assert not any({"tipsw", "ramp"} <= set(s.layout.piece_counts) for s in either.solutions)
+    # A plain loop search has no tail for it to begin.
+    plain = solve({"curve": 12, "tipsw": 1}, kinds, SolverConfig(use_all_pieces=True))
+    assert [(s.kind, s.piece_count) for s in plain.solutions] == [("loop", 12)]
+    # One with ramp tops for branches begins a walk at a branch and leaves by the stem,
+    # with no port left that anything could close into; so does one whose other
+    # branch is a sealed face. Neither begins a teardrop of its own, and the circle
+    # uses every piece.
+    for spec in ({"port_kinds": ["track", "ramp_top", "ramp_top"]},
+                 {"port_kinds": ["ramp_top", "track", "track"], "sealed_ports": [2]}):
+        other = parse_pieces([*DEFAULT_CATALOG_SPECS, {**switch, "id": "tipsw", **spec}])
+        lone = solve({"curve": 12, "tipsw": 1}, other, every)
+        assert [(s.kind, s.piece_count) for s in lone.solutions] == [("loop", 12)]
+        assert lone.stats.max_pieces_searched == 12
+    # Nor does a junction of the stock whose third port is a sealed face spare one for
+    # a ramp's teardrop: eleven curves and that junction use every piece.
+    points = parse_pieces([*DEFAULT_CATALOG_SPECS, {
+        **switch, "id": "points", "sealed_ports": [2]}])
+    closed = solve({"curve": 11, "points": 1, "ramp": 1}, points, every)
+    assert closed.solutions
+    assert {(s.kind, s.piece_count) for s in closed.solutions} == {("loop", 12)}
+
+
+def test_a_teardrop_closes_into_a_junction_three_of_whose_ports_can_be_joined():
+    from duplotrain.catalog import DEFAULT_CATALOG_SPECS
+    from duplotrain.pieces import parse_pieces
+
+    # A teardrop gives its junction three partners: the tail's last piece and the
+    # lobe's two ends. A switch whose right branch is a ramp's top takes two, with no
+    # arch in the box, and one whose right branch is sealed takes two whatever the
+    # face is called: neither spares a ramp a port to close into, and eleven curves
+    # and the switch use every piece, as they do without the ramp.
+    switch = next(spec for spec in DEFAULT_CATALOG_SPECS if spec["id"] == "switch")
+    kinds = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**switch, "id": "topsw", "port_kinds": ["track", "track", "ramp_top"]},
+        {**switch, "id": "footseal", "port_kinds": ["track", "track", "arch_foot"],
+         "sealed_ports": [2]}])
+    every = SolverConfig(reversing_loops=True, use_all_pieces=True)
+    circle = solve({"curve": 11, "topsw": 1}, kinds, every)
+    assert [(s.kind, s.piece_count) for s in circle.solutions] == [("loop", 12)]
+    for junction in ("topsw", "footseal"):
+        for ramps in (1, 3):
+            ramped = solve({"curve": 11, junction: 1, "ramp": ramps}, kinds, every)
+            assert [(s.kind, s.piece_count) for s in ramped.solutions] == [("loop", 12)], (
+                junction, ramps)
+            assert ramped.stats.max_pieces_searched == 12
+            assert ramped.stats.nodes == solve({"curve": 11, junction: 1}, kinds, every).stats.nodes
+    # A sealed face offers no connector, to a loop no more than to a teardrop: the
+    # ramp's top has no partner in the box, and the plain search leaves it alone too.
+    plain = solve({"curve": 11, "footseal": 1, "ramp": 1}, kinds, SolverConfig(use_all_pieces=True))
+    assert [(s.kind, s.piece_count) for s in plain.solutions] == [("loop", 12)]
+    # Nor does the sealed foot make the other switch's ramp top a port to join: with
+    # both in the box no ramp begins a tail, and the search asks for thirteen pieces.
+    both = solve({"curve": 11, "topsw": 1, "footseal": 1, "ramp": 1}, kinds, every)
+    assert both.stats.complete and both.stats.max_pieces_searched == 13
+    # An arch in the box takes the ramp's top and the switch's: the ramp joins walks,
+    # and the switch's three ports can all be joined.
+    arched = solve({"curve": 11, "topsw": 1, "ramp": 1, "span": 1}, kinds, every)
+    assert arched.stats.max_pieces_searched == 14
+
+
+def test_a_piece_is_no_partner_of_its_own():
+    from duplotrain.catalog import DEFAULT_CATALOG_SPECS
+    from duplotrain.pieces import parse_pieces
+
+    # A bridge extension: its foot rests on a ramp's top, its own top takes an arch's
+    # foot. One of them in a box with neither finds no partner but itself, and joins
+    # no walk: the box closes what it closes without it, a ramp beside it or not.
+    spec = {spec["id"]: spec for spec in DEFAULT_CATALOG_SPECS}
+    kinds = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["straight"], "id": "ext", "port_names": ["foot", "top"],
+         "port_kinds": ["arch_foot", "ramp_top"]},
+        # A switch whose branches could take only each other, and one whose right
+        # branch is a ramp's top.
+        {**spec["switch"], "id": "selfsw", "port_kinds": ["track", "ramp_top", "arch_foot"]},
+        {**spec["switch"], "id": "topsw", "port_kinds": ["track", "track", "ramp_top"]}])
+    plain = SolverConfig(use_all_pieces=True)
+    every = SolverConfig(use_all_pieces=True, reversing_loops=True)
+    oval = solve({"curve": 12, "straight": 4}, kinds, plain)
+    assert [(s.kind, s.piece_count) for s in oval.solutions] == [("loop", 16)] * 4
+    for extra in ({"ext": 1}, {"ext": 1, "ramp": 1}):
+        alone = solve({"curve": 12, "straight": 4, **extra}, kinds, plain)
+        assert [s.signature for s in alone.solutions] == [s.signature for s in oval.solutions]
+        assert alone.stats.nodes == oval.stats.nodes
+    for config in (plain, every):
+        circle = solve({"curve": 12, "selfsw": 1}, kinds, config)
+        assert [(s.kind, s.piece_count) for s in circle.solutions] == [("loop", 12)]
+    teardrops = solve({"curve": 12, "straight": 2, "switch": 1}, kinds, every)
+    assert len(teardrops.solutions) == 23
+    extended = solve({"curve": 12, "straight": 2, "switch": 1, "ext": 1}, kinds, every)
+    assert [s.signature for s in extended.solutions] == [s.signature for s in teardrops.solutions]
+    # Two of them are each other's partners on paper, and the search asks for both.
+    paired = solve({"curve": 12, "straight": 4, "ext": 2}, kinds, plain)
+    assert paired.stats.max_pieces_searched == 18
+    # Where a junction's third port takes nothing the stock holds but would carry the
+    # extension's foot, the extension begins a teardrop: its top the tail's open tip,
+    # its foot on that port, the lobe closing into the junction's other two.
+    for config, found in ((every, [("reversing", 13)]), (SolverConfig(reversing_loops=True),
+                                                         [("loop", 12), ("reversing", 13)])):
+        tipped = solve({"curve": 11, "topsw": 1, "ext": 1}, kinds, config)
+        assert [(s.kind, s.piece_count) for s in tipped.solutions] == found
+        teardrop = tipped.solutions[-1].layout
+        assert teardrop.placements[0].piece.id == "ext" and not teardrop.joint_issues()
+        assert teardrop.connectable_ends() == [(0, 1)]  # the extension's top, open
+    # A second one extends the tail, each on the other.
+    longer = solve({"curve": 11, "topsw": 1, "ext": 2}, kinds, every)
+    assert [(s.kind, s.piece_count) for s in longer.solutions] == [("reversing", 14)]
+    # With that junction's left branch sealed its one way through ends at the ramp's
+    # top, which only the extension takes, whose own top nothing takes: first the one
+    # and then the other leaves the stock, and the curves close their circle alone.
+    sealed = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["straight"], "id": "ext", "port_names": ["foot", "top"],
+         "port_kinds": ["arch_foot", "ramp_top"]},
+        {**spec["switch"], "id": "topsw", "port_kinds": ["track", "track", "ramp_top"],
+         "sealed_ports": [1]}])
+    shut = solve({"curve": 12, "topsw": 1, "ext": 1}, sealed, every)
+    assert [(s.kind, s.piece_count) for s in shut.solutions] == [("loop", 12)]
+    assert shut.stats.max_pieces_searched == 12
+    # Nor is a junction its own partner. On a bridge deck with no track, curves that end
+    # in ramp tops and a switch with an arch's foot at its stem and at one branch: the
+    # other branch, a ramp's top, could carry only that switch's own feet, so a ramp has
+    # no junction to begin a teardrop for, and the search asks for the twelve alone.
+    deck = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["curve"], "id": "tcurve", "port_kinds": ["ramp_top", "ramp_top"]},
+        {**spec["switch"], "id": "footsw", "port_kinds": ["arch_foot", "arch_foot", "ramp_top"]}])
+    decked = solve({"tcurve": 11, "footsw": 1, "ramp": 1}, deck, every)
+    assert decked.stats.complete and decked.stats.max_pieces_searched == 12
+
+
+def test_a_tip_and_the_piece_it_carries_keep_each_other_in_the_search():
+    from duplotrain.catalog import DEFAULT_CATALOG_SPECS
+    from duplotrain.pieces import parse_pieces
+
+    # A piece at a teardrop's tip is the partner of the piece after it: the two find
+    # their places together or not at all, and judged one at a time each loses the other.
+    spec = {spec["id"]: spec for spec in DEFAULT_CATALOG_SPECS}
+    kinds = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        # Switches whose stem is a ramp's top: one with an arch's foot for a branch.
+        {**spec["switch"], "id": "v", "port_kinds": ["ramp_top", "arch_foot", "track"]},
+        {**spec["switch"], "id": "w", "port_kinds": ["ramp_top", "track", "track"]},
+        {**spec["curve"], "id": "topcurve", "port_kinds": ["ramp_top", "track"]},
+        {**spec["straight"], "id": "ext", "port_names": ["foot", "top"],
+         "port_kinds": ["arch_foot", "ramp_top"]}])
+    both = SolverConfig(reversing_loops=True)
+    every = SolverConfig(reversing_loops=True, use_all_pieces=True)
+    plain = SolverConfig(use_all_pieces=True)
+
+    def found(box, config):
+        result = solve(box, kinds, config)
+        assert result.stats.complete
+        return [(s.kind, s.piece_count) for s in result.solutions], result.stats.max_pieces_searched
+
+    # The switch at the tip, its stem open; its foot carries the curve with a ramp's
+    # top, whose only partner it is, and eleven curves close into its track branch.
+    box = {"curve": 11, "v": 1, "topcurve": 1}
+    assert found(box, both) == ([("reversing", 13)], 13)
+    assert found(box, every) == ([("reversing", 13)], 13)
+    teardrop = solve(box, kinds, every).solutions[0].layout
+    assert teardrop.placements[0].piece.id == "v" and not teardrop.joint_issues()
+    assert teardrop.piece_counts == {"curve": 11, "v": 1, "topcurve": 1}
+    # A plain search has no tip: neither of the two joins a loop, and eleven curves
+    # close none, as the search knows before its first pass.
+    assert found(box, plain) == ([], 0)
+    # An extension at the tip, its foot on the switch's stem: the switch joins the
+    # walk only so, or begins one itself with the extension left in the box.
+    box = {"curve": 12, "w": 1, "ext": 1}
+    assert found(box, both) == ([("loop", 12), ("reversing", 14), ("reversing", 13)], 14)
+    assert found(box, every) == ([("reversing", 14)], 14)
+    assert found(box, plain) == ([("loop", 12)], 12)
+    # A second extension lies between two joints, on the first.
+    assert found({**box, "ext": 2}, every) == ([("reversing", 15)], 15)
+    # A ramp beside them could carry the extension's foot as well as the switch's stem
+    # does, and so joins the count: the search asks for all fifteen, which no layout
+    # takes (one foot, two tops). Partners are judged by kind, not counted.
+    assert found({**box, "ramp": 1}, every) == ([], 15)
+    assert found({**box, "ramp": 1}, both) == found(box, both)[:1] + (15,)
+    # But that foot is no partner for a port the walk would have to leave by. A crossing
+    # whose second route runs from one ramp's top to another takes the foot at one end
+    # and nothing at the other: the extension begins no teardrop there, and thirteen
+    # curves and straights with the crossing use every piece, as without it.
+    crossed = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["crossing"], "id": "topx",
+         "port_kinds": ["track", "track", "ramp_top", "ramp_top"]},
+        {**spec["straight"], "id": "ext", "port_names": ["foot", "top"],
+         "port_kinds": ["arch_foot", "ramp_top"]}])
+    through = solve({"curve": 12, "straight": 1, "topx": 1}, crossed, every)
+    assert [(s.kind, s.piece_count) for s in through.solutions] == [("loop", 14)]
+    dead = solve({"curve": 12, "straight": 1, "topx": 1, "ext": 1}, crossed, every)
+    assert [s.signature for s in dead.solutions] == [s.signature for s in through.solutions]
+    assert (dead.stats.nodes, dead.stats.max_pieces_searched) == (through.stats.nodes, 14)
+    # A port to close into is what a tip offers an exit, of whatever kind. A crossing
+    # with a ramp's top for a stem, an arch's foot on its other route and that route's
+    # far end sealed: no way out of it is a foot, yet a lobe may close into the foot,
+    # and the curve whose top would carry it joins the walk for that alone.
+    footed = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["crossing"], "id": "tipx", "sealed_ports": [3],
+         "port_kinds": ["ramp_top", "track", "arch_foot", "track"]},
+        {**spec["curve"], "id": "topcurve", "port_kinds": ["ramp_top", "track"]}])
+    asked = solve({"curve": 11, "topcurve": 1, "tipx": 1}, footed, every).stats
+    assert asked.complete and asked.max_pieces_searched == 13
+    assert solve({"curve": 11, "tipx": 1}, footed, every).stats.max_pieces_searched == 11
+    # The piece after a tip lies between two joints: a tip's way out is no partner for
+    # another piece that could only stand at a tip itself. A curve with a ramp's top at
+    # both ends finds the extension's foot for one of them and nothing for the other,
+    # and leaves the search of a box with an extension, a ramp and a switch as it was.
+    twin = parse_pieces([
+        *DEFAULT_CATALOG_SPECS,
+        {**spec["straight"], "id": "ext", "port_names": ["foot", "top"],
+         "port_kinds": ["arch_foot", "ramp_top"]},
+        {**spec["curve"], "id": "tops", "port_kinds": ["ramp_top", "ramp_top"]}])
+    box = {"curve": 12, "switch": 1, "ramp": 1, "ext": 1}
+    without, beside = solve(box, twin, both), solve({**box, "tops": 1}, twin, both)
+    assert without.solutions and any("ext" in s.layout.piece_counts for s in without.solutions)
+    assert [s.signature for s in beside.solutions] == [s.signature for s in without.solutions]
+    assert (beside.stats.nodes, beside.stats.max_pieces_searched) == (
+        without.stats.nodes, without.stats.max_pieces_searched)
+    # The junction a teardrop closes into is one the walk passes. Three tracks side by
+    # side on one piece, each with a ramp's top for one end, find partners at three
+    # ports, and no walk passes any of them: a ramp has no teardrop to begin there,
+    # and the search is the same with ramps in the box as without.
+    comb = parse_pieces([*DEFAULT_CATALOG_SPECS, {
+        "id": "comb", "name": "three tracks side by side", "port_kinds": ["ramp_top", "track"] * 3,
+        "paths": [{"start": {"y": 100 * row}, "segments": [{"type": "straight", "run": 128}]}
+                  for row in range(3)]}])
+    lone = solve({"curve": 12, "comb": 1}, comb, both)
+    ramped = solve({"curve": 12, "comb": 1, "ramp": 2}, comb, both)
+    assert [s.signature for s in ramped.solutions] == [s.signature for s in lone.solutions]
+    assert (ramped.stats.nodes, ramped.stats.max_pieces_searched) == (
+        lone.stats.nodes, lone.stats.max_pieces_searched)
+
+
+@pytest.mark.parametrize("box, options", [
+    ({"curve": 12, "switch": 1, "straight": 2}, {}),
+    ({"curve": 12, "switch": 1, "straight": 2}, {"max_results": 3}),
+    ({"curve": 12, "switch": 2, "crossing": 1}, {"max_pieces": 13}),
+    ({"curve": 11, "switch": 1, "ramp": 1}, {}),
+    ({"curve": 12, "switch": 1, "ramp": 2, "span": 2}, {"max_pieces": 14}),
+    ({"curve": 12, "switch": 1, "straight": 1}, {"slop": 5.0}),
+    # A straight's length of slop: thirteen forced plain loops among the teardrops.
+    ({"curve": 12, "switch": 1, "straight": 1}, {"slop": 130.0}),
+    ({"curve": 12, "switch": 1, "straight": 1}, {"use_all_pieces": True}),
+    ({"curve": 12, "switch": 1}, {"completion_lookahead": 0}),
+    ({"curve": 12, "switch": 1, "straight": 1}, {"engine": "field"}),
+])
+def test_a_search_for_teardrops_alone_finds_the_teardrops_of_the_search_for_both(catalog, box,
+                                                                                options):
+    # A teardrop closes into a junction's stub, never onto its walk's start: a walk
+    # that could only close a plain loop is passed over, and what is left are the
+    # same teardrops, in the same order, from the same passes, in fewer states.
+    both = solve(box, catalog, SolverConfig(
+        reversing_loops=True, solution_filter=lambda found: found.kind == "reversing", **options))
+    alone = solve(box, catalog, SolverConfig(reversing_loops=True, plain_loops=False, **options))
+    assert alone.solutions and all(found.kind == "reversing" for found in alone.solutions)
+    assert [found.signature for found in alone.solutions] == [
+        found.signature for found in both.solutions]
+    assert (alone.stats.stop_reason, alone.stats.max_pieces_searched) == (
+        both.stats.stop_reason, both.stats.max_pieces_searched)
+    # Less than half of them where the reverse tables say what can still close.
+    tables = options.get("completion_lookahead", 1) > 0
+    assert alone.stats.nodes * (2 if tables else 1) < both.stats.nodes
+
+
+def test_a_search_for_teardrops_alone_passes_its_own_start_without_closing_there():
+    from duplotrain.pieces import parse_pieces
+
+    # Quarter bends, a wye and a run as long as the slop: a walk comes within the slop
+    # of its own start, heading as it began, while the wye's stub can still take it.
+    # The search for both kinds closes a forced plain loop there; the search for
+    # teardrops alone walks on.
+    quarter = parse_pieces([
+        {"id": "bend", "paths": [{"segments": [{"type": "arc", "radius": 128, "degrees": 90}]}]},
+        {"id": "run", "paths": [{"segments": [{"type": "straight", "run": 256}]}]},
+        {"id": "wye", "port_names": ["stem", "left", "right"], "paths": [
+            {"segments": [{"type": "arc", "radius": 128, "degrees": 90}]},
+            {"segments": [{"type": "arc", "radius": 128, "degrees": -90}]}]},
+    ])
+    box = {"bend": 3, "run": 1, "wye": 1}
+    both = solve(box, quarter, SolverConfig(reversing_loops=True, slop=260.0))
+    alone = solve(box, quarter, SolverConfig(reversing_loops=True, plain_loops=False, slop=260.0))
+    assert any(found.kind == "loop" and not found.exact for found in both.solutions)
+    assert alone.solutions and {found.kind for found in alone.solutions} == {"reversing"}
+    assert [found.signature for found in alone.solutions] == [
+        found.signature for found in both.solutions if found.kind == "reversing"]
+    assert alone.stats.complete and both.stats.complete
+
+
+def test_a_search_for_teardrops_alone_needs_a_junction_and_is_a_fresh_one(catalog):
+    alone = SolverConfig(reversing_loops=True, plain_loops=False)
+    # No junction, no stub to close into: every pass ends at its first state.
+    none = solve({"curve": 12, "straight": 4}, catalog, alone)
+    assert not none.solutions and none.stats.complete
+    assert none.stats.nodes == none.stats.max_pieces_searched - alone.min_pieces + 1
+    # Neither does a walk that has spent its junctions' stubs go on for a loop.
+    looped = solve({"curve": 12, "switch": 1}, catalog, alone)
+    assert {found.kind for found in looped.solutions} == {"reversing"}
+    with pytest.raises(ValueError, match="plain_loops=False looks for fresh teardrops alone"):
+        solve({"curve": 12}, catalog, SolverConfig(plain_loops=False))
+    base = build_chain([(catalog["curve"], 0, 1)] * 8)
+    with pytest.raises(ValueError, match="plain_loops=False looks for fresh teardrops alone"):
+        solve({"curve": 4, "switch": 1}, catalog, alone, base=base)
 
 
 def test_loops_come_shortest_first(catalog):
@@ -815,3 +1187,27 @@ def test_a_stepwise_loop_search_answers_to_its_own_result_limit(catalog):
                                       limits=solver_module.SearchLimits(max_results=50))
     events = list(islice(steps, 1000))
     assert [e["solution"].piece_count for e in events if e["kind"] == "solution"] == [12, 14]
+
+
+def test_a_stepwise_loop_search_deepens_to_its_configured_depth_and_ends(catalog, monkeypatch):
+    # Raising a limit lengthens a completion. A fresh loop lengthens as far as its
+    # configuration says, whatever the limits' piece bound, and then it is over: it
+    # never waits at a piece or walk limit for a bound nobody can raise.
+    def run(steps):
+        events = []
+        for _ in range(1000):
+            try:
+                events.append(next(steps))
+            except StopIteration as done:
+                return events, done.value
+        pytest.fail("the search waits instead of ending")
+
+    limits = solver_module.SearchLimits(max_results=50, max_pieces=12)
+    events, result = run(solver_module.solve_steps({"curve": 12, "straight": 2}, catalog,
+                                                   limits=limits))
+    assert [s.piece_count for s in result.solutions] == [14, 12] and result.stats.complete
+    assert not any(e["kind"] == "piece_limit" for e in events)
+    monkeypatch.setattr(solver_module, "_MAX_WALK_STEPS", 6)
+    events, result = run(solver_module.solve_steps({"curve": 12}, catalog, limits=limits))
+    assert not result.solutions and result.stats.stop_reason == "piece_limit"
+    assert not any(e["kind"] == "walk_limit" for e in events)

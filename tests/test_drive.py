@@ -116,6 +116,16 @@ def test_wrong_tongue_derails_at_a_dangling_stub(catalog):
     assert drive(layout, start=(0, 0), switch_states={switch: 1}).outcome == "endless"
 
 
+def test_a_tongue_trailed_from_its_default_branch_is_no_new_state(catalog):
+    """Every tongue starts aimed at its default branch, so a lap that trails the
+    switch from that branch returns to the starting state: the first lap is the cycle."""
+    layout = build_chain([(catalog["switch"], 0, 1)] + [(catalog["curve"], *LEFT)] * 11)
+    layout = layout.join(layout.connectable_ends()[-1], (0, 0))
+    for index in range(12):
+        report = drive(layout, start=(index, 1))  # the trailing way round
+        assert (report.outcome, report.cycle_start, len(report.steps)) == ("endless", 0, 12)
+
+
 def test_stop_stone_parks_every_run(catalog):
     layout = closed_oval(catalog).with_accessory(0, "stone_stop")
     verdict = classify(layout)
@@ -277,10 +287,10 @@ def test_find_perfect_loops_dedupes_isomorphs(catalog):
         assert any(sid == "stone_direction" for _i, sid in layout.accessories)
     keys = {congruence_key(layout) for layout, _v in found}
     assert len(keys) == 4
-    # Level crossings draw the same line as straights: the solver's nine piece
+    # Level crossings draw the same line as straights: the solver's ten piece
     # arrangements trace those same four curves, and each counts once.
     box = {"curve": 12, "straight": 2, "level_crossing": 2}
-    assert len(solve(box, catalog, cfg).solutions) == 9
+    assert len(solve(box, catalog, cfg).solutions) == 10
     crossed = find_perfect_loops(box, catalog, cfg)
     assert crossed.stats.complete and len(crossed) == 4
     assert {congruence_key(layout) for layout, _v in crossed} == keys

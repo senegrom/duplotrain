@@ -90,5 +90,5 @@ def test_counts_added_together_are_bounded_before_anything_is_written(tmp_path):
     out = tmp_path / "out"
     result = CliRunner().invoke(cli.main, ["solve", "--curve", "5", "--inventory", str(box),
                                            "-o", str(out)])
-    assert result.exit_code == 1 and "the counts added together" in result.output
+    assert result.exit_code == 2 and "the counts added together" in result.output
     assert not out.exists()

@@ -220,8 +220,9 @@ def test_solve_with_set_shortcut(runner):
     assert result.exit_code == 0, result.output
     assert "No closed loop fits" in result.output
 
+    # A set nobody knows is a bad option value, like any other.
     result = runner.invoke(main, ["solve", "--set", "9999"])
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "unknown set" in result.output
 
 
@@ -233,9 +234,19 @@ def test_check_reports_each_pair_of_open_ends_and_their_gap(runner, tmp_path):
     assert result.exit_code == 1
     assert "2 open end(s)" in result.output
     # The half circle's two ends face each other across its 512 mm diameter.
-    assert "Open ends (0, 0) <-> (5, 1): gap 512 mm" in result.output
+    assert "Open ends (0, 0) <-> (5, 1): gap 512 mm\n" in result.output
     # Each could join the other, so neither is named alone.
     assert "with no other end to join" not in result.output
+    # A gap is measured on the floor plan: ends one above the other are no near
+    # miss, and the report says how far apart in height they are.
+    straight = default_catalog()["straight"]
+    stacked, _ = Layout().with_piece(straight, ORIGIN)
+    stacked, upper = stacked.with_piece(
+        straight, straight.frame_for(0, stacked.pose_of((0, 1)).then(0, 0, "76.8", 12)))
+    path.write_text(json.dumps(layout_to_dict(stacked)))
+    printed = runner.invoke(main, ["check", str(path)]).output
+    assert f"Open ends (0, 1) <-> ({upper}, 0): gap 0 mm, 76.8 mm apart in height\n" in printed
+    assert f"Open ends (0, 0) <-> ({upper}, 0): gap 128 mm, 76.8 mm apart in height\n" in printed
 
 
 def test_check_names_ends_that_meet_but_cannot_join(runner, tmp_path):
@@ -308,16 +319,25 @@ def test_solve_passes_its_piece_limit_and_says_when_the_search_runs_out(runner, 
                                            "--straight", "1", "--reversing"]).output.split())
     assert "stopped: node_limit" in output and (
         "a closure may still exist (a higher --max-nodes searches further)." in output)
-    # Both stopped short: the loops' limit comes first, as their search does.
+    # Both stopped short: the header names the loops' limit, as their search comes
+    # first, and the advice both, in that order.
     monkeypatch.setattr(cli, "solve", lambda _inventory, _catalog, config: SolveResult(
         [], SolveStats(complete=False,
                        stop_reason="node_limit" if config.reversing_loops else "piece_limit")))
     output = " ".join(runner.invoke(main, ["solve", "--curve", "12", "--switch", "1",
                                            "--straight", "1", "--reversing",
                                            "--max-pieces", "13"]).output.split())
-    assert "stopped: piece_limit" in output and (
-        "a closure may still exist (loops of more than --max-pieces 13 were not searched)."
-        in output)
+    assert "stopped: piece_limit)" in output and (
+        "a closure may still exist (loops of more than --max-pieces 13 were not searched; "
+        "a higher --max-nodes searches further)." in output)
+    # Stopped by the same limit, they name it once.
+    monkeypatch.setattr(cli, "solve", lambda *_args: SolveResult(
+        [], SolveStats(complete=False, stop_reason="piece_limit")))
+    output = " ".join(runner.invoke(main, ["solve", "--curve", "12", "--switch", "1",
+                                           "--straight", "1", "--reversing",
+                                           "--max-pieces", "13"]).output.split())
+    assert "a closure may still exist (loops of more than --max-pieces 13 were not searched)." \
+        in output
 
 
 @pytest.mark.parametrize("args, advice", [
@@ -608,8 +628,8 @@ def test_a_box_that_cannot_build_a_teardrop_searches_for_loops_alone(runner, tmp
                                                                      turned_on):
     # A teardrop closes into a junction a train can leave two ways, a switch, and
     # carries its stone on a straight: a box short of one or the other searches for
-    # loops alone, as without reversing, stops at their limit and says nothing of
-    # teardrops.
+    # loops alone, as without reversing, stops at their limit and says why no
+    # teardrop was looked for.
     if isinstance(box, dict):
         listed = tmp_path / "box.json"
         listed.write_text(json.dumps(box))
@@ -625,7 +645,9 @@ def test_a_box_that_cannot_build_a_teardrop_searches_for_loops_alone(runner, tmp
     assert "stopped: result_limit" in printed and (
         "The search stopped at --max-results 1, shortest first; raise it, or --min-pieces, "
         "for longer loops." in printed)
-    assert "teardrop" not in printed
+    assert ("No teardrops were looked for: one needs a switch to close into and a "
+            "straight for its stone." in printed)
+    assert "teardrop" not in plain.output
 
 
 def test_teardrops_are_searched_to_the_full_depth_once_every_loop_is_found(runner):
@@ -683,13 +705,16 @@ def test_teardrops_are_searched_with_the_nodes_the_loops_left(runner, monkeypatc
     monkeypatch.setattr(cli, "solve", recording)
     args = ["solve", "--curve", "12", "--straight", "4", "--switch", "1", "--reversing",
             "--max-results", "3"]
-    result = runner.invoke(main, [*args, "--max-nodes", "1000"])
+    result = runner.invoke(main, [*args, "--max-nodes", "400"])
     assert result.exit_code == 0, result.output
     (_, loops), (config, teardrops) = searches
-    assert config.max_nodes == 1000 - loops.stats.nodes
+    assert config.max_nodes == 400 - loops.stats.nodes
+    # The second search looks for teardrops alone: the loops are found already.
+    assert config.reversing_loops and not config.plain_loops
     assert teardrops.stats.stop_reason == "node_limit"
     printed = " ".join(result.output.split())
-    assert f"({loops.stats.nodes + teardrops.stats.nodes:,} states searched in 3.0s" in printed
+    assert loops.stats.nodes + teardrops.stats.nodes == 400  # the budget, to the node
+    assert "(400 states searched in 3.0s" in printed
     # Both stopped short: the header names the loops' stop, a note the teardrops'.
     assert "3.0s, stopped: result_limit)" in printed
     assert "The search for teardrops ran out of --max-nodes." in printed
@@ -700,36 +725,92 @@ def test_teardrops_are_searched_with_the_nodes_the_loops_left(runner, monkeypatc
     printed = " ".join(result.output.split())
     assert result.exit_code == 0 and len(searches) == 1, result.output
     assert "stopped: node_limit" in printed and "teardrops ran out" not in printed
+    assert "(100 states searched" in printed  # the budget, to the node
     assert table_rows(result.output) and (
         "No teardrops were looked for: the loops used up --max-nodes." in printed)
     plain = runner.invoke(main, [*args, "--no-reversing", "--max-nodes", "100"]).output
     assert table_rows(plain) == table_rows(result.output)
     assert "No teardrops" not in " ".join(plain.split())
 
-    # Loops that finish on the budget's last node did not run out of it: the
-    # teardrops are still looked for, with one node.
-    def finishing_on_the_last_node(inventory, catalog, config):
-        searched = recording(inventory, catalog, config)
-        if not config.reversing_loops:
-            searched.stats.nodes = config.max_nodes  # the loops' search, every node spent
-        return searched
+    # Loops that end one state short of the budget leave the teardrops that state.
+    def ending_with(left):
+        def search(inventory, catalog, config):
+            searched = recording(inventory, catalog, config)
+            if not config.reversing_loops:
+                searched.stats.nodes = config.max_nodes - left  # the loops' search
+            return searched
+        return search
 
-    monkeypatch.setattr(cli, "solve", finishing_on_the_last_node)
+    monkeypatch.setattr(cli, "solve", ending_with(1))
     searches.clear()
     result = runner.invoke(main, [*args, "--max-nodes", "1000"])
     assert result.exit_code == 0 and len(searches) == 2, result.output
-    assert searches[1][0].max_nodes == 1
-    assert "The search for teardrops ran out of --max-nodes." in " ".join(result.output.split())
-    # Nor did loops all found by then. Under --use-all no loop takes every piece of
-    # this box, but a teardrop does: with nothing listed, a closure may still exist.
+    assert searches[1][0].max_nodes == searches[1][1].stats.nodes == 1
+    printed = " ".join(result.output.split())
+    assert "(1,000 states searched in 3.0s, stopped: result_limit)" in printed
+    assert "The search for teardrops ran out of --max-nodes." in printed
+    # Loops that end on its last state, not cut short by it, leave them none: the
+    # run searches its budget and no state more.
+    monkeypatch.setattr(cli, "solve", ending_with(0))
+    searches.clear()
+    result = runner.invoke(main, [*args, "--max-nodes", "1000"])
+    assert result.exit_code == 0 and len(searches) == 1, result.output
+    printed = " ".join(result.output.split())
+    assert "(1,000 states searched in 1.0s, stopped: result_limit)" in printed
+    assert table_rows(result.output) and (
+        "No teardrops were looked for: the loops used up --max-nodes." in printed)
+    # Every loop found by then is no proof that nothing closes. Under --use-all no
+    # loop takes every piece of this box, but a teardrop does: with nothing listed
+    # and no teardrop looked for, a closure may still exist.
     searches.clear()
     result = runner.invoke(main, ["solve", "--curve", "12", "--straight", "1", "--switch", "1",
                                   "--reversing", "--use-all", "--max-nodes", "1000"])
-    assert result.exit_code == 0 and len(searches) == 2, result.output
-    assert searches[0][1].stats.complete and searches[1][0].max_nodes == 1
+    assert result.exit_code == 0 and len(searches) == 1, result.output
+    assert searches[0][1].stats.complete
+    printed = " ".join(result.output.split())
+    assert "(1,000 states searched in 1.0s, stopped: node_limit)" in printed
     assert not table_rows(result.output) and (
         "No loop found within the search limits; a closure may still exist (a higher "
-        "--max-nodes searches further)." in " ".join(result.output.split()))
+        "--max-nodes searches further)." in printed)
+
+
+def test_a_run_that_lists_nothing_names_every_limit_that_stopped_it(runner, monkeypatch):
+    # The loops stop at --max-pieces, the teardrops at --max-nodes: a teardrop of
+    # fourteen pieces exists, and only a higher --max-nodes lists it.
+    searches = []
+
+    def ending_with(left):
+        def search(inventory, catalog, config):
+            searches.append(solve(inventory, catalog, config))
+            if left is not None and not config.reversing_loops:
+                searches[-1].stats.nodes = config.max_nodes - left  # the loops' search
+            return searches[-1]
+        return search
+
+    monkeypatch.setattr(cli, "solve", ending_with(None))
+    args = ["solve", "--curve", "12", "--switch", "1", "--straight", "1", "--slope", "1",
+            "--reversing", "--min-pieces", "13", "--max-pieces", "14"]
+    result = runner.invoke(main, args)
+    assert result.exit_code == 0 and len(table_rows(result.output)) == 1, result.output
+    assert searches[0].stats.stop_reason == "piece_limit" and not searches[0].solutions
+    both = ("No loop found within the search limits; a closure may still exist (loops of "
+            "more than --max-pieces 14 were not searched; a higher --max-nodes searches "
+            "further).")
+    # One state left for the teardrops, then none: either way the budget stopped them.
+    for left, searched in ((1, 2), (0, 1)):
+        monkeypatch.setattr(cli, "solve", ending_with(left))
+        searches.clear()
+        result = runner.invoke(main, [*args, "--max-nodes", "100000"])
+        printed = " ".join(result.output.split())
+        assert result.exit_code == 0 and len(searches) == searched, result.output
+        assert not table_rows(result.output)
+        assert "(100,000 states searched" in printed and "stopped: piece_limit)" in printed
+        assert both in printed
+    # Without reversing no teardrop was wanted, and the pieces alone stopped the run.
+    result = runner.invoke(main, [*args, "--no-reversing", "--max-nodes", "100000"])
+    printed = " ".join(result.output.split())
+    assert ("a closure may still exist (loops of more than --max-pieces 14 were not "
+            "searched)." in printed)
 
 
 def test_the_stubs_column_counts_dangling_switch_branches_not_teardrop_tails(runner):

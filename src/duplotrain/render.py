@@ -5,7 +5,8 @@ ticks, and dots at the joints.  Raised and climbing track is tinted by its heigh
 the layout's lowest track, and bridge pieces and track raised on bricks have their
 elevation printed on them.  Where track passes over track, the track that is higher
 there is drawn on top: climbing track is ordered one sleeper spacing at a time, not by
-its piece's mean height.  Output format follows the
+its piece's mean height.  A road plate is drawn as far as it lies past its connectors,
+and the track that meets it there on its rim.  Output format follows the
 file extension (``.png``, ``.svg``, ``.pdf``); pass no path to get the figure back
 for further fiddling.
 
@@ -96,8 +97,10 @@ def _offset(
 
 
 _Point = tuple[float, float]
-_Chunk = tuple[float, list[tuple[float, list[_Point]]], list[list[_Point]] | None,
+_Chunk = tuple[tuple[float, int], list[tuple[float, list[_Point]]], list[list[_Point]] | None,
                list[list[_Point]], list[list[_Point]]]
+#: The end of a road plate's track, its height, and how far the plate lies past it.
+_Rim = tuple[float, float, float, float]
 
 
 def _mean_height(line3d: Sequence[tuple[float, float, float]], start: int, end: int) -> float:
@@ -105,21 +108,54 @@ def _mean_height(line3d: Sequence[tuple[float, float, float]], start: int, end: 
     return sum(point[2] for point in line3d[start:end + 1]) / (end - start + 1)
 
 
-def _track_chunks(
-    lines3d: Sequence[Sequence[tuple[float, float, float]]], half_width: float
-) -> Iterator[_Chunk]:
-    """The drawing pieces of one placement's paths, each with the height that orders it.
+def _rim_met(end: tuple[float, float, float], rims: Sequence[_Rim]) -> tuple[float, float]:
+    """The road plate's rim that track ending at *end* lies on: its reach and its height.
 
-    Yields ``(height, decks, edges, rails, sleepers)``, the decks as ``(tint height,
-    polygon)`` pairs.  A flat path stays whole, its deck outlined as one polygon
-    (``edges`` is None).  A climbing path is cut at the sample points nearest midway
-    between its sleepers: each piece is ordered by its own mean height, so a crossing
-    follows the height of the track where it crosses, and carries one sleeper, clear of
-    the decks beside it.  Its deck is tinted three sample chords at a time.  Offsets and
-    sleeper positions come from the whole path, so the cuts add neither end lines nor
-    sleepers.
+    A reach of 0.0 for none.  Track meets a plate where it ends at the plate's height
+    within the rim's reach of the plate's own end: the piece joined to the plate there,
+    or one a joint's play off.  Track that only crosses a plate does not, whatever its
+    height.  Of two such plates the higher counts: the track is drawn after both.
     """
-    for line3d in lines3d:
+    x, y, z = end
+    height, reach = max(((rz, reach) for rx, ry, rz, reach in rims
+                         if abs(rz - z) < 0.05 and math.hypot(rx - x, ry - y) <= reach),
+                        default=(0.0, 0.0))
+    return reach, height
+
+
+def _track_chunks(
+    lines3d: Sequence[Sequence[tuple[float, float, float]]], half_width: float,
+    overhang: float = 0.0, rims: Sequence[_Rim] = (),
+) -> Iterator[_Chunk]:
+    """The drawing pieces of one placement's paths, each with the band that orders it.
+
+    Yields ``(band, decks, edges, rails, sleepers)``, the decks as ``(tint height,
+    polygon)`` pairs and the band as a height and 0, or 1 for what is drawn after
+    everything else at that height.  A flat path stays whole, its deck outlined as one
+    polygon (``edges`` is None).  A climbing path is cut at the sample points nearest
+    midway between its sleepers: each piece is ordered by its own mean height, so a
+    crossing follows the height of the track where it crosses, and carries one sleeper,
+    clear of the decks beside it.  Its deck is tinted three sample chords at a time.
+    Offsets and sleeper positions come from the whole path, so the cuts add neither end
+    lines nor sleepers.  A flat body that lies *overhang* past its connectors, a road
+    plate, has its deck drawn that much farther at both ends, with one line round it;
+    its rails and sleepers stay on its track.  The track that meets a plate lies on that
+    rim (*rims*: the ends of the layout's plates): of a path that ends there, the pieces
+    within the rim's reach of that end are of the plate's height and drawn after it,
+    however the path climbs to the plate.  A flat piece lies on a rim as a whole, every
+    flat path of it at that height: drawn apart, a switch's branch on the rim would cover
+    the other branch's rails where the two overlap.  A plate itself lies on no rim.
+    """
+    if overhang:
+        rims = ()
+    flats = [all(point[2] == line3d[0][2] for point in line3d) for line3d in lines3d]
+    met = [(_rim_met(line3d[0], rims), _rim_met(line3d[-1], rims)) for line3d in lines3d]
+    whole: dict[float, float] = {}
+    for line3d, flat, ends in zip(lines3d, flats, met, strict=True):
+        for reach, height in ends:
+            if flat and reach:
+                whole[line3d[0][2]] = max(height, whole.get(line3d[0][2], height))
+    for line3d, flat, (head, tail) in zip(lines3d, flats, met, strict=True):
         line = [(x, y) for x, y, _z in line3d]
         left, right = _offset(line, half_width), _offset(line, -half_width)
         rails = [_offset(line, side) for side in (GAUGE / 2.0, -GAUGE / 2.0)]
@@ -145,7 +181,6 @@ def _track_chunks(
             sleepers.setdefault(segment, []).append(
                 [(cx - nx * w, cy - ny * w), (cx + nx * w, cy + ny * w)])
         last = len(line) - 1
-        flat = all(point[2] == line3d[0][2] for point in line3d)
         cuts = [0]
         for k in range(1, 1 if flat else count):
             target = k / count * total
@@ -158,8 +193,25 @@ def _track_chunks(
         for start, end in zip(cuts, cuts[1:], strict=False):
             rail_parts = [rail[start:end + 1] for rail in rails]
             ties = [sleeper for i in range(start, end) for sleeper in sleepers.get(i, ())]
+            height = line3d[0][2]
+            if flat and not overhang:
+                # On a rim: the plate's height, after everything else of that height.
+                band = (whole[height], 1) if height in whole else (height, 0)
+                yield band, [(height, left + right[::-1])], None, rail_parts, ties
+                continue
             if flat:
-                yield line3d[0][2], [(line3d[0][2], left + right[::-1])], None, rail_parts, ties
+                (x0, y0), (x1, y1) = line[0], line[1]
+                back = overhang / (math.hypot(x1 - x0, y1 - y0) or 1.0)
+                bx, by = (x0 - x1) * back, (y0 - y1) * back
+                (x0, y0), (x1, y1) = line[-2], line[-1]
+                on = overhang / (math.hypot(x1 - x0, y1 - y0) or 1.0)
+                ox, oy = (x1 - x0) * on, (y1 - y0) * on
+                plate = [
+                    (left[0][0] + bx, left[0][1] + by), *left,
+                    (left[-1][0] + ox, left[-1][1] + oy),
+                    (right[-1][0] + ox, right[-1][1] + oy), *right[::-1],
+                    (right[0][0] + bx, right[0][1] + by)]
+                yield (height, 0), [(height, plate)], [[*plate, plate[0]]], rail_parts, ties
                 continue
             tints = [(s, min(s + 3, end)) for s in range(start, end, 3)]
             decks = [(_mean_height(line3d, s, e), left[s:e + 1] + right[s:e + 1][::-1])
@@ -169,7 +221,10 @@ def _track_chunks(
                 edges.append([left[0], right[0]])
             if end == last:
                 edges.append([left[-1], right[-1]])
-            yield _mean_height(line3d, start, end), decks, edges, rail_parts, ties
+            on_rim = ((head[1], 1) if distances[start] < head[0]
+                      else (tail[1], 1) if total - distances[end] < tail[0] else None)
+            yield (on_rim or (_mean_height(line3d, start, end), 0), decks, edges, rail_parts,
+                   ties)
 
 
 def render_layout(
@@ -205,16 +260,21 @@ def render_layout(
     # Each height paints in its own band, decks first, then edges, sleepers and rails,
     # so a deck covers everything of the track below it and nothing of the track above
     # (a band per piece, at its mean height, would draw a ground rail over a ramp's high
-    # end).  Each band is a few collections, not an artist per piece of track.
+    # end).  Each band is a few collections, not an artist per piece of track.  The
+    # track that meets a road plate lies on the plate's rim: its end there is drawn in
+    # a band of its own, after everything else at the plate's height.
     from matplotlib.collections import LineCollection, PolyCollection
 
-    bands: dict[float, tuple[list, list, list, list, list]] = {}
+    rims = [(*end, placement.piece.end_overhang)
+            for placement, lines3d in sampled if placement.piece.end_overhang > 0
+            for line3d in lines3d for end in (line3d[0], line3d[-1])]
+    bands: dict[tuple[float, int], tuple[list, list, list, list, list]] = {}
     for placement, lines3d in sampled:
-        for height, decks, edges, rails, ties in _track_chunks(
-            lines3d, placement.piece.width / 2.0
+        for key, decks, edges, rails, ties in _track_chunks(
+            lines3d, placement.piece.width / 2.0, placement.piece.end_overhang, rims
         ):
             outlined, bare, outlines, sleepers, tracks = bands.setdefault(
-                height, ([], [], [], [], []))
+                key, ([], [], [], [], []))
             if edges is None:
                 outlined.extend(polygon for _tint, polygon in decks)
             else:
@@ -223,9 +283,9 @@ def render_layout(
             sleepers.extend(ties)
             tracks.extend(rails)
     step = min(1.0, 4.0 / max(1, len(bands)))
-    for index, height in enumerate(sorted(bands)):
-        band = 1 + index * step
-        outlined, bare, outlines, sleepers, tracks = bands[height]
+    for index, key in enumerate(sorted(bands)):
+        height, band = key[0], 1 + index * step
+        outlined, bare, outlines, sleepers, tracks = bands[key]
         # A flat path's deck is one outlined, antialiased patch.  The pieces of a
         # climbing path are aliased, so no seam shows where they meet, and edged by
         # lines whose projecting caps carry them, like the rails, across the cuts.
@@ -250,22 +310,24 @@ def render_layout(
     ax.autoscale_view()
 
     # Action stones clipped onto pieces (mid-piece, or pulled toward a port face).
+    # Each is drawn at its place; stones sharing one stand side by side across it.
+    places = [(entry[0], entry[2] if len(entry) > 2 else None) for entry in layout.accessories]
     for k, entry in enumerate(layout.accessories):
-        index, stone_id = entry[0], entry[1]
-        at_port = entry[2] if len(entry) > 2 else None
+        (index, at_port), stone_id = places[k], entry[1]
         info = ACCESSORIES.get(stone_id, {})
         line = layout.placements[index].centrelines()[0]
-        mx, my, _ = line[len(line) // 2]
+        middle = len(line) // 2
+        mx, my, _ = line[middle]
+        # Across the track there: a quarter turn left of its direction.
+        (x0, y0, _), (x1, y1, _) = line[max(0, middle - 1)], line[min(len(line) - 1, middle + 1)]
+        along = math.hypot(x1 - x0, y1 - y0) or 1.0
         if at_port is not None:
             px, py = layout.placements[index].port_pose(at_port).xy()
             mx, my = 0.82 * px + 0.18 * mx, 0.82 * py + 0.18 * my
-        offset = 30.0 * sum(
-            1 for j, other in enumerate(layout.accessories)
-            if other[0] == index and j < k
-        )
+        offset = 30.0 * (places[:k].count(places[k]) - (places.count(places[k]) - 1) / 2)
         ax.plot(
-            mx,
-            my + offset,
+            mx + offset * (y0 - y1) / along,
+            my + offset * (x1 - x0) / along,
             "o",
             color=info.get("color", "#888888"),
             markersize=11,

@@ -45,7 +45,8 @@ selected indices directly. When several pieces overlap under the pointer, a
 click or the Remove tool opens a chooser that owns its allowed targets and its
 selected target: confirmation checks the originating revision and engine, the
 dialog identity and the selected option, does nothing while a request or job
-runs, and any other tool invalidates an old dialog. Stones use the same chooser;
+runs, and any other tool invalidates an old dialog, as do a search or train
+analysis when it starts and every publication of suggestions. Stones use the same chooser;
 each option names the stone's piece, height and face or midpoint.
 An armed piece shows red arrows only at the open ends it can join and at ends
 that meet a mate: the state names each bridge connector's kind, the kinds each
@@ -62,9 +63,30 @@ returns once no tool is active.
 
 Pieces are painted and picked as elevation-ordered segments: climbing edges
 are subdivided at 8 mm intervals (at most 256 per segment) so their order near
-a crossing follows local height, flat chords stay whole, equal heights follow
-placement order, and picking measures the distance to segments rather than to
-sample points. One lazily built record per layout holds its world-space
+a crossing follows local height, flat chords stay whole, and equal heights follow
+placement order. A piece is painted under the pointer where the quad of one of its
+segments holds it, flat at the piece's ends as it is drawn, so a click beside a
+joint picks the one piece painted there; within 14 px of a segment, or half the
+piece's width, it is merely near, which counts only where nothing is painted, and
+then for every piece that near: the nearest first, and of pieces as near as each
+other the topmost. A piece's end is square to the heading of its connector there,
+so two pieces that meet end on one line however their curves are sampled, and a
+click on their joint picks one of them. (A previewed piece comes without its
+connectors: its end is square to the heading nearest its last chord, the engine's
+headings being 15 degrees apart and a sampled curve's last chord a degree off its
+end; a chord more than three degrees off every heading keeps its own direction.)
+A road plate is painted with
+the rim that lies past each end of its track. The pieces that meet the plate there,
+their track ending at the plate's height within the rim's reach of the plate's own
+end, lie on that rim: where they share its floor they are painted after everything
+else at the plate's height, however they climb to the plate, and keep their rails
+(a flat piece is one fill, and is painted so as a whole; of a piece with routes at
+several heights, only the route that ends there and what is of its height).
+There a click picks the track, and on the rim beside it the plate. Track that only
+crosses a plate is ordered by its height like any other, and a click on the two a
+choice. A suggestion's ghost is laid once per level, the track that lies on a rim
+with its plate: it is no denser where pieces of one level overlap, and track at
+another height shows through where the two cross. One lazily built record per layout holds its world-space
 segments, per-piece groups, paint batches and bounds, flat segments of one
 piece share a fill and stroke, and repaints are coalesced into animation
 frames. Hover hit-testing runs at most once per frame at the latest pointer
@@ -73,11 +95,23 @@ only when the hovered piece changes; clicks pick immediately. A right click or
 the Remove tool removes the nearest stone mark, else the piece under the pointer,
 through the same chooser when pieces overlap. Stone marks paint over the track,
 and over each other in the order of their track's height. An armed stone goes to
-the nearest connector face or midpoint of a straight within reach. Where straights
-at different heights are within reach, those painted under the pointer, if any,
-set the height, and the nearest face or midpoint at that height takes the stone;
-where those are at different heights, or stone marks at different heights are
-painted over each other, the chooser lists them, topmost first. Track is coloured
+the nearest connector face or midpoint of a straight within reach. A joint is a
+face of two straights, and a stone at a face acts on trains running into it: of
+places within a pixel as near, the one of the straight under the pointer takes
+the stone, the side of the joint clicked on. The faces the layout joins are one
+joint however much play a forced fit left between them: it is within reach where
+either face is, and of its two faces the clicked straight's takes the stone though
+the other is the nearer. Where
+places at different heights are within reach, what is painted under the pointer
+sets the height: a place is meant where its straight is painted there, where the
+piece joined at it is, or one that ends on it at its height (a click just past a
+face is on the piece that follows), and where the click is within 6 px of the place
+itself, a face lying on the very edge of its piece. The nearest place at a height so meant takes the
+stone; where more heights than one are meant, or stone marks at different heights
+are painted over each other, the chooser lists each height's place, topmost
+first. Where none is meant, on bare floor or on a piece that has nothing to do with
+those places, the nearest place takes the stone, and places within a pixel as near
+at other heights, a face shared in plan, are a choice too. Track is coloured
 by its height above the layout's lowest track, as rendered pictures measure it.
 This is a sampled 2D view, not a solid renderer or a collision model.
 
@@ -94,7 +128,8 @@ canvas use direct painting.
 
 Every candidate preview the engine sends is compact: it carries `format`
 (`duplotrain-preview/1`), `base_revision`, `base_count` and `placements` with
-drawing-only widths and sampled lines. It reuses the first `base_count` current
+drawing-only widths and sampled lines, and for a road plate how far it lies past
+its connectors: the canvas paints it as long as Check layout takes it. It reuses the first `base_count` current
 placements only while their exact geometry is unchanged; otherwise `base_count`
 is zero and all geometry is included. Exact candidate layouts stay in the
 session; drawing payloads are never inputs to candidate application.
@@ -134,7 +169,8 @@ and a tab that loses the race to restore a fresh engine shows what the other tab
 restored and keeps autosaving. After a server restart the first tab to act
 restores the newest confirmed session into the new server: its own, unless
 another tab autosaved since this tab last did, in which case that checkpoint,
-and it keeps autosaving from there.
+and it keeps autosaving from there: continuing that save, it is no longer
+paused by it.
 Checkpoints carry unique revisions and Web Locks serialise writes across tabs: a
 tab that sees another writer pauses its autosave and asks you to export before
 reloading, and redrawing or closing a stale tab never rewrites a newer

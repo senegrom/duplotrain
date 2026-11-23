@@ -24,10 +24,19 @@ a fresh loop is the first piece's entry. A fresh teardrop's tail ends where the 
 began, and never at an arch's foot, which would stand on nothing. A search with no
 such connector checks nothing, and a stock piece none of whose traversals anything
 on offer could join at both ends (ramps with no arch to take their tops) leaves the
-search alone, as a buffer does. On offer are the stock's connectors and, in a
+search alone, as a buffer does. On offer to a piece are the connectors of the stock's
+other pieces, of another of its own type where the stock holds two, never a sealed
+face, and, in a
 completion, its two ends and the open ports of junctions the walk may pass, never
 another open end of the base; a fresh teardrop's first piece needs a partner at its
-exit only, its entry being the tail's open tip. The reverse tables, the
+exit only, its entry being the tail's open tip. A walk has one tip, so of such
+pieces (ramps with no arch) it places one, and none where a teardrop has no junction
+to close into, one the walk passes with three ports to join or the piece itself with
+another port to join. A piece at the tip is the partner of the piece after it, and of
+no other: it offers its way out to an entry, a port to close into to an exit. So which
+pieces join a walk and which stand at a tip is settled together, as the largest sets in
+which each piece has its place: the rest of them leave the search alone as well, and
+using every piece does not ask for them. The reverse tables, the
 future-junction queries and the collision exemptions ignore connector kinds, which
 only enlarges what they allow: two ends that meet touch as joined ones do, whether
 or not they could join.
@@ -258,6 +267,23 @@ searches with slop, whose forced fit leaves a gap, teardrops, which close into
 their switch's other branch at an angle, and boxes holding a path segment of a
 shape the bound does not know.
 
+## A search for teardrops alone has no anchor to return to
+
+`duplotrain solve` lists teardrops beside its loops and looks for them in a search
+of their own, `SolverConfig(reversing_loops=True, plain_loops=False)`. A teardrop
+closes into the open stub of a junction its walk placed, never onto the walk's
+start, so that search takes the anchor out of every question of whether a walk can
+still close: the distance and the turn left to cover count to the nearest open stub,
+a walk with no open stub and no junction left in the stock is cut, and the reverse
+tables are asked for the stubs there are and for those a junction still in the stock
+would bring, not for the anchor. A walk that comes back to its start emits nothing
+and ends there, as it ends in any search. What is cut could only have closed a plain
+loop, which the search for both kinds finds and this one has no use for: the
+teardrops, their order and the pass each is found in are the same, complete or cut
+at a result limit. `tests/test_solver.py` compares the two over boxes with switches,
+a crossing, bridge parts and a lone ramp, with slop, use-all, a result limit, the
+field engine and the tables off.
+
 ## Stock-aware reach and base routes
 
 For an inventory without new junctions, the remaining reach of a tail is
@@ -393,9 +419,53 @@ These contracts are exercised by `tests/test_drive.py`,
 `tests/test_stone_encounters.py`, `tests/test_stone_positions.py` and
 `tests/web/stone-selection.test.cjs`, including the HTTP and Pyodide dispatcher.
 
+## A road plate claims its own floor
+
+Track is sampled as discs along its centreline with half its width for their
+radius, so a piece claims as much floor past each end as to each side. Past a
+joined end that floor is its neighbour's, which is exempt. Past an end left open,
+a switch's unused branch, a crossing's unused arm or a teardrop's tip, no plastic
+lies there, and track that comes within it is refused all the same, its body up
+to 30 mm clear of the end: a limit of the sampled model, on the safe side (twelve
+curves and two switches close a teardrop whose second switch ends its unused
+branch 11 mm short of a curve, and it is not listed). A body that
+overhangs its connectors by less than half its width, the level crossing's
+160 mm road plate over 128 mm of track, would in that model claim 64 mm of floor
+past each end that it does not cover, and two crossings with one piece between
+them, 96 mm of floor between their plates, were refused as overlapping. Such a
+body is sampled across its width instead (`PieceType.body_points`): rows of
+discs with the overhang for their radius, no farther apart than that radius,
+from one side to the other, each row at the centreline's own samples. Every
+such disc lies inside the disc the centreline had there; to the sides the body
+reaches exactly as far as before, and past its ends as far as its overhang, its
+edges scalloped by less than a seventh of the radius. Rows leave each corner
+round, 6.6 mm of the plate's diagonal, and real track lays a second plate
+there: after eighteen pieces its corner lies a 10 mm square into the first.
+Three discs of a quarter of the radius fill each corner, inside the body
+(`PieceType.body_clouds`). Every overlap audit checks them with the rows; a
+search prunes with the rows alone and leaves a corner to its final audit, which
+drops the layout. What an audit still passes at a corner is the 2 mm that
+touching takes, the fill's own rounding and the scallops between discs: over
+every pose on a millimetre grid, a corner up to 5.4 mm into another plate and
+3.7 mm into a straight, where the rows alone passed 11.8 and 8.7 mm. What the
+centreline's discs accepted is accepted still, except at a corner, which the
+plate's fill covers 0.9 mm farther than they did: a layout that cuts a corner by
+as much, or brings one into the floor an open end claims (above), is refused
+now. An overhang
+under 8 mm keeps the centreline's discs, since rows sampled where the centreline
+is need discs of that size to cover a body, and so does a body more than
+eighteen overhangs wide: a row costs what the centreline costs to sample, and
+seventeen are the most a body is given. Every other piece keeps its centreline
+samples, float for float. Two plates still never mate (`Layout.join`), and the
+exemption of joined neighbours is unchanged. `tests/test_layout.py` pins the
+samples, the plate's reach on every side, its corners and crossings a piece
+apart; an independent enumeration of every closed walk of boxes with up to four
+level crossings, judged against the plate's rectangle, agrees with the audit on
+each and with the solver's list.
+
 ## Deferred collision binning keeps the sampled model
 
-A placement's centreline samples are binned into the collision grid only when a
+A placement's samples are binned into the collision grid only when a
 later candidate's bounding box comes within the interaction limit of its box. The
 box test is conservative in the model's own terms: two samples can only overlap
 when their planar distance is below `half_width + half_width - TOUCH_MARGIN`

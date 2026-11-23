@@ -835,23 +835,30 @@ def dispatch_search(session, path, body):
     else:
         active = isinstance(old, SearchJob) and old.revision == session.revision
         if not active or body.get("job_id") != old.id:
-            # The search is gone; what it published stays until the next edit.
-            if action == "page" and not active and (
-                    session._candidate_revision == session.revision):
+            # Not the search the engine holds, if it holds one: what a search
+            # published stays, for any tab to page, until the next edit or search.
+            if action == "page" and session._candidate_revision == session.revision:
                 return published_page(session, body)
             raise ValueError("This search is no longer active; start a new search")
         job = old
-        if job_action(session, job, action,
-                      "Search expired after 20 minutes of inactivity; start again"):
+        try:
+            stepped = job_action(session, job, action,
+                                 "Search expired after 20 minutes of inactivity; start again")
+        except ValueError:
+            # A page fails only here, on a search that expired: it is gone like any
+            # other, and a page of what it published is still answered.
+            if action == "page" and session._candidate_revision == session.revision:
+                return published_page(session, body)
+            raise
+        if stepped:
             pass  # tick, pause or resume
         elif action == "continue":
             job.more(harder=body.get("harder", False))
         elif action == "publish":
             job.publish(session)
-            # The state leaves out the full list: the editor shows the job's page, and
-            # the engine still holds every exact layout.
-            return {**session.state(include_candidates=False),
-                    "search_job": job.response(session, body)}
+            # The page asked for, with the job's own controls, where a state
+            # otherwise names the published suggestions by their first page.
+            return session.state(search_job=job.response(session, body))
         elif action != "page":
             raise ValueError("unknown search job action")
     return job.response(session, body)

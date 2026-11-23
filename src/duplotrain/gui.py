@@ -45,11 +45,54 @@ _EDITOR_ASSETS = {
 
 def _handler_for(session: Session) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
+        #: An editor request the session answered leaves its connection open for the
+        #: next one (see _send): a search asks some forty times a second, and every
+        #: connection closed stays in the system's tables for minutes.
+        protocol_version = "HTTP/1.1"
+        #: On a kept connection a small segment would otherwise wait for the
+        #: acknowledgement of the one before it, which a client waiting for the rest
+        #: of its answer puts off.
+        disable_nagle_algorithm = True
+        #: How long a request's head and body may take, and a kept connection idle.
         BODY_SECONDS = 10.0
+        #: The body of the response whose head is being written (see flush_headers).
+        _payload = b""
 
         def setup(self) -> None:
             super().setup()
             self.connection.settimeout(self.BODY_SECONDS)
+
+        def handle_one_request(self) -> None:
+            try:
+                super().handle_one_request()
+            except ConnectionError:
+                # The client is gone: a browser that closes resets the connections
+                # it kept. Nothing is left to answer, and nothing went wrong here.
+                self.close_connection = True
+
+        def parse_request(self) -> bool:
+            # A kept connection serves one request after another: what the last
+            # read of its body is no part of this one's.
+            self._body_bytes_read = 0
+            self._body_read_failed = False
+            if not super().parse_request():
+                return False
+            if self.request_version == "HTTP/0.9":
+                # A request older than HTTP/1.0 has no headers, which newer Pythons
+                # hand over as a plain dict: it names no host, and is refused for
+                # that like any other.
+                self.headers = self.MessageClass()
+            # The options are a list that may span lines; http.server knows `close`
+            # and `keep-alive` only as the whole of the first. A connection is kept
+            # for the client that asks, as browsers do: one that does not, a script
+            # holding on to its connection, would find it closed after its idle
+            # seconds and lose the request it sent next.
+            options = {option.strip().lower()
+                       for line in self.headers.get_all("Connection", [])
+                       for option in line.split(",")}
+            if "close" in options or "keep-alive" not in options:
+                self.close_connection = True
+            return True
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet
             pass
@@ -63,22 +106,37 @@ def _handler_for(session: Session) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             super().end_headers()
 
-        def _send(self, status: int, payload: bytes, content_type: str) -> None:
+        def flush_headers(self) -> None:
+            # A response's head and body leave in one write. (A request older than
+            # HTTP/1.0 is answered with no head at all.)
+            head = b"".join(getattr(self, "_headers_buffer", ()))
+            self._headers_buffer = []
+            payload, self._payload = self._payload, b""
+            self.wfile.write(head + payload)
+
+        def _send(self, status: int, payload: bytes, content_type: str, *,
+                  keep: bool = False) -> None:
+            # Only with *keep*, and for an HTTP/1.1 client that asked for it, does the
+            # connection outlive this response; every other one says that it closes.
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
+            if not keep or self.close_connection or self.request_version != "HTTP/1.1":
+                self.send_header("Connection", "close")  # which sets close_connection
+            self._payload = payload
             try:
                 self.end_headers()
-                self.wfile.write(payload)
+                if self._payload:  # no head was flushed, for a request older than HTTP/1.0
+                    self.flush_headers()
             except OSError:
                 # The client stopped reading (the write timed out) or went away.
                 # Part of this response may be on the wire, so nothing may follow
                 # it, least of all an error for a request the session applied.
                 self.close_connection = True
 
-        def _json(self, status: int, data: Any) -> None:
+        def _json(self, status: int, data: Any, *, keep: bool = False) -> None:
             payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
-            self._send(status, payload, "application/json")
+            self._send(status, payload, "application/json", keep=keep)
 
         #: Discard at most this much of a rejected body, for at most this long.
         DRAIN_BYTES = 64 * 1024
@@ -254,21 +312,21 @@ def _handler_for(session: Session) -> type[BaseHTTPRequestHandler]:
                 self._reject(404, f"no route {self.path}")
 
         def do_POST(self) -> None:  # noqa: N802
-            self._body_bytes_read = 0
-            self._body_read_failed = False
             if not self._trusted_request():
                 return
             try:
                 body = self._body()
                 with session.lock:
                     result = dispatch_session(session, self.path, body)
-                self._json(200, result)
+                # Read whole and answered by the session: the next may follow here.
+                self._json(200, result, keep=True)
             except RevisionConflictError as exc:
                 # The comparison above happened under the same lock as edits.
                 # Return current state, but never replay the rejected mutation.
                 with session.lock:
                     current = session.state()
-                self._json(409, {"error": str(exc), "code": "stale_revision", "state": current})
+                self._json(409, {"error": str(exc), "code": "stale_revision", "state": current},
+                           keep=True)
             except TimeoutError:
                 self._reject(408, "request body timed out")
             except (
@@ -286,6 +344,11 @@ class _EditorServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second editor bind a port that is still
     # listening and silently split its requests; a restart rebinds without it.
     allow_reuse_address = sys.platform != "win32"
+    #: How many callers the system keeps while the accept loop does not get to run.
+    #: A browser loads the page over six connections at a time: of socketserver's
+    #: five, a server starved for two seconds had the sixth refused (by Windows),
+    #: and the page stayed without the script that one carried.
+    request_queue_size = 64
 
 
 def make_server(session: Session, port: int = 8137) -> ThreadingHTTPServer:

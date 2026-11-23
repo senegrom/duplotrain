@@ -291,30 +291,33 @@ def test_every_request_keeps_its_job_alive(catalog, kind, actions):
     job.close()
 
 
-@pytest.mark.parametrize("gone", ["train analysis", "expiry", "failed tick"])
+@pytest.mark.parametrize("gone", ["train analysis", "expiry", "expired Find more",
+                                  "failed tick"])
 def test_published_suggestions_stay_paged_and_ranked_after_their_search_is_gone(catalog,
                                                                                  monkeypatch,
                                                                                  gone):
     # A train analysis replaces the search, inactivity expires it and a failed tick
     # ends it; what it published stays with the session until the next edit. Every
     # ranking pages it as the search did, and a later page's index applies its
-    # exact layout.
+    # exact layout. The page that finds the search expired is answered like any
+    # later one; Find more, which needs the search, is refused.
     session = Session(history=[half(catalog)],
                       inventory={"curve": 14, "straight": 6, "switch": 2, "ramp": 2})
     call(session, "start", max_results=16, options={"exclude": ["span"]})
     job = session._interactive_job
     settle(job)
     published = call(session, "publish")
-    assert published["candidates"] == [] and published["search_job"]["found"] == 16
+    assert "candidates" not in published and published["search_job"]["found"] == 16
     shown = {(goal, page): call(session, "page", sort=goal, page=page)
              for goal in SORTS for page in (0, 1)}
     before = unchanged(session)
     if gone == "train analysis":
         dispatch_session(session, "/api/routes/start", {"revision": session.revision})
-    elif gone == "expiry":
+    elif gone.startswith("expir"):
         job.last_touch -= MAX_JOB_SECONDS + 1
-        with pytest.raises(ValueError, match="expired"):
-            call(session, "page")
+        if gone == "expired Find more":
+            with pytest.raises(ValueError, match="Search expired after 20 minutes"):
+                call(session, "continue")
     else:
         call(session, "continue")  # Find more, whose next tick fails
 
@@ -324,13 +327,14 @@ def test_published_suggestions_stay_paged_and_ranked_after_their_search_is_gone(
         monkeypatch.setattr(job, "tick", fail)
         with pytest.raises(RuntimeError, match="worker failed"):
             call(session, "tick")
-    assert job.status == "discarded" and not job.solutions
     for (goal, page), pages in shown.items():
         reply = call(session, "page", job_id=job.id, sort=goal, page=page)
+        assert job.status == "discarded" and not job.solutions
         assert pages["sort"] == reply["sort"] == goal
         assert reply["status"] == "published" and reply["found"] == 16
         assert reply["revision"] == session.revision and reply["page"] == page
         assert reply["candidates"] == pages["candidates"]
+    assert session._interactive_job is None or gone == "train analysis"
     assert unchanged(session) == before
     later = reply["candidates"][-1]["index"]  # the last card of the second page
     chosen = session.candidates[later].layout
@@ -340,7 +344,7 @@ def test_published_suggestions_stay_paged_and_ranked_after_their_search_is_gone(
         call(session, "page", job_id=job.id)  # the edit withdrew them
 
 
-def test_a_new_search_or_another_job_id_never_pages_published_suggestions(catalog):
+def test_a_new_search_withdraws_the_pages_and_only_its_own_id_reaches_it(catalog):
     session = Session(history=[half(catalog)], inventory={"curve": 14, "straight": 6})
     call(session, "start", max_results=8)
     first = session._interactive_job
@@ -349,13 +353,25 @@ def test_a_new_search_or_another_job_id_never_pages_published_suggestions(catalo
     call(session, "start", max_results=8)  # withdraws what the first search published
     with pytest.raises(ValueError, match="no longer active"):
         call(session, "page", job_id=first.id)
+    assert "search_job" not in session.state()
     second = session._interactive_job
     settle(second)
-    call(session, "publish")
-    # While a search is active, only its own ID pages it.
-    with pytest.raises(ValueError, match="no longer active"):
-        call(session, "page", job_id=first.id)
-    assert call(session, "page", job_id=second.id)["job_id"] == second.id
+    call(session, "publish", sort="pieces")
+    # While the engine holds a search, only its own ID reaches it. Any other request
+    # for a page (a reloaded tab's, another tab's) is answered from what the search
+    # published, as a state names it, and leaves the search as it is.
+    own = call(session, "page", job_id=second.id)
+    assert own["job_id"] == second.id and own["sort"] == "pieces"
+    for other in ({"job_id": first.id}, {"job_id": None}, {}):
+        told = dispatch_session(session, "/api/search/page",
+                                {"revision": session.revision, "page": 0, **other})
+        assert told == session.state()["search_job"]
+        assert told["status"] == "published" and told["sort"] == "discovery"
+        assert "job_id" not in told and told["found"] == len(second.solutions) > 0
+        assert second.options["sort"] == "pieces" and second.status == own["status"]
+        with pytest.raises(ValueError, match="no longer active"):
+            dispatch_session(session, "/api/search/continue",
+                             {"revision": session.revision, **other})
 
 
 def test_abandoned_search_is_collectable_without_cyclic_gc(gap):
@@ -549,7 +565,7 @@ def test_a_new_search_withdraws_the_suggestions_the_last_one_published(catalog):
     assert job.response(session, {})["candidates"][0]["revision"] == revision
     with pytest.raises(ValueError, match="stale"):
         session.apply_candidate(0)
-    assert not session.state()["candidates"]
+    assert "search_job" not in session.state()
     call(session, "publish")
     chosen = job.solutions[0].layout
     session.apply_candidate(0)

@@ -182,8 +182,9 @@ def test_reachability_prune_cuts_the_ring_enumeration(catalog):
 
 @pytest.mark.parametrize("inventory, max_pieces, expected", [
     ({"level_crossing": 2, "buffer": 2}, 4, 0),  # only plate against plate would close
-    # One of these ovals would close its last joint plate to plate.
-    ({"curve": 12, "level_crossing": 4, "straight": 2}, 18, 6),
+    # Eight curves, each with an order of its plates and straights that keeps every
+    # plate off the next; an oval's search may come to its last joint plate to plate.
+    ({"curve": 12, "level_crossing": 4, "straight": 2}, 18, 8),
 ])
 def test_overhanging_plates_never_mate_in_a_network(catalog, inventory, max_pieces, expected):
     # Two level-crossing road plates overhang their joint: neither an attached
@@ -378,6 +379,13 @@ def test_a_deep_network_search_reports_the_piece_limit_instead_of_overflowing(ca
                                 NetworkConfig(max_pieces=1600, max_results=5000, lookahead=0))
     assert result.stats.stop_reason == "piece_limit" and not result.stats.complete
     assert result.stats.max_pieces_searched == 400
+
+
+def test_a_network_search_cut_short_searched_its_budget_to_the_node(catalog):
+    for budget in (1, 7, 100):
+        cut = enumerate_networks({"curve": 12, "switch": 2}, catalog,
+                                 NetworkConfig(max_nodes=budget)).stats
+        assert cut.aborted and not cut.complete and cut.nodes == budget
 
 
 def test_networks_join_bridge_parts_only_as_they_can(catalog):

@@ -76,6 +76,64 @@ for (const action of ["precise", "tool", "diagnostic", "end", "cancel", "replace
   });
 }
 
+for (const [job, start] of [["Find more", "continueSearch()"],
+                            ["a train analysis", 'startRouteAnalysis("all")']]) {
+  test(`${job} closes the overlap chooser as it starts`, async () => {
+    // Left open, it would stay on screen with a confirmation that does nothing:
+    // a search publishes its suggestions on a new revision.
+    const search = {job_id: "job-A", revision: 1, status: "paused", stage: "plain track", searched: 1,
+      found: 0, page: 0, sort: "discovery", candidates: [], max_pieces: 26, resumable: true};
+    const paths = [];
+    let h;
+    h = harness({state: scene(tracks()), events: true, overrides: {api: async path => {
+      paths.push(path);
+      if (path === "/api/search/continue") return {...search, status: "running"};
+      if (path === "/api/search/tick") return {...search, status: "results_ready"};
+      if (path === "/api/search/publish")
+        return {...scene(tracks(), 2), search_job: {...search, revision: 2, status: "results_ready"}};
+      if (path === "/api/routes/start") return {job_id: "route-A", revision: 1, status: "complete",
+        scope: "all", runs: 1, required_runs: "1", step_limited_runs: 0, total_drivable: 3, best: null,
+        counterexample: null, classification: null, complete: true};
+      throw new Error("Unexpected API: " + path);
+    }}});
+    h.context.search = search; h.run("redraw(); interactiveJob = search");
+    h.context.showOverlapPicker([{placement: 0, z: 100}, {placement: 1, z: 0}], true);
+    assert.equal(h.el("overlap-picker").hidden, false);
+    await h.run(start);
+    assert.equal(h.el("overlap-picker").hidden, true);
+    assert.equal(h.context.S.revision, job === "Find more" ? 2 : 1);
+    await h.el("overlap-picker").children[2].click();
+    assert.ok(!paths.includes("/api/remove"));
+  });
+}
+
+test("a publication made for a page request closes the overlap chooser", async () => {
+  // The engine kept a search this page had given up (a tick lost on the way): the
+  // next page asked for publishes it, on a new revision, with no job loop to have
+  // closed the chooser before.
+  const search = {job_id: "job-A", revision: 1, status: "results_ready", stage: "plain track",
+    searched: 1, found: 16, page: 0, sort: "discovery", candidates: [], max_pieces: 26, resumable: true};
+  const paths = [];
+  let h;
+  h = harness({state: scene(tracks()), events: true, overrides: {api: async path => {
+    paths.push(path);
+    if (path === "/api/search/page") return {...search, status: "paused"};
+    if (path === "/api/search/publish")
+      return {...scene(tracks(), 2), search_job: {...search, revision: 2, status: "paused"}};
+    throw new Error("Unexpected API: " + path);
+  }}});
+  h.context.kept = {revision: 1, status: "published", found: 8, page: 0, sort: "discovery", candidates: []};
+  h.run("redraw(); interactiveJob = null; publishedPage = kept");
+  h.context.showOverlapPicker([{placement: 0, z: 100}, {placement: 1, z: 0}], true);
+  assert.equal(h.el("overlap-picker").hidden, false);
+  await h.run("searchPageTo(0)");
+  assert.deepEqual(paths, ["/api/search/page", "/api/search/publish"]);
+  assert.equal(h.context.S.revision, 2);
+  assert.equal(h.el("overlap-picker").hidden, true);
+  await h.el("overlap-picker").children[2].click();
+  assert.ok(!paths.includes("/api/remove"));
+});
+
 test("overlap confirmation owns its target and refuses an injected nonmember", async () => {
   const h = harness({state: scene(tracks()), overrides: {redraw() {}}});
   h.context.showOverlapPicker([{placement: 0, z: 100}, {placement: 1, z: 0}], true);

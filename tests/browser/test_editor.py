@@ -411,7 +411,8 @@ def test_built_pyodide_app_boots_and_recovers(browser, tmp_path):
         # Wait for publication, not merely the first streamed preview.
         expect(page.locator("#status")).to_contain_text("8 alternative(s) found", timeout=30000)
         expect(page.locator(".cand")).to_have_count(8)
-        assert page.evaluate("S.candidates.every(c => c.preview.format === 'duplotrain-preview/1')")
+        assert page.evaluate("visibleCandidates().length && visibleCandidates().every("
+                             "c => c.preview.format === 'duplotrain-preview/1')")
         candidate = page.locator(".cand").first
         candidate.get_by_role("button", name="Preview", exact=True).tap()
         candidate.get_by_role("button", name="Apply").tap()
@@ -487,7 +488,8 @@ def test_built_pyodide_app_boots_and_recovers(browser, tmp_path):
         # Wait for publication, not merely the first streamed preview.
         expect(page.locator("#status")).to_contain_text("8 alternative(s) found", timeout=30000)
         expect(page.locator(".cand")).to_have_count(8)
-        assert page.evaluate("S.candidates.every(c => c.preview.format === 'duplotrain-preview/1')")
+        assert page.evaluate("visibleCandidates().length && visibleCandidates().every("
+                             "c => c.preview.format === 'duplotrain-preview/1')")
         candidate = page.locator(".cand").first
         expect(candidate).to_contain_text("forced 5")
         candidate.get_by_role("button", name="Preview", exact=True).tap()
@@ -736,7 +738,7 @@ def test_candidate_preview_selection_preserves_card_and_button_identity(editor):
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     page.wait_for_selector(".cand")
-    assert page.evaluate("S.candidates[0].preview.format") == "duplotrain-preview/1"
+    assert page.evaluate("visibleCandidates()[0].preview.format") == "duplotrain-preview/1"
     page.evaluate("window.retainedCard = document.querySelector('.cand'); "
                   "window.retainedPreview = window.retainedCard.querySelector('button')")
     card = page.locator(".cand").first
@@ -775,10 +777,10 @@ def test_reported_bridge_search_preview_apply_and_undo(editor):
 
     expect(page.locator("#status")).to_contain_text("8 alternative(s) found", timeout=30000)
     expect(page.locator(".cand")).to_have_count(8)
-    assert page.evaluate("S.candidates.every(c => c.preview.format === 'duplotrain-preview/1' "
-                         "&& c.preview.base_count === 59 && c.preview.placements.length === 24)")
+    assert page.evaluate(
+        "visibleCandidates().every(c => c.preview.format === 'duplotrain-preview/1' "
+        "&& c.preview.base_count === 59 && c.preview.placements.length === 24)")
     assert page.locator("#expand-search").is_visible()
-    assert page.evaluate("S.search_job.searched") == 1878
     assert page.evaluate("interactiveJob.searched") == 1878
     candidate = page.locator(".cand").first
     candidate.get_by_role("button", name="Preview", exact=True).tap()
@@ -809,7 +811,7 @@ def test_published_pages_outlive_a_train_analysis_and_apply_exactly(editor):
     page.locator("#find-more").tap()
     expect(page.locator("#status")).to_contain_text("16 alternative(s) found", timeout=30000)
     # Publication sent the shown page alone; the engine keeps all sixteen.
-    assert page.evaluate("S.candidates === interactiveJob.candidates && S.candidates.length") == 8
+    assert page.evaluate("publishedPage === interactiveJob && visibleCandidates().length") == 8
     assert len(session.candidates) == 16
     page.locator("#candidate-next").tap()
     expect(page.locator("#candidate-page")).to_have_text("Page 2 / 2")

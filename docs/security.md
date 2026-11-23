@@ -25,12 +25,37 @@ MIME sniffing. A rejected request must leave the entire session unchanged;
 
 Request bodies have an absolute 10-second read deadline that a client trickling
 bytes cannot extend. A rejected body is drained for at most 0.25 s and 64 KiB;
-every connection then closes gracefully, flushing its response, sending FIN and
+the connection then closes gracefully, flushing its response, sending FIN and
 discarding input for at most 0.5 s and 64 KiB, so a client reads the refusal even
 after chunked, malformed or late input (`finish()` in `duplotrain/gui.py` gives the
 reasons). A response that cannot be written ends the connection: nothing follows a
 partly written answer. Regressions send each such body late and still read the
 status, and check that the waits are bounded.
+
+Every response closes its connection in that way and says so, a page or a file
+served and a refusal alike, with one exception: an editor request the session
+answered, with its result or with the state for a stale revision, leaves the
+connection open for the next one, for an HTTP/1.1 client that asks for it
+(`keep-alive` among its `Connection` options, as browsers send, and no `close`),
+and for at most ten idle seconds. A client that does not ask, a script holding on
+to its connection, is answered and closed as before: kept unasked, its connection
+would end under it after those idle seconds. Its body was read whole,
+so nothing unread is left on the connection, and the next request is checked like
+any first one. A search asks some forty times a second: on a connection each,
+every request left a closed one waiting out its minutes in the system's tables,
+thousands at a time; on one connection none is left. A response leaves in one
+write, head and body together, on a connection that sends small segments at once
+(`TCP_NODELAY`): a body written after its head would wait for the client to
+acknowledge the head, which a client waiting for the body puts off. A client that
+resets a connection, as a closing browser resets those it kept, ends it without
+a report, and a request older than HTTP/1.0, which names no host, is refused for
+that like any other.
+
+The listener lets up to 64 callers wait for it (`request_queue_size`), where
+`socketserver` keeps five. A browser loads the page over six connections at a
+time: a server that does not get to accept for some seconds, on a loaded
+machine, then answers late. A caller the listener does not keep is refused by
+Windows after two seconds, and a page loaded then lacks a script it needs.
 
 The static Pyodide application uses the shared in-process dispatcher instead of
 this HTTP listener, with the same engine rules.

@@ -255,10 +255,10 @@ def enumerate_networks(
     def dfs(used: int) -> bool:
         if len(found) >= cfg.max_results:
             return False
-        stats.nodes += 1
-        if stats.nodes > cfg.max_nodes:
+        if stats.nodes >= cfg.max_nodes:
             stats.aborted = True
             return False
+        stats.nodes += 1
 
         if not open_ends:
             if used >= cfg.min_pieces and (not cfg.use_all_pieces or used == total):
@@ -315,7 +315,7 @@ def enumerate_networks(
                     }
                     exempt = potential_neighbours(port_poses, target)
                     index = len(placements)
-                    if not field.place(index, base_pts, offset, piece.width / 2.0, bounds,
+                    if not field.place(index, base_pts, offset, piece.body_radius, bounds,
                                        exempt, underpass=piece.underpass):
                         continue
                     placements.append((pid, frame))
@@ -356,7 +356,7 @@ def enumerate_networks(
             frame = eng.frame(pid, entry, eng.start_cursor)
             placements.append((pid, frame))
             base_pts, offset, bounds = samples_for(pid, frame)
-            field.add_deferred(0, base_pts, offset, piece.width / 2.0, bounds,
+            field.add_deferred(0, base_pts, offset, piece.body_radius, bounds,
                                underpass=piece.underpass)
             counts[pid] -= 1
             for port in range(len(piece.ports)):

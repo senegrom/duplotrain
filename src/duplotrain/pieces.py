@@ -295,13 +295,18 @@ class Path:
         Runs in floating point: these points feed collision checks and drawing, where
         sub-micron exactness buys nothing and speed matters.
         """
+        return [(x, y, z) for x, y, z, _heading in self.sample_headed(spacing)]
+
+    def sample_headed(self, spacing: float = 8.0) -> list[tuple[float, float, float, float]]:
+        """The points of :meth:`sample`, each with the direction of travel there, in radians."""
         x, y, z = self.start.xyz()
         theta = math.radians(self.start.degrees)
-        pts: list[tuple[float, float, float]] = [(x, y, z)]
+        pts: list[tuple[float, float, float, float]] = [(x, y, z, theta)]
         for seg in self.segments:
             cos_t, sin_t = math.cos(theta), math.sin(theta)
-            for lx, ly, lz, _ in seg.sample(spacing):
-                pts.append((x + cos_t * lx - sin_t * ly, y + sin_t * lx + cos_t * ly, z + lz))
+            for lx, ly, lz, turned in seg.sample(spacing):
+                pts.append((x + cos_t * lx - sin_t * ly, y + sin_t * lx + cos_t * ly, z + lz,
+                            theta + turned))
             dx, dy, dz = seg.delta()
             fdx, fdy, fdz = float(dx), float(dy), float(dz)
             x, y = x + cos_t * fdx - sin_t * fdy, y + sin_t * fdx + cos_t * fdy
@@ -431,6 +436,42 @@ class PieceType:
         # Geometry (not a catalogue id) is the key, so custom pieces cannot alias.
         return [list(line) for line in _sample_paths(self.paths, spacing)]
 
+    @property
+    def body_radius(self) -> float:
+        """Radius of the discs the piece's body is sampled with in overlap checks.
+
+        Track is its centreline swept by a disc of half its width, which reaches as
+        far past each end as to each side. A body that overhangs its connectors by
+        less than that, the level crossing's road plate, would so claim floor
+        beyond its own ends: its discs have the overhang for their radius, unless
+        that is under ``_MIN_BODY_RADIUS`` or the body more than ``_MAX_BODY_WIDTH``
+        of them wide.
+        """
+        return _body_radius(self.width, self.end_overhang)
+
+    def body_points(self, spacing: float = 8.0) -> tuple[tuple[float, float, float], ...]:
+        """Centres of those discs, in the piece's own frame.
+
+        The sampled centrelines; for a body sampled with its overhang, rows of them
+        across its width, so that the discs end where the body does on every side.
+        """
+        return _body_points(self.paths, self.width, self.end_overhang, spacing)
+
+    def body_clouds(
+        self, spacing: float = 8.0
+    ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+        """Every disc of the body, as clouds of ``(centres, radius)`` in the piece's
+        own frame: :meth:`body_points`, and for a body sampled with its overhang the
+        fill of its corners.
+
+        Rows of discs leave each corner of such a body round by 0.41 of their
+        radius, which two such bodies could share. Three discs of a quarter of the
+        radius fill it, inside the body: one in the corner and one along each edge
+        from it. An overlap audit checks every cloud; a search prunes with the
+        first alone.
+        """
+        return _body_clouds(self.paths, self.width, self.end_overhang, spacing)
+
 
 def _lowest(values: Iterable[Alg]) -> Alg | None:
     """The least of exact *values*, compared exactly (None when there are none)."""
@@ -467,6 +508,72 @@ def _sample_paths(
 ) -> tuple[tuple[tuple[float, float, float], ...], ...]:
     """Bounded local geometry cache shared by rendering and collision checks."""
     return tuple(tuple(path.sample(spacing)) for path in paths)
+
+
+#: An overhang smaller than this keeps the centreline's discs: rows sampled where
+#: the centreline is, 8 mm apart, cover a body only with discs of that radius or more.
+_MIN_BODY_RADIUS = 8.0
+#: So does a body wider than this many of its overhangs: every row costs what the
+#: centreline costs to sample, which a piece's path limits bound, and seventeen rows
+#: are the most a body is given.
+_MAX_BODY_WIDTH = 18.0
+
+
+def _body_radius(width: float, end_overhang: float) -> float:
+    rows = (_MIN_BODY_RADIUS <= end_overhang < width / 2
+            and width <= _MAX_BODY_WIDTH * end_overhang)
+    return end_overhang if rows else width / 2
+
+
+@lru_cache(maxsize=128)
+def _body_points(
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
+) -> tuple[tuple[float, float, float], ...]:
+    """See :meth:`PieceType.body_points`; keyed by geometry, as the samples are."""
+    radius = _body_radius(width, end_overhang)
+    reach = width / 2 - radius  # how far to each side of the centreline the centres go
+    if not reach:
+        return tuple(point for line in _sample_paths(paths, spacing) for point in line)
+    # Rows no farther apart than the radius, sampled where the centreline is (and
+    # no farther apart than the radius either): neighbouring discs overlap well
+    # inside the body, whose edges are scalloped by less than a seventh of the
+    # radius, and each lies inside the disc the centreline had at its sample.
+    rows = math.ceil(2 * reach / radius)
+    offsets = [reach * (2 * row / rows - 1) for row in range(rows + 1)]
+    points = []
+    for path in paths:
+        for x, y, z, heading in path.sample_headed(min(spacing, radius)):
+            across_x, across_y = -math.sin(heading), math.cos(heading)
+            points.extend((x + across_x * offset, y + across_y * offset, z)
+                          for offset in offsets)
+    return tuple(points)
+
+
+@lru_cache(maxsize=128)
+def _body_clouds(
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
+) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+    """See :meth:`PieceType.body_clouds`; keyed by geometry, as the samples are."""
+    radius = _body_radius(width, end_overhang)
+    rows = (_body_points(paths, width, end_overhang, spacing), radius)
+    if radius == width / 2:
+        return (rows,)
+    fill = radius / 4
+    points = []
+    for path in paths:
+        ends = path.sample_headed(MAX_PATH_LENGTH)  # the two ends are all it takes
+        for (x, y, z, heading), outward in ((ends[0], -1.0), (ends[-1], 1.0)):
+            along_x, along_y = outward * math.cos(heading), outward * math.sin(heading)
+            across_x, across_y = -math.sin(heading), math.cos(heading)
+            for side in (1.0, -1.0):
+                # The corner, and from it back along the track and in towards it.
+                corner_x = x + along_x * radius + side * across_x * width / 2
+                corner_y = y + along_y * radius + side * across_y * width / 2
+                points.extend(
+                    (corner_x - along_x * back - side * across_x * inward,
+                     corner_y - along_y * back - side * across_y * inward, z)
+                    for back, inward in ((fill, fill), (2 * fill, fill), (fill, 2 * fill)))
+    return (rows, (tuple(points), fill))
 
 
 # --------------------------------------------------------------------------------------

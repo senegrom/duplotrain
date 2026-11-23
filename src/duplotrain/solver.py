@@ -134,38 +134,104 @@ def _walk_ends(base: Layout, grow: tuple[int, int], close: tuple[int, int]) -> l
 
 def _placeable_stock(
     inventory: Mapping[str, int], pieces: Mapping[str, PieceType], base: Layout | None,
-    ends: Iterable[tuple[int, int]] | None = None, *, open_tail: bool = False,
+    ends: Iterable[tuple[int, int]] | None = None,
 ) -> dict[str, int]:
-    """The pieces of *inventory* a walk can place.
+    """The pieces of *inventory* a walk can place between two joints.
 
     A piece none of whose traversals could join something at both of its ends
-    never joins a walk: a buffer with its one open face, or ramps with no arch to
-    take their tops. Kept in the stock, it would widen every piece budget (the
-    search then drowned) and no layout could use every piece. What is on offer
-    is every connector of the pieces kept and the base's *ends* (by default all
-    its open ends). A fresh teardrop's first piece needs a partner only at its
-    exit (*open_tail*): its entry is the tail's open tip, never an arch's foot.
+    never joins a walk there: a buffer with its one open face, or ramps with no
+    arch to take their tops. Kept in the stock, it would widen every piece budget
+    (the search then drowned) and no layout could use every piece. What is on
+    offer to a piece is every connector of the other pieces kept, of another of
+    its own type if the stock holds two, never a sealed face, and the base's
+    *ends* (by default all its open ends).
+    """
+    return _placeable(inventory, pieces, base, ends, tails=False)[0]
+
+
+def _placeable(
+    inventory: Mapping[str, int], pieces: Mapping[str, PieceType], base: Layout | None,
+    ends: Iterable[tuple[int, int]] | None, *, tails: bool,
+) -> tuple[dict[str, int], list[str]]:
+    """The stock of :func:`_placeable_stock` and, with *tails*, the pieces besides
+    it that only the tip of a fresh teardrop's tail takes.
+
+    A tail ends where the walk began, at its first piece's entry, which needs no
+    partner there unless it is an arch's foot, which would stand on nothing: a
+    ramp with no arch in the box may stand at the tip, its top open. The piece
+    still needs a partner between joints at its exit, and the teardrop a junction
+    to close into: one the walk passes, with a third port for the lobe's last
+    piece, or the piece itself, with another port for it. (Its way out never
+    leads to that one, so closing there is a teardrop and no plain loop with a
+    stub.) A piece at the tip is in turn the partner of the piece after it, and of
+    no other: it offers its way out to an entry, a port to close into to an exit,
+    and nothing else. So the two kinds of place are settled together, as the
+    largest sets of pieces in which each has its place; every piece of a layout
+    has one, whatever the layout.
     """
     counts = {pid: n for pid, n in inventory.items() if n > 0 and _cached_moves(pieces[pid])}
     fixed = (set() if base is None else
              {base.placements[i].piece.ports[p].kind
               for i, p in (base.connectable_ends() if ends is None else ends)})
 
-    def joins(kind: str, offered: set[str]) -> bool:
-        return any(kinds_mate(kind, other) for other in offered)
+    def kinds(pid: str, *apart: int) -> set[str]:
+        # The kinds of a piece's connectors: not a sealed face, not the ports named.
+        piece = pieces[pid]
+        return {port.kind for index, port in enumerate(piece.ports)
+                if index not in piece.sealed and index not in apart}
+
+    def kind(pid: str, port: int) -> str:
+        return pieces[pid].ports[port].kind
+
+    # At a tip: the moves a piece may begin a tail with, the ways out they offer the
+    # piece after it, and the ports of its own a lobe may close into.
+    starts = {pid: [move for move in _cached_moves(pieces[pid])
+                    if kind(pid, move.entry) != "arch_foot"] for pid in counts}
+    way_out = {pid: {kind(pid, move.exit) for move in starts[pid]} for pid in counts}
+    closing = {pid: set().union(*(kinds(pid, move.exit) for move in starts[pid]))
+               for pid in counts}
+    stock, tips = set(counts), set(counts) if tails else set()
 
     while True:
-        offered = fixed | {port.kind for pid in counts for port in pieces[pid].ports}
-        kept = {
-            pid: n for pid, n in counts.items()
-            if any((joins(pieces[pid].ports[move.entry].kind, offered)
-                    or open_tail and pieces[pid].ports[move.entry].kind != "arch_foot")
-                   and joins(pieces[pid].ports[move.exit].kind, offered)
-                   for move in _cached_moves(pieces[pid]))
-        }
-        if kept == counts:
-            return counts
-        counts = kept
+        def offered(to: str, at_tips: Mapping[str, set[str]] | None = None) -> set[str]:
+            # What the pieces between joints offer one of type *to*, and with *at_tips*
+            # those at a tip: another type's, or another of its own where there are two.
+            result = set(fixed)
+            for pid in stock:  # noqa: B023
+                if pid != to or counts[pid] > 1:
+                    result |= kinds(pid)
+            for pid in tips if at_tips is not None else ():  # noqa: B023
+                if pid != to or counts[pid] > 1:
+                    result |= at_tips[pid]
+            return result
+
+        def joins(pid: str, port: int, among: set[str]) -> bool:
+            return any(kinds_mate(kind(pid, port), other) for other in among)
+
+        def passes(pid: str, move: Move) -> bool:
+            return (joins(pid, move.entry, offered(pid, way_out))
+                    and joins(pid, move.exit, offered(pid, closing)))
+
+        def between(pid: str) -> bool:
+            return any(passes(pid, move) for move in _cached_moves(pieces[pid]))
+
+        def spare(pid: str, *taken: int) -> bool:
+            # A port besides those *taken* for the last piece of a lobe to close into.
+            return any(kinds_mate(own, other)
+                       for own in kinds(pid, *taken) for other in offered(pid))
+
+        lobe = any(passes(pid, move) and spare(pid, move.entry, move.exit)
+                   for pid in stock for move in _cached_moves(pieces[pid]))
+
+        def begins(pid: str) -> bool:
+            return any(joins(pid, move.exit, offered(pid)) and (lobe or spare(pid, move.exit))  # noqa: B023
+                       for move in starts[pid])
+
+        kept = {pid for pid in stock if between(pid)}, {pid for pid in tips if begins(pid)}
+        if kept == (stock, tips):
+            return ({pid: n for pid, n in counts.items() if pid in stock},
+                    [pid for pid in counts if pid in tips and pid not in stock])
+        stock, tips = kept
 
 
 def _circle_turn(piece: PieceType) -> int | None:
@@ -756,7 +822,7 @@ def _placement_samples(eng, pieces: Mapping[str, PieceType], spacing: float):
         cached = cache.get(key)
         if cached is None:
             points = [(cos_t * lx - sin_t * ly, sin_t * lx + cos_t * ly, lz)
-                      for line in pieces[pid].all_centrelines(spacing) for lx, ly, lz in line]
+                      for lx, ly, lz in pieces[pid].body_points(spacing)]
             cached = cache[key] = (points, bounds_of(points))
         points, local = cached
         return points, (fx, fy, fz), (local[0] + fx, local[1] + fx, local[2] + fy,
@@ -1626,14 +1692,15 @@ def _solution_overlaps(
         neighbours.setdefault(ai, set()).add(bi)
     check = CollisionField(clearance=clearance)
     for index, placement in enumerate(layout.placements):
-        pts = placement.centreline_points(spacing)
-        half = placement.piece.width / 2.0
+        clouds = placement.body_clouds(spacing)
         arch = placement.piece.underpass
-        if index >= n_base and check.clashes(
-            pts, half, neighbours.get(index, set()), underpass=arch
+        if index >= n_base and any(
+            check.clashes(pts, half, neighbours.get(index, set()), underpass=arch)
+            for pts, half in clouds
         ):
             return True
-        check.add(index, pts, half, underpass=arch)
+        for pts, half in clouds:
+            check.add(index, pts, half, underpass=arch)
     return False
 
 
@@ -1659,8 +1726,8 @@ class _OverlapAudit:
         self.clearance, self.spacing = clearance, spacing
         self.field = CollisionField(clearance=clearance)
         for index, placement in enumerate(self.base):
-            self.field.add(index, placement.centreline_points(spacing),
-                           placement.piece.width / 2.0, underpass=placement.piece.underpass)
+            for pts, half in placement.body_clouds(spacing):
+                self.field.add(index, pts, half, underpass=placement.piece.underpass)
         #: The placements beyond the base in the field, with the links they were
         #: checked under, in field order.
         self.pushed: list[tuple[Placement, frozenset[int] | set[int]]] = []
@@ -1690,17 +1757,17 @@ class _OverlapAudit:
                 break
             keep += 1
         while len(pushed) > keep:
-            field.pop()
-            pushed.pop()
+            for _cloud in pushed.pop()[0].body_clouds(spacing):
+                field.pop()
         for index in range(n_base + keep, len(placements)):
             placement = placements[index]
-            pts = placement.centreline_points(spacing)
-            half = placement.piece.width / 2.0
+            clouds = placement.body_clouds(spacing)
             arch = placement.piece.underpass
             ignore = linked.get(index, _NO_LINKS)
-            if field.clashes(pts, half, ignore, underpass=arch):
+            if any(field.clashes(pts, half, ignore, underpass=arch) for pts, half in clouds):
                 return True
-            field.add(index, pts, half, underpass=arch)
+            for pts, half in clouds:
+                field.add(index, pts, half, underpass=arch)
             pushed.append((placement, ignore))
         return False
 
@@ -1715,6 +1782,9 @@ _MAX_SEARCH_DEPTH = 400
 #: at this many, well inside Python's default recursion limit with its callers on
 #: the stack too, however many base junctions it could still pass through.
 _MAX_WALK_STEPS = 2 * _MAX_SEARCH_DEPTH
+#: A distance and a turn no walk makes: what a search with no closing target yet
+#: has to cover, so that it is pruned unless a junction's stub brings one.
+_NO_TARGET = (1e300, 1 << 60)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1741,6 +1811,10 @@ class SolverConfig:
     #: the train can trail through, which the modern ones are); a branch-tailed one
     #: takes it into its lobe for good. explore's is_stem_tailed tells them apart.
     reversing_loops: bool = False
+    #: Accept ordinary closed circuits. Off, a fresh search with reversing_loops
+    #: looks for teardrops alone, and passes over every walk that could only close
+    #: a plain loop instead of finding the loops to no purpose.
+    plain_loops: bool = True
     #: Arithmetic backend: "auto" uses the integer lattice engine whenever the whole
     #: problem fits the 30-degree grid (every built-in piece does) and falls back to
     #: the general field otherwise; "lattice"/"field" force one, for tests.
@@ -1920,6 +1994,9 @@ def solve_steps(
         limits.validate()
     check_inventory(inventory, pieces)
 
+    if not cfg.plain_loops and (base is not None or not cfg.reversing_loops):
+        raise ValueError("plain_loops=False looks for fresh teardrops alone: "
+                         "it needs reversing_loops and no base layout")
     if base is None:
         if grow_from is not None or close_onto is not None:
             raise ValueError("grow_from/close_onto only make sense with a base layout")
@@ -1951,10 +2028,12 @@ def solve_steps(
             )
         base_pids = [p.piece.id for p in base.placements]
 
-    counts = _placeable_stock(
+    counts, tips = _placeable(
         inventory, pieces, base,
         None if base is None else _walk_ends(base, grow_from, close_onto),
-        open_tail=base is None and cfg.reversing_loops)
+        tails=base is None and cfg.reversing_loops)
+    # A walk has one open tip: of the pieces only a tail's tip takes, it places one.
+    counts.update(dict.fromkeys(tips, 1))
     piece_ids = sorted(counts)
     piece_obj: dict[str, PieceType] = {pid: pieces[pid] for pid in piece_ids}
     if base is not None:
@@ -2009,7 +2088,7 @@ def solve_steps(
     # With no such connector anywhere, every walk carries None and checks nothing.
     kinds_of = {pid: tuple(port.kind for port in p.ports) for pid, p in piece_obj.items()}
     kinds_matter = any(kind != "track" for kinds in kinds_of.values() for kind in kinds)
-    total_pieces = sum(counts.values())
+    total_pieces = sum(counts.values()) - max(0, len(tips) - 1)
 
     stats = SolveStats()
     field = CollisionField()
@@ -2156,8 +2235,8 @@ def solve_steps(
             placements.append((placement.piece.id, None))  # base frames never re-used
             field.add(
                 index,
-                placement.centreline_points(8.0),
-                placement.piece.width / 2.0,
+                placement.body_points(8.0),
+                placement.piece.body_radius,
                 underpass=placement.piece.underpass,
             )
             if placement.piece.is_junction:
@@ -2285,7 +2364,8 @@ def solve_steps(
         turns = base_turns + transit_turns
         allows = completion.allows
         need_turn24 = eng.need_turn24
-        if need_turn24(cursor) <= turns and allows(cursor, traversals, slack):
+        if cfg.plain_loops and need_turn24(cursor) <= turns and allows(
+                cursor, traversals, slack):
             return True
         if cfg.reversing_loops:
             targets, future_targets, max_turn = context[2], context[3], context[4]
@@ -2411,10 +2491,10 @@ def solve_steps(
                 yield {"kind": "progress", "nodes": stats.nodes}
         elif len(solutions) >= cfg.max_results:
             return False
-        stats.nodes += 1
-        if limits is None and stats.nodes > cfg.max_nodes:
+        elif stats.nodes >= cfg.max_nodes:
             stats.aborted = True
             return False
+        stats.nodes += 1
 
         # -- closure ------------------------------------------------------------
         def closing_link_legal() -> bool:
@@ -2435,12 +2515,12 @@ def solve_steps(
         if steps and eng.closes(cursor):
             # The anchor face is occupied; whether or not this counts as a result,
             # nothing can continue through it.
-            if eligible(used) and closing_link_legal():
+            if cfg.plain_loops and eligible(used) and closing_link_legal():
                 emit(slack_used)
                 while ready:
                     yield {"kind": "solution", "solution": ready.pop(), "nodes": stats.nodes}
             return True
-        if cfg.slop > 0.0 and eligible(used) and closing_link_legal():
+        if cfg.plain_loops and cfg.slop > 0.0 and eligible(used) and closing_link_legal():
             gap = eng.near_anchor(cursor, cfg.slop - slack_used)
             if gap is not None and gap > 0.0:
                 emit(slack_used + gap)
@@ -2456,8 +2536,11 @@ def solve_steps(
         # The walk must eventually reach a closing target: the anchor, or -- in
         # reversing mode -- any open junction stub.  Prune only when no target's
         # position or heading is attainable with what remains.
-        home = eng.dist_home(cursor)
-        need = eng.need_turn24(cursor)
+        if cfg.plain_loops:
+            home = eng.dist_home(cursor)
+            need = eng.need_turn24(cursor)
+        else:
+            home, need = _NO_TARGET  # the anchor closes no teardrop: stubs alone do
         if cfg.reversing_loops:
             for _pidx, _port, stub_pose in stubs:
                 home = min(home, eng.dist(cursor, stub_pose))
@@ -2660,7 +2743,7 @@ def solve_steps(
                     cfg.slop > 0.0 and eng.near_pose(pose, stub_pose, slack_left) is not None
                 ) for pose in free_poses):
                     ignore.add(stub_index)
-            if not field.place(index, base_pts, offset, piece.width / 2.0, bounds, ignore,
+            if not field.place(index, base_pts, offset, piece.body_radius, bounds, ignore,
                                underpass=piece.underpass):
                 stats.pruned_collision += 1
                 continue

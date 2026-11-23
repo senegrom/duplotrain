@@ -9,7 +9,7 @@ const {loadEditor} = require("./editor-harness.cjs");
 
 function scene(placements = [], revision = 1) {
   return {revision, layout: {placements, closed: false, exactly_closed: false,
-    joint_issues: [], size_cm: [20, 20]}, open_ends: [], matable: [], candidates: [],
+    joint_issues: [], size_cm: [20, 20]}, open_ends: [], matable: [],
     can_undo: false, can_redo: false, sets: [], palette: [],
     inventory: {owned: {straight: 17}, remaining: {straight: 17}, unlimited: false},
     stones: {catalog: {}, owned: {stone_stop: 2}, remaining: {stone_stop: 2}},
@@ -56,7 +56,11 @@ function harness({state = scene(), events = false, schedule = false, overrides =
     return elements.get(id);
   };
   const stubs = {
-    status: (text, kind) => notices.push({text, kind}),
+    // As the page's own: the line's text and class, and a record of every call.
+    status: (text, kind) => {
+      notices.push({text, kind});
+      Object.assign(el("status"), {textContent: text, className: kind || ""});
+    },
     api: async (path, body) => { calls.push({path, body}); return state; },
     saveSession() {}, setTimeout() {}, ...(schedule ? {} : {draw() {}}),
   };

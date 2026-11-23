@@ -81,6 +81,30 @@ test("climbing edges retain local height subdivision and descending paint order"
   }
 });
 
+test("only the pieces that come within reach of a road plate's end are asked whether they lie on its rim", () => {
+  // A layout has thousands of segments and a rim under a few of them: asking every one of
+  // every rim made building the drawing twenty times slower with thirty plates among 300 pieces.
+  const line = (x, y, n = 13) => Array.from({length: n + 1}, (_, i) => [x + 128 * i / n, y, 0]);
+  const piece = (x, y, plate) => ({...track(line(x, y)), width: plate ? 160 : 64, ...(plate ? {overhang: 16} : {})});
+  // A plate along y = 250 with its neighbours, a piece 20 mm beside its track, and rows of
+  // track on either side of it.
+  const placements = [piece(100, 250), piece(228, 250, true), piece(356, 250), piece(150, 270)];
+  for (let i = 0; i < 60; i++) placements.push(piece(100 + 128 * (i % 20), [0, 500, 700][Math.floor(i / 20)]));
+  const h = harness({state: scene(placements), events: true, overrides: {worldToScreen: (x, y) => [x, y]}});
+  h.context.fresh = placements;
+  h.run(`var asked = [], met = [], overlapOf = quadsOverlap, meetsOf = meetsRim;
+    quadsOverlap = (p, q) => { asked.push([p, q]); return overlapOf(p, q); };
+    meetsRim = (end, rim) => { met.push(fresh.findIndex(pl => pl.lines[0].includes(end))); return meetsOf(end, rim); };
+    var built = drawingSegments(fresh)`);
+  // Each end's own neighbour is looked at, its two ends and its thirteen chords: not the
+  // rows, the piece beside the plate, the other neighbour or the plate itself.
+  assert.deepEqual(Array.from(h.run("met")).sort(), [0, 0, 2, 2]);
+  assert.equal(h.run("asked.length"), 26);
+  assert.equal(h.run("built.filter(s => s.on !== undefined).length"), 4);
+  assert.equal(h.run("built.filter(s => s.level !== undefined).length"), 26);
+  assert.equal(h.run("built.filter(s => s.level !== undefined).every(s => s.placement === 0 || s.placement === 2)"), true);
+});
+
 test("shortlisted picking does not iterate the global segment array", () => {
   const placements = [track([[-100, 0, 0], [100, 0, 0]])];
   for (let i = 0; i < 200; i++) placements.push(track([[10000 + 500*i, 0, 0], [10100 + 500*i, 0, 0]]));

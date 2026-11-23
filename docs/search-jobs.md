@@ -25,13 +25,21 @@ destroying its worker or undo history, and publishes the accepted suggestions.
 **Resume** continues the stored job. A preview arriving
 while the search is running is not directly applicable: the engine must first
 publish its candidate revision. Starting a new search withdraws the suggestions
-published before it. Applying a suggestion is one normal, undoable edit and
+published before it, in every tab: one still showing them is refused the next
+page or Apply it asks for and drops them. Applying a suggestion is one normal, undoable edit and
 releases the old job. Publication sends the page shown, not every suggestion;
 the engine keeps them all until the next edit or search. Once the search is
 gone, because a train analysis replaced it, it expired or a tick failed, the
 engine still pages and ranks them as the search did, so the cards, their pages
 and the ranking stay; Find more, Resume and Search harder then need a new
-search.
+search. A request that fails on its way to a local server ends the search for
+the page while the engine still holds it: the next page asked for publishes
+what the engine has found, and the search is there again, paused if it was
+running; until that publication has arrived the page shows what was published
+before. A tab that did not run the search, one reloaded or a second one on the
+same server, is told of the published suggestions with the state: it shows their
+first page in discovery order, pages and ranks them like any other, and needs a
+new search for more.
 
 Ranking choices are discovery order, added-piece count, footprint area, scarce
 stock consumption, new junctions and new bridge parts. Exact candidates rank
@@ -187,8 +195,11 @@ witnesses remain per-run settings, not persistent layout geometry.
 Interactive completion uses `/api/search/start`, then `tick`, `page`,
 `pause`, `resume`, `continue` and `publish`; subsequent requests carry
 the job ID and current revision. Every job reply names the ranking (`sort`) its
-page was built with. `publish` returns the state without the candidate list
-(`candidates` is empty; the page is in `search_job`). When the job is gone but
-its suggestions are still published (see Completion controls), `page` answers
-with `status: "published"`, `found`, `page`, `sort` and `candidates`. Train
-analysis uses `/api/routes/start`, `tick`, `pause` and `resume`.
+page was built with. A state never lists every suggestion: while some are
+published (see Completion controls) it names them by one page in `search_job`,
+the job's own reply in the state `publish` returns and otherwise their first
+page in discovery order, with `status: "published"`, `found`, `page`, `sort`
+and `candidates`. A `page` request that does not name the search the engine
+holds, because that is gone or the tab never ran it, is answered in that same
+form from what was published. Train analysis uses `/api/routes/start`, `tick`,
+`pause` and `resume`.

@@ -85,10 +85,11 @@ def _heading_trig(heading: int) -> tuple[float, float]:
 
 
 @lru_cache(maxsize=2048)
-def _centreline_points(
+def _body_points(
     piece: PieceType, frame: Pose, spacing: float
 ) -> tuple[tuple[float, float, float], ...]:
-    """Every sampled centreline point of one placement, as an immutable cloud.
+    """The body samples of one placement (:meth:`PieceType.body_points`), as an
+    immutable cloud.
 
     The same multiply/add order as :meth:`Placement.centrelines`, so every float
     is bit-identical; only the result is kept. An editor closing audits dozens of
@@ -99,9 +100,23 @@ def _centreline_points(
     ox, oy, oz = frame.xyz()
     return tuple(
         (ox + cos_t * x - sin_t * y, oy + sin_t * x + cos_t * y, oz + z)
-        for line in piece.all_centrelines(spacing)
-        for x, y, z in line
+        for x, y, z in piece.body_points(spacing)
     )
+
+
+@lru_cache(maxsize=2048)
+def _body_clouds(
+    piece: PieceType, frame: Pose, spacing: float
+) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+    """The discs of one placement's body (:meth:`PieceType.body_clouds`) in world
+    space, the first cloud the very samples of :func:`_body_points`."""
+    cos_t, sin_t = _heading_trig(frame.heading)
+    ox, oy, oz = frame.xyz()
+    (_rows, radius), *fills = piece.body_clouds(spacing)
+    return ((_body_points(piece, frame, spacing), radius), *(
+        (tuple((ox + cos_t * x - sin_t * y, oy + sin_t * x + cos_t * y, oz + z)
+               for x, y, z in points), small)
+        for points, small in fills))
 
 
 @lru_cache(maxsize=2048)
@@ -171,9 +186,18 @@ class Placement:
         local = self.piece.ports[port].pose
         return _port_pose(self.frame, local)
 
-    def centreline_points(self, spacing: float = 8.0) -> tuple[tuple[float, float, float], ...]:
-        """All sampled points of every route, cached per piece, frame and spacing."""
-        return _centreline_points(self.piece, self.frame, spacing)
+    def body_points(self, spacing: float = 8.0) -> tuple[tuple[float, float, float], ...]:
+        """The centres of the discs the piece's body is sampled with in overlap checks
+        (radius :attr:`PieceType.body_radius`), cached per piece, frame and spacing."""
+        return _body_points(self.piece, self.frame, spacing)
+
+    def body_clouds(
+        self, spacing: float = 8.0
+    ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+        """Every disc of the piece's body in world space, for an overlap audit:
+        ``(centres, radius)`` for :meth:`body_points` and, where the piece has one,
+        for its corners' fill (:meth:`PieceType.body_clouds`)."""
+        return _body_clouds(self.piece, self.frame, spacing)
 
     def centrelines(self, spacing: float = 8.0) -> list[list[tuple[float, float, float]]]:
         """Every route through the piece, sampled in world coordinates."""
@@ -547,6 +571,7 @@ class Layout:
             0 <= at_port < len(self.placements[placement].piece.ports)
         ):
             raise ValueError(f"placement {placement} has no port {at_port}")
+        _check_stone(self.placements[placement].piece, accessory_id)
         entry = (placement, accessory_id) if at_port is None else (
             placement,
             accessory_id,
@@ -717,14 +742,20 @@ def layout_from_dict(data: Mapping[str, Any], pieces: Mapping[str, PieceType]) -
     accessories = data.get("accessories", [])
     for entry in accessories:
         check_end(entry[0], entry[2] if len(entry) > 2 else 0)
-        # The same rules as the editor's stone tool: a file from elsewhere must
-        # not smuggle in a stone that no later check or removal understands.
-        if entry[1] not in ACCESSORIES:
-            raise ValueError(f"layout uses unknown action stone {entry[1]!r}")
-        if placements[entry[0]].piece.id not in STONE_MOUNTS:
-            raise ValueError(
-                f"action stones clip onto straights, not {placements[entry[0]].piece.id!r}")
+        _check_stone(placements[entry[0]].piece, entry[1])
     return Layout(tuple(placements), links, accessories)
+
+
+def _check_stone(piece: PieceType, accessory_id: str) -> None:
+    """The one rule for every way a stone reaches a layout: a known stone, on a straight.
+
+    A file from elsewhere, or a caller of :meth:`Layout.with_accessory`, must not
+    bring in a stone that no drive, check or removal understands.
+    """
+    if accessory_id not in ACCESSORIES:
+        raise ValueError(f"unknown action stone {accessory_id!r}")
+    if piece.id not in STONE_MOUNTS:
+        raise ValueError(f"action stones clip onto straights, not {piece.id!r}")
 
 
 def build_chain(

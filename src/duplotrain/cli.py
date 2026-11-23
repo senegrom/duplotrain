@@ -263,7 +263,7 @@ def solve_cmd(
         try:
             set_pieces, stones = inventory_for_sets(set_codes)
         except ValueError as exc:
-            raise click.ClickException(str(exc)) from exc
+            raise click.BadParameter(str(exc), param_hint="--set") from exc
         for k, v in set_pieces.items():
             inventory[k] = inventory.get(k, 0) + v
     if inventory_path:
@@ -284,10 +284,11 @@ def solve_cmd(
     try:
         check_inventory(inventory, catalog)
     except ValueError as exc:
-        raise click.ClickException(f"the counts added together: {exc}") from exc
+        raise click.UsageError(f"the counts added together: {exc}") from exc
 
     if max_pieces is not None and min_pieces > max_pieces:
-        raise click.UsageError("--min-pieces is above --max-pieces: no loop fits between them")
+        raise click.UsageError(f"--min-pieces {min_pieces} is above --max-pieces {max_pieces}: "
+                               "no loop fits between them")
     if reversing is None:
         reversing = stones.get("stone_direction", 0) > 0
         if reversing:
@@ -301,8 +302,6 @@ def solve_cmd(
     def turns_back(sol) -> bool:
         # A branch-tailed teardrop takes the train into its lobe for good, and one
         # without a straight on its tail has nowhere for the stone.
-        if sol.kind != "reversing":
-            return False
         if is_stem_tailed(sol, catalog) and _tail_mount(sol) is not None:
             return True
         set_aside.add(sol.signature)
@@ -329,14 +328,16 @@ def solve_cmd(
             can_reverse = bool(reversing and STONE_MOUNTS & owned and any(
                 len(catalog[pid].transit(port)) > 1
                 for pid in owned for port in range(len(catalog[pid].ports))))
-            if can_reverse and stats.stop_reason != "node_limit":
+            # The budget is the whole run's: loops that spent it, cut short by it or
+            # not, leave the teardrops no state to search.
+            if can_reverse and stats.stop_reason != "node_limit" and stats.nodes < max_nodes:
                 # Under --use-all every layout is as long as its stock: no cap there.
                 teardrops = solve(inventory, catalog, config(
                     max_pieces=(stats.max_pieces_searched
                                 if stats.stop_reason == "result_limit" and not use_all
                                 else max_pieces),
-                    max_nodes=max(1, max_nodes - stats.nodes), reversing_loops=True,
-                    solution_filter=turns_back))
+                    max_nodes=max_nodes - stats.nodes, reversing_loops=True,
+                    plain_loops=False, solution_filter=turns_back))
                 solutions += teardrops.solutions
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -345,13 +346,16 @@ def solve_cmd(
     scored = sorted(((score_solution(sol, inventory), sol) for sol in solutions),
                     key=lambda pair: pair[0].rank)
     searches = [stats] + ([teardrops.stats] if teardrops is not None else [])
-    # The search that stopped short, if any: the loops', else the teardrops'.
-    cut = next((s for s in searches if not s.complete), None)
+    # What stopped the run short: the loops' search, the teardrops', and the budget
+    # where the loops left the teardrops nothing of it. The header names the first.
+    cuts = [s.stop_reason for s in searches if not s.complete]
+    if can_reverse and teardrops is None:
+        cuts.append("node_limit")
     console.print(
         f"[bold]{len(scored)}[/bold] distinct loop(s) found "
         f"({sum(s.nodes for s in searches):,} states searched in "
         f"{sum(s.duration_s for s in searches):.1f}s"
-        + (f", [yellow]stopped: {cut.stop_reason}[/yellow]" if cut is not None else "")
+        + (f", [yellow]stopped: {cuts[0]}[/yellow]" if cuts else "")
         + ")"
     )
     # One closure label and size per loop, for the table and the pictures alike.
@@ -392,15 +396,18 @@ def solve_cmd(
         elif can_reverse and teardrops is None:
             console.print("[dim]No teardrops were looked for: the loops used up "
                           "--max-nodes.[/dim]")
-    elif cut is not None:
-        hint = {
+    elif cuts:
+        hints = {
             "node_limit": "a higher --max-nodes searches further",
             "piece_limit": (f"loops of more than --max-pieces {max_pieces} were not searched"
                             if max_pieces is not None else
                             "loops that long are beyond the search's depth"),
-        }.get(cut.stop_reason)
+        }
+        # Each of them: loops stopped by their length say nothing of teardrops the
+        # budget stopped.
+        told = "; ".join(hints[cut] for cut in dict.fromkeys(cuts) if cut in hints)
         console.print("No loop found within the search limits; a closure may still exist"
-                      + (f" ({hint})." if hint else "."))
+                      + (f" ({told})." if told else "."))
     else:
         # Suggest only what this run did not try already.
         tips = ["without [bold]--use-all[/bold]"] if use_all else []
@@ -411,6 +418,9 @@ def solve_cmd(
         if slop < 5:
             tips.append("forced fits with [bold]--slop 5[/bold]")
         console.print("No closed loop fits." + (f" Try {', or '.join(tips)}." if tips else ""))
+    if reversing and not can_reverse:
+        console.print("[dim]No teardrops were looked for: one needs a switch to close into "
+                      "and a straight for its stone.[/dim]")
     if set_aside:
         console.print(f"[dim]Not listed: {len(set_aside)} teardrop(s) that cannot bring the "
                       "train back (branch-tailed, or no straight on the tail for the "
@@ -551,7 +561,10 @@ def check(layout_file: str, catalog_paths: tuple[str, ...], slop: float) -> None
         ends = layout.connectable_ends()
         console.print(f"[yellow]{len(ends)} open end(s).[/yellow]")
         for a, b, gap in layout.gaps(limit=5):
-            console.print(f"  Open ends {a} <-> {b}: gap {gap:.6g} mm")
+            # A gap is planar: ends one above the other are no near miss.
+            height = abs(float(layout.pose_of(a).z - layout.pose_of(b).z))
+            console.print(f"  Open ends {a} <-> {b}: gap {gap:.6g} mm"
+                          + (f", {height:.6g} mm apart in height" if height else ""))
         for a, b in layout.meeting_pairs():
             if not layout._kinds_mate(a, b):
                 console.print(f"  Open ends {a} <-> {b} meet but cannot join: {_BRIDGE_JOINT}")

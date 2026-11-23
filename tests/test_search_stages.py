@@ -221,7 +221,7 @@ def test_interactive_quota_preserves_first_stage_and_publishes_job_counters(slop
         # Plain track (75 nodes), then the ordinary bridge stage, which reversing
         # does not skip (102), then the full inventory (20).
         assert published["search_job"]["searched"] == job.nodes == 197
-        candidates = session.state()["candidates"]
+        candidates = session.state()["search_job"]["candidates"]
         assert published["search_job"]["found"] == len(candidates) == 8
         assert published["snapshot"] == before
         assert len(session.history) == 1

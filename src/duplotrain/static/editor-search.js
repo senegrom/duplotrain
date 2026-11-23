@@ -1,7 +1,7 @@
 "use strict";
 // One engine job at a time. Tick responses are read-only, validated previews;
 // only publish changes candidate revisions, and only Apply changes the layout.
-let interactiveJob = null, routeAnalysis = null, jobSequence = 0;
+let interactiveJob = null, publishedPage = null, routeAnalysis = null, jobSequence = 0;
 let jobPauseRequested = false, jobLoop = false, searchPage = 0;
 let exclusions = new Set(), exclusionKey = null;
 // Between ticks, a turn of the browser's event loop. A hidden tab clamps timers to
@@ -10,21 +10,33 @@ const nextJobTurn = () => document.hidden ? Promise.resolve()
   : new Promise(resolve => setTimeout(resolve, 0));
 
 function visibleCandidates() {
-  return interactiveJob?.revision === S?.revision ? interactiveJob.candidates : S?.candidates || [];
+  const pages = interactiveJob?.revision === S?.revision ? interactiveJob : publishedPages();
+  return pages?.candidates || [];
 }
-// Publication sends the page shown, not every suggestion. That page
-// stays the session's when the job is gone; only a page of the published
-// revision is kept, and its array is shared, never copied.
+// Publication sends the page shown, not every suggestion. That page stays the
+// one shown when the job is gone; only a page of the published revision is
+// kept, and its array is shared, never copied.
 function retainPublishedPage() {
   if (interactiveJob?.revision === S?.revision &&
-      S?.search_job?.job_id === interactiveJob.job_id && S.search_job.revision === S.revision) {
-    S.candidates = interactiveJob.candidates;
-    S.search_job = interactiveJob;
+      publishedPage?.job_id === interactiveJob.job_id && publishedPage.revision === S.revision) {
+    publishedPage = interactiveJob;
   }
 }
 // Once the job is gone, the engine still pages and ranks what it published.
 const publishedPages = () =>
-  !interactiveJob && S?.search_job?.revision === S?.revision ? S.search_job : null;
+  !interactiveJob && publishedPage?.revision === S?.revision ? publishedPage : null;
+// A state names the suggestions the session has published by their first page.
+// A tab that holds no page of them (after a reload, or of another tab's search)
+// shows that one, the Rank select saying which ranking it is in; a tab that does
+// keeps its own, whatever an edit that changed nothing answered.
+function adoptPublishedPage() {
+  const told = S.search_job;
+  delete S.search_job;  // a reply's news, read once
+  if (!told || told.revision !== S.revision || interactiveJob?.revision === S.revision ||
+      publishedPage?.revision === S.revision) return;
+  publishedPage = told; searchPage = told.page;
+  el("candidate-sort").value = told.sort;
+}
 // The cards follow the Rank select: a ranking chosen while another request
 // ran, such as a search's final publication, is asked for once it is done.
 function followRanking() {
@@ -34,7 +46,7 @@ function followRanking() {
   searchPage = pages.page;  // a ranking changed and changed back: the page shown stays
 }
 function clearInteractiveState() {
-  jobSequence++; interactiveJob = routeAnalysis = null;
+  jobSequence++; interactiveJob = publishedPage = routeAnalysis = null;
   jobPauseRequested = true; jobLoop = false; refreshBusy();
   el("route-report").textContent = "";
   renderJobControls();
@@ -98,6 +110,8 @@ function searchOutcome(job) {
                 job.can_harden && "Search harder raises its limits"].filter(Boolean);
   return next.length ? `${summary} ${next.join("; ")}.` : summary;
 }
+// A search that ends with nothing found, unless it is only paused, ends in an error line.
+const outcomeClass = job => !job.found && job.status !== "paused" ? "err" : "";
 function renderJobControls() {
   const show = (id, visible, disabled = false) => {
     const target = el(id); target.hidden = !visible; target.disabled = disabled;
@@ -141,9 +155,15 @@ function jobCurrent(sequence, response) {
 function jobRequestFailed(error, sequence, drop) {
   if (error.code !== "stale_revision") {
     if (sequence !== jobSequence) return;
-    drop(); renderJobControls(); renderCandidates();
+    drop(); renderJobControls(); renderCandidates(); draw();  // a ghost goes with its card
   }
   status(error.message, "err");
+}
+// The engine no longer has the suggestions shown, as its refusal of one says (another
+// tab's new search withdrew them): the search, its pages and its cards go.
+function withdrawSuggestions() {
+  interactiveJob = publishedPage = null;
+  renderJobControls(); renderCandidates(); draw();
 }
 // The ranking is presentation: every request of a search carries the chosen one.
 const jobView = () => ({page: searchPage, sort: el("candidate-sort").value || "discovery"});
@@ -155,7 +175,7 @@ async function publishSearch(sequence) {
     revision: interactiveJob.revision, ...jobView()}, true);
   if (sequence !== jobSequence) return;
   const before = S.revision;
-  S = next; interactiveJob = next.search_job;
+  S = next; interactiveJob = publishedPage = next.search_job;
   retainPublishedPage();
   // Publication changes candidate indices' revision, not the immutable problem
   // or its layout: picks, selectors and a train trace made on it stay valid.
@@ -163,13 +183,17 @@ async function publishSearch(sequence) {
   if (navigationRevision === before) navigationRevision = S.revision;
   if (trainTrace?.revision === before) trainTrace.revision = S.revision;
   if (diagnosticsRevision === before) diagnosticsRevision = S.revision;
+  // An overlap chooser is bound to the revision it was opened at. A job's loop closed
+  // any as it began; one opened since, before a page request publishes, goes here.
+  closeOverlapPicker();
   selectedCandidate = chosenIndex === undefined ? null : `${S.revision}:${chosenIndex}`;
   redraw();
 }
 async function driveSearchTicks(sequence) {
   let finalMessage = null, failed = false;
-  // A job ends an unfinished end pick: taps wait while it runs, and publishing drops the pick.
-  jobLoop = true; jobPauseRequested = false; pickMode = null;
+  // A job ends an unfinished end pick or overlap choice: taps wait while it runs,
+  // and publishing leaves either on an old revision.
+  jobLoop = true; jobPauseRequested = false; pickMode = null; closeOverlapPicker();
   refreshBusy(); renderJobControls(); refreshStatus(); draw();
   try {
     while (sequence === jobSequence && interactiveJob?.status === "running") {
@@ -191,7 +215,7 @@ async function driveSearchTicks(sequence) {
     if (sequence === jobSequence && interactiveJob) {
       await publishSearch(sequence);
       const job = interactiveJob;
-      failed = !job.found && job.status !== "paused";
+      failed = outcomeClass(job) === "err";
       finalMessage = searchOutcome(job);
     }
   } catch (error) {
@@ -205,6 +229,7 @@ async function driveSearchTicks(sequence) {
   } finally {
     if (sequence === jobSequence) {
       jobLoop = false; refreshBusy(); renderJobControls(); refreshStatus(); renderCandidates();
+      draw();  // a failed tick dropped the selection: its ghost goes too
       if (finalMessage) status(finalMessage, failed ? "err" : "");
     }
   }
@@ -225,7 +250,7 @@ async function startInteractiveSearch(grow, close, allGaps = false) {
     interactiveJob = response; routeAnalysis = null; searchPage = 0;
     selectedCandidate = null; preview = null;
     // The engine withdrew the previous suggestions; only this job's can follow.
-    S.candidates = []; delete S.search_job;
+    publishedPage = null;
     await driveSearchTicks(sequence);
   } catch (error) {
     // A refused start leaves the engine's previous job as it was.
@@ -247,9 +272,10 @@ async function continueSearch(harder = false, resume = false) {
   } catch (error) { jobRequestFailed(error, sequence, () => { interactiveJob = null; }); }
 }
 async function searchPageTo(page) {
-  const pages = interactiveJob || publishedPages();
+  const held = interactiveJob, pages = held || publishedPages();
   if (!pages || jobLoop || apiBusy) return;
   const sequence = jobSequence, {sort} = jobView();
+  let back = false;
   try {
     const response = await api("/api/search/page", {job_id: pages.job_id,
       revision: pages.revision, ...jobView(), page});
@@ -257,12 +283,38 @@ async function searchPageTo(page) {
     searchPage = response.page;
     // A job the engine no longer holds is answered from what it published.
     if (response.status === "published") {
-      interactiveJob = null; S.search_job = response; S.candidates = response.candidates;
-    } else { interactiveJob = response; retainPublishedPage(); }
+      interactiveJob = null; publishedPage = response;
+      if (held) status("This search has ended; its suggestions stay. Start a new search to find more.");
+    } else if (held) {
+      interactiveJob = response; retainPublishedPage();
+    } else {
+      // The engine still holds a search this page gave up when a request to it
+      // failed on the way: what it found since is not published. Publish it, and
+      // take the search back only when that publication has arrived.
+      interactiveJob = response;
+      try { await publishSearch(sequence); }
+      catch (error) {
+        interactiveJob = null; searchPage = publishedPages()?.page ?? 0;
+        throw error;
+      }
+      back = true;
+    }
     renderCandidates(); renderJobControls(); draw();
+    // A search taken back says where it stands. Otherwise a line that still shows
+    // the request that failed before this one arrived gives way: to the search's own,
+    // as its end wrote it, or to the editor's. Any other line stays, an error of
+    // something else too.
+    if (back || el("status").textContent === failedRequest) {
+      if (interactiveJob) status(searchOutcome(interactiveJob), outcomeClass(interactiveJob));
+      else refreshStatus();
+    }
+    failedRequest = null;
   } catch (error) {
+    // A page of published suggestions is never refused: a refusal means none are
+    // published any more. A request that did not reach the engine says nothing
+    // about them, and the page shown stays, to be asked for again.
     jobRequestFailed(error, sequence, () => {
-      if (interactiveJob) interactiveJob = null; else delete S.search_job;
+      if (error.refused) interactiveJob = publishedPage = null;
     });
     return;
   }
@@ -291,7 +343,7 @@ function showRouteAnalysis() {
 }
 async function driveRouteTicks(sequence) {
   let failure = null;
-  jobLoop = true; jobPauseRequested = false; pickMode = null;
+  jobLoop = true; jobPauseRequested = false; pickMode = null; closeOverlapPicker();
   refreshBusy(); refreshStatus(); renderJobControls(); draw();
   try {
     while (sequence === jobSequence && routeAnalysis?.status === "running") {

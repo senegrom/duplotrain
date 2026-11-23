@@ -141,7 +141,8 @@ shortest loops first, lengthening them a piece at a time from `--min-pieces` up 
 finds. With reversing loops on (below), and a switch and a straight for the stone in
 the box, it then looks for as many teardrops, as far as the loops went, with the
 states the loops left: a teardrop is longer than the shortest loops, which would
-otherwise take every place.
+otherwise take every place. A box without the switch or the straight is told that no
+teardrops were looked for.
 
 `--set` knows the 2018 wave (10874 Steam Train, 10875 Cargo Train, 10872 Bridge &
 Tracks, 10882 Track pack) and the 2024 sets (10425 Tunnel, 10426 Bridge expansion)
@@ -151,9 +152,10 @@ set twice. Sets also contribute their **action stones** (below).
 `duplotrain check` audits the geometry of every recorded joint, not just whether the
 connectors have link records: it exits 1 for empty or open layouts, non-exact joints
 and incompatible headings, elevations, connector plates or bridge joints, and lists
-the five closest pairs of open ends that could join, ends that meet but cannot, and
+the five closest pairs of open ends that could join, each with its gap on the floor
+plan and, where the two differ in height, how far, ends that meet but cannot, and
 open ends no other open end could join. Like every command, it exits 2 for a file it
-cannot read.
+cannot read or an option value it cannot use, an unknown `--set` among them.
 `--slop 5` accepts up to
 5 mm of **total** planar joint gap in a fully linked layout with a forced-fit warning;
 it never excuses elevation or heading errors and checks no collisions away from the
@@ -179,7 +181,9 @@ teardrop shapes, one of them stem-tailed; the solver proves it. `duplotrain solv
 lists only the teardrops that bring the train back — stem-tailed, with a straight on
 the tail — and saves each with the stone clipped onto that straight; the library and
 the GUI also offer the others, such as the branch-tailed kind, which
-[never returns the train](#driving-and-the-looping-ladder) to its tail.
+[never returns the train](#driving-and-the-looping-ladder) to its tail. In the library
+`SolverConfig(reversing_loops=True, plain_loops=False)` looks for teardrops alone, as
+`solve` does once it has its loops.
 
 In the GUI, stones are armed from their own palette and clipped onto straights with a
 click; buffers cap open ends (their bumper face draws as a bar and is not clickable);
@@ -252,8 +256,8 @@ from duplotrain import default_catalog, solve, SolverConfig, render_layout
 pieces = default_catalog()
 result = solve({"curve": 12, "straight": 4, "switch": 1}, pieces,
                SolverConfig(max_results=50))
-best = result.solutions[0]        # .layout, .exact, .gap, .open_stubs
-render_layout(best.layout, "loop.png")
+loop = next(s for s in result.solutions if s.open_stubs)  # .layout, .exact, .gap
+render_layout(loop.layout, "loop.png")                    # the first with the switch in
 ```
 
 ![Oval with a switch worked in](docs/oval-with-switch.png)
@@ -457,7 +461,13 @@ solutions.
   curves (± straights): the solver instead uses the crossing straight-through with its
   other route dangling. Blame the lattice, not the box.
 - Collision checking is sampled discs along centrelines: exact-touch parallel tracks
-  are legal, sub-2 mm grazes may slip through.
+  are legal, sub-2 mm grazes may slip through. A level crossing's road plate is sampled
+  across its width with discs of its 16 mm overhang, and its corners with smaller ones:
+  it claims its 160 × 160 mm and no more, and a corner may lie some 5 mm in another
+  plate before the check sees it. Track claims half its width of floor past an
+  end left open as well (a switch's unused branch, a teardrop's tip): a layout whose
+  track passes within 30 mm of such an end is refused although the pieces clear each
+  other.
 
 ## Tests
 

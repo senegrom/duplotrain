@@ -14,13 +14,19 @@ function editor() {
     stones: {catalog: {stop: {name: "Stop stone", effect: "Stop", color: "red"}},
       remaining: {stop: 1}},
     sets: [{code: "123", name: "Box", year: 2026, pieces: {straight: 8}, stones: {stop: 1}}],
-    candidates: [],
   };
   const h = harness({state, overrides: {
     armedStone: null, selectedCandidate: null, refreshStatus() {}, redraw() {},
     api: async (route, body) => { calls.push({route, body}); return h.context.S; },
   }});
-  return {context: h.context, el: h.el, calls, created: h.created, run: h.run};
+  // The cards shown are a page of the suggestions the session published.
+  const show = cards => {
+    h.context.cards = cards;
+    h.run(`publishedPage = {revision: S.revision, status: "published", found: cards.length,
+      page: 0, sort: "discovery", candidates: cards}`);
+    return cards;
+  };
+  return {context: h.context, el: h.el, calls, created: h.created, run: h.run, show};
 }
 
 // A retained control keeps one listener per event however often it is redrawn.
@@ -111,20 +117,20 @@ test("catalogue changes invalidate the relevant controls and render names as tex
 });
 
 test("candidate selection keeps card identity and uses the latest preview object", async () => {
-  const e = editor(); e.context.S.candidates = [candidate(), candidate(1)];
+  const e = editor(), cards = e.show([candidate(), candidate(1)]);
   e.run("renderCandidates()");
   const rows = e.run("candidateRows"), count = e.created();
   assert.equal(rows[0].apply.disabled, true);
   await rows[0].show.fire("click");
   assert.equal(rows[0].apply.disabled, false);
   assert.equal(rows[0].show.attributes["aria-pressed"], "true");
-  assert.equal(e.context.preview, e.context.S.candidates[0].preview);
+  assert.equal(e.context.preview, cards[0].preview);
   await rows[1].show.fire("click");
   assert.equal(rows[0].apply.disabled, true);
   assert.equal(rows[1].apply.disabled, false);
   // Do not JSON-serialize the potentially very large preview to compare cards.
   const preview = {toJSON() { throw new Error("preview must not be serialized"); }};
-  e.context.S.candidates[1].preview = preview;
+  cards[1].preview = preview;
   e.run("renderCandidates()");
   assert.equal(e.context.preview, preview);
   assert.equal(e.created(), count);
@@ -136,9 +142,9 @@ test("candidate selection keeps card identity and uses the latest preview object
 });
 
 test("hovering a suggestion previews it and leaving restores the chosen one; touch never hovers", () => {
-  const e = editor(); e.context.S.candidates = [candidate(), candidate(1)];
+  const e = editor(), [first, second] = e.show([candidate(), candidate(1)]);
   e.run("renderCandidates()");
-  const card = e.el("cands").children[1], [first, second] = e.context.S.candidates;
+  const card = e.el("cands").children[1];
   card.fire("pointerenter", {pointerType: "mouse"});
   assert.equal(e.context.preview, second.preview);
   card.fire("pointerleave", {pointerType: "mouse"});
@@ -153,22 +159,22 @@ test("hovering a suggestion previews it and leaving restores the chosen one; tou
 });
 
 test("new candidate revision clears selection; changed metadata rebuilds descriptions", () => {
-  const e = editor(); e.context.S.candidates = [candidate()];
+  const e = editor(); e.show([candidate()]);
   e.context.selectedCandidate = "4:0";
   e.run("renderCandidates()");
   const first = e.el("cands").children[0];
-  e.context.S.candidates = [candidate(0, 5)];
+  const cards = e.show([candidate(0, 5)]);
   e.run("renderCandidates()");
   assert.equal(e.context.selectedCandidate, null);
   assert.equal(e.context.preview, null);
   assert.equal(e.run("candidateRows[0].apply.disabled"), true);
   assert.notEqual(e.el("cands").children[0], first);
   const second = e.el("cands").children[0];
-  e.context.S.candidates[0].gap = 2;
-  e.context.S.candidates[0].exact = false;
+  cards[0].gap = 2;
+  cards[0].exact = false;
   e.run("renderCandidates()");
   assert.notEqual(e.el("cands").children[0], second);
-  e.context.S.candidates = [];
+  e.show([]);
   e.run("renderCandidates()");
   assert.equal(e.el("cands").children.length, 0);
 });

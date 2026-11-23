@@ -95,11 +95,11 @@ def test_macro_expands_in_both_directions_and_keeps_action_stones():
         composed = build_chain([
             (catalog["straight"], 0, 1), (macro, entry, 1 - entry),
             (catalog["straight"], 0, 1),
-        ]).with_accessory(2, "stop")
+        ]).with_accessory(2, "stone_stop")
         expanded = _expand(composed, parts)
         assert len(expanded) == 6
         assert not expanded.joint_issues()
-        assert expanded.accessories == ((5, "stop"),)
+        assert expanded.accessories == ((5, "stone_stop"),)
         assert expanded.pose_of((0, 0)) == composed.pose_of((0, 0))
         assert expanded.pose_of((5, 1)) == composed.pose_of((2, 1))
         assert not _solution_overlaps(expanded, 0, 120, 8)

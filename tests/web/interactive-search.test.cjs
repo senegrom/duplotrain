@@ -77,7 +77,7 @@ test("streamed suggestions cannot apply before pause publishes their exact revis
     if (path.endsWith("/start")) return job();
     if (path.endsWith("/tick")) return ++ticks === 1 ? preview : pending;
     if (path.endsWith("/pause")) return {...preview, status: "paused"};
-    if (path.endsWith("/publish")) return {...h.context.S, revision: 8, candidates: [candidate(0, 8)],
+    if (path.endsWith("/publish")) return {...h.context.S, revision: 8,
       search_job: {...preview, status: "paused", revision: 8, candidates: [candidate(0, 8)]}};
     throw new Error("Unexpected API: " + path);
   }});
@@ -141,7 +141,10 @@ test("failed tick drops unpublished preview indices instead of enabling stale Ap
     if (path.endsWith("/tick") && ++ticks===1) return job({found:1,candidates:[candidate(42)]});
     throw new Error("Worker failed");
   }});
-  h.context.S.candidates=[candidate(0)];
+  h.context.older = {revision: 7, status: "published", found: 1, page: 0, sort: "discovery",
+    candidates: [candidate(0)]};
+  h.run("publishedPage = older");
+  assert.equal(h.run("visibleCandidates().length"), 1);
   await h.run("startInteractiveSearch(null,null)");
   assert.equal(h.run("interactiveJob"),null);
   assert.equal(h.run("selectedCandidate"),null);
@@ -618,10 +621,11 @@ test("a search's reason is shown beside the alternatives it did find", () => {
 
 // An engine with sixteen suggestions behind the editor's own api(), answering as
 // the real one does: every page names its ranking ("pieces" reverses discovery
-// order), publication leaves the full list out of the state, and once the search
-// is gone (a train analysis replaced it, or a tick failed) a page request is
-// answered from what the search published. `hold` keeps one route's answer back
-// until release(), which answers it, or refuses it with `refuse`.
+// order), a publication's state carries the job's page, any other state the first
+// page of what was published, and once the search is gone (a train analysis
+// replaced it, or a tick failed) a page request is answered from what the search
+// published. `hold` keeps one route's answer back until release(), which answers
+// it, or refuses it with `refuse`.
 function engine(hold = null, {failTick = false, refuse = false} = {}) {
   const calls = [];
   let gone = false, held = null, published = false;
@@ -642,7 +646,6 @@ function engine(hold = null, {failTick = false, refuse = false} = {}) {
     if (path === "/api/search/publish") {
       published = true;
       return {...h.context.S, revision: 8,
-        candidates: [],
         search_job: job({revision: 8, status: "results_ready", ...page(body, 8)})};
     }
     if (path === "/api/search/page") return gone ? {revision: 8, status: "published", ...page(body, 8)} :
@@ -655,6 +658,9 @@ function engine(hold = null, {failTick = false, refuse = false} = {}) {
       outcome: "dead end", reversals: 0, visited_drivable: [], drivable_count: 1, complete: true,
       unvisited: [], cycle_pieces: []};
     if (path === "/api/apply") return {...scene([], 9), open_ends: []};
+    // An unchanged count: the state as it is, naming the suggestions by their first page.
+    if (path === "/api/inventory") return {...h.context.S,
+      search_job: {revision: 8, status: "published", ...page({sort: "discovery"}, 8)}};
     throw new Error("Unexpected API: " + path);
   };
   h.context.window.duplotrainApi = (path, body) => {
@@ -670,16 +676,71 @@ function engine(hold = null, {failTick = false, refuse = false} = {}) {
 }
 const shown = h => h.run("visibleCandidates().map(c => c.index).join()");
 
-test("publication asks for one page and keeps it as the session's suggestions", async () => {
+test("publication asks for one page and keeps it as the page shown", async () => {
   const {h, calls} = engine();
   await h.run("startInteractiveSearch(null, null)");
   assert.deepEqual(calls.find(c => c[0] === "search/publish").slice(0, 3), ["search/publish", 0, "discovery"]);
-  assert.equal(h.context.S.candidates.length, 8);  // the reply had none: the page is kept instead
-  assert.equal(h.run("S.candidates === interactiveJob.candidates && S.search_job === interactiveJob"), true);
+  assert.equal(h.run("visibleCandidates().length"), 8);
+  assert.equal(h.run("publishedPage === interactiveJob"), true);
   await h.run("searchPageTo(1)");
-  assert.equal(h.run("S.candidates === interactiveJob.candidates"), true);
+  assert.equal(h.run("publishedPage === interactiveJob && visibleCandidates() === interactiveJob.candidates"), true);
   assert.equal(shown(h), "8,9,10,11,12,13,14,15");
 });
+
+const told = (revision, found = 16) => ({revision, status: "published", found, page: 0, sort: "discovery",
+  candidates: [...Array(Math.min(8, found)).keys()].map(i => candidate(i, revision))});
+
+test("a tab holding no page of the session's suggestions shows the one a state names", async () => {
+  // After a reload, or when another tab ran the search, the state is all this tab
+  // knows of them: their first page, in discovery order.
+  const {h, calls} = engine();
+  h.el("candidate-sort").value = "pieces";
+  h.context.told = told(7);
+  h.run("searchPage = 3");  // where this tab stood in suggestions long withdrawn
+  h.run("S.search_job = told; adoptPublishedPage(); renderCandidates(); renderJobControls()");
+  assert.equal(h.context.S.search_job, undefined);  // a reply's news, read once
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  assert.equal(h.el("candidate-sort").value, "discovery");  // the ranking shown
+  // No search is this tab's to continue; the pages are asked for without one.
+  assert.equal(h.el("find-more").hidden && h.el("expand-search").hidden, true);
+  h.context.window.duplotrainApi = async (path, body) => {
+    calls.push([path.replace("/api/", ""), body.page, body.sort, "job_id" in body && body.job_id !== undefined]);
+    return {...told(7), page: body.page, sort: body.sort,
+      candidates: [...Array(8).keys()].map(i => candidate(i + 8 * body.page))};
+  };
+  await h.el("candidate-next").click();
+  assert.deepEqual(calls.at(-1), ["search/page", 1, "discovery", false]);
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  assert.equal(h.el("candidate-page").textContent, "Page 2 / 2");
+});
+
+test("redrawing a state shows the published page it names", () => {
+  const state = scene([], 7);
+  state.search_job = told(7, 9);
+  const h = harness({state, events: true});
+  h.run("redraw()");
+  assert.equal(h.run("publishedPages().found"), 9);
+  assert.equal(h.run("candidateRows.length"), 8);
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  assert.equal(h.el("candidate-next").hidden, false);
+});
+
+for (const [name, setup] of [
+  ["a search of its own", "interactiveJob = {job_id: 'job-A', revision: 7, candidates: []}"],
+  ["a published page of its own", "publishedPage = {revision: 7, page: 1, sort: 'pieces', found: 16, candidates: []}"],
+  ["nothing, and the page is of another revision", "S.search_job.revision = 6"],
+]) {
+  test(`a state's page is not taken by a tab holding ${name}`, () => {
+    const {h} = engine();
+    h.context.told = told(7);
+    h.el("candidate-sort").value = "pieces";
+    h.run(`S.search_job = told; ${setup}; adoptPublishedPage()`);
+    assert.equal(h.context.S.search_job, undefined);
+    assert.equal(h.run("publishedPage === told"), false);
+    assert.equal(h.el("candidate-sort").value, "pieces");
+  });
+}
 
 test("an obsolete publication cannot replace a newer editor session", async () => {
   let release;
@@ -718,14 +779,271 @@ for (const [name, end] of [["a train analysis replaced the search", 'startRouteA
   });
 }
 
-for (const change of ["interactiveJob.revision = 99", 'S.search_job.job_id = "other"',
-                      "S.search_job.revision = 99", "delete S.search_job"]) {
+test("a page asked of a search the engine let go shows what it published, and says so", async () => {
+  // Twenty idle minutes end a search: the engine answers from what it published.
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  h.context.window.duplotrainApi = async (path, body) => ({revision: 8, status: "published", found: 16,
+    page: body.page, sort: body.sort,
+    candidates: [...Array(8).keys()].map(i => candidate(i + 8 * body.page, 8))});
+  await h.el("candidate-next").click();
+  assert.equal(h.run("interactiveJob"), null);
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  assert.equal(h.el("candidate-page").textContent, "Page 2 / 2");
+  assert.equal(h.el("find-more").hidden, true);
+  assert.match(h.notices.at(-1).text, /^This search has ended; its suggestions stay/);
+  // Paging what was published, with no search held, says nothing more.
+  const said = h.notices.length;
+  await h.el("candidate-prev").click();
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.notices.length, said);
+});
+
+for (const [name, end] of [["a train analysis replaces the search", 'startRouteAnalysis("all")'],
+                           ["a Find more tick fails", "continueSearch()"]]) {
+  test(`a state of the same revision keeps the page shown and its pager when ${name}`, async () => {
+    const {h} = engine(null, {failTick: name.includes("tick")});
+    await h.run("startInteractiveSearch(null, null)");
+    await h.run("searchPageTo(1)");
+    h.el("count").value = "017";
+    await h.run('submitInventory("straight", el("count"), false)');
+    // The reply names the first page; this tab keeps the second, which it shows.
+    assert.equal(h.context.S.search_job.page, 0);
+    h.run("adoptPublishedPage()");
+    assert.equal(h.context.S.search_job, undefined);
+    await h.run(end);
+    assert.equal(h.run("interactiveJob"), null);
+    assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+    assert.equal(h.el("candidate-page").textContent, "Page 2 / 2");
+    await h.el("candidate-prev").click();
+    assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+    assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  });
+}
+
+test("another engine's state at the same revision number drops the kept page", async () => {
+  // A restarted engine counts revisions afresh: its 8 is not the search's 8.
+  const {h} = engine();
+  h.run('S.instance = "A"');
+  await h.run("startInteractiveSearch(null, null)");
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  h.context.window.duplotrainApi = async () => {
+    throw Object.assign(new Error("The session changed in another tab."), {code: "stale_revision",
+      state: {...scene([], 8), instance: "B", open_ends: [[0, 0], [5, 1]]}});
+  };
+  await h.run("checkLayout()");
+  assert.equal(h.context.S.instance, "B");
+  assert.equal(h.run("publishedPages()"), null);
+  assert.equal(shown(h), "");
+});
+
+test("a search the engine still holds after a lost tick is published before its pages are shown", async () => {
+  // The tick's answer never arrived, so the page gave the search up; the engine
+  // ran on and holds sixteen more suggestions it has not published.
+  const {h, calls} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  h.context.window.duplotrainApi = async (path, body) => {
+    calls.push([path.replace("/api/", ""), body.page, body.sort, body.index, body.revision]);
+    const held = revision => job({revision, status: "results_ready", found: 32, page: body.page,
+      sort: body.sort, candidates: [...Array(32).keys()].slice(body.page * 8, body.page * 8 + 8)
+        .map(i => candidate(i, revision))});
+    if (path === "/api/search/continue") return job({revision: 8, found: 16});
+    if (path === "/api/search/tick") throw new Error("Failed to fetch");
+    if (path === "/api/search/page") return held(8);
+    if (path === "/api/search/publish")
+      return {...h.context.S, revision: 9, candidates: [], search_job: held(9)};
+    throw new Error("Unexpected API: " + path);
+  };
+  await h.run("continueSearch()");
+  assert.equal(h.run("interactiveJob"), null);
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  const before = calls.length;
+  // The publication redraws the page, and with it the editor's ordinary line.
+  h.context.redraw = () => h.run('status("6 pieces, 2 open end(s)")');
+  await h.el("candidate-next").click();
+  assert.deepEqual(calls.slice(before).map(c => c.slice(0, 2)), [["search/page", 1], ["search/publish", 1]]);
+  assert.equal(h.context.S.revision, 9);
+  assert.equal(h.el("candidate-page").textContent, "Page 2 / 4");
+  assert.equal(h.run("visibleCandidates().every(c => c.revision === S.revision)"), true);
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  // The search is in hand again, and the line says where it stands, as its end would.
+  assert.deepEqual([h.el("status").textContent, h.el("status").className],
+    ["32 alternative(s) found \u2014 preview and apply. Find more resumes this search; " +
+     "Search harder raises its limits.", ""]);
+  // A page of a search that never left the hand leaves the line alone.
+  h.run('status("Previewing")');
+  await h.el("candidate-prev").click();
+  assert.equal(h.el("status").textContent, "Previewing");
+});
+
+test("a publication lost on the way leaves the page with what was published, and the next page asks again", async () => {
+  // Two faults: a tick's answer is lost, then the publication the next page asks
+  // for. The engine holds 32 suggestions and has published 16.
+  const {h, calls} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  let publications = 0;
+  h.context.window.duplotrainApi = async (path, body) => {
+    calls.push([path.replace("/api/", ""), body.page, body.sort, body.index, body.revision]);
+    const held = revision => job({revision, status: "results_ready", found: 32, page: body.page,
+      sort: body.sort, candidates: [...Array(32).keys()].slice(body.page * 8, body.page * 8 + 8)
+        .map(i => candidate(i, revision))});
+    if (path === "/api/search/continue") return job({revision: 8, found: 16});
+    if (path === "/api/search/tick") throw new Error("Failed to fetch");
+    if (path === "/api/search/page") return held(8);
+    if (path === "/api/search/publish") {
+      if (++publications === 1) throw new Error("The publication never arrived");
+      return {...h.context.S, revision: 9, search_job: held(9)};
+    }
+    throw new Error("Unexpected API: " + path);
+  };
+  await h.run("continueSearch()");
+  assert.match(h.notices.at(-1).text, /Failed to fetch/);
+  await h.el("candidate-next").click();
+  assert.match(h.notices.at(-1).text, /publication never arrived/);
+  // No search in hand that holds more than was published: the page shown is still
+  // the first of the sixteen, and Find more needs the search back first.
+  assert.equal(h.run("interactiveJob"), null);
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  assert.equal(h.el("find-more").hidden, true);
+  assert.equal(h.run("searchPage"), 0);
+  assert.equal(h.run("visibleCandidates().every(c => c.revision === S.revision)"), true);
+  // The same page is asked for again, and this time its publication arrives.
+  const before = calls.length;
+  await h.el("candidate-next").click();
+  assert.deepEqual(calls.slice(before).map(c => c.slice(0, 2)), [["search/page", 1], ["search/publish", 1]]);
+  assert.equal(h.context.S.revision, 9);
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  assert.equal(h.el("candidate-page").textContent, "Page 2 / 4");
+  assert.equal(h.run("visibleCandidates().every(c => c.revision === S.revision)"), true);
+});
+
+test("a publication the engine refuses withdraws the suggestions it would have replaced", async () => {
+  // A tick's answer is lost; before the next page's publication arrives, another
+  // tab's new search has withdrawn everything, and the engine refuses it.
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  h.context.window.duplotrainApi = async (path, body) => {
+    if (path === "/api/search/continue") return job({revision: 8, found: 16});
+    if (path === "/api/search/tick") throw new Error("Failed to fetch");
+    if (path === "/api/search/page")
+      return job({revision: 8, status: "results_ready", found: 32, page: body.page, sort: body.sort,
+        candidates: [...Array(8).keys()].map(i => candidate(8 + i, 8))});
+    throw Object.assign(new Error("This search is no longer active; start a new search"), {refused: true});
+  };
+  await h.run("continueSearch()");
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  await h.el("candidate-next").click();
+  assert.match(h.notices.at(-1).text, /no longer active/);
+  assert.equal(h.run("interactiveJob || publishedPage"), null);
+  assert.equal(shown(h), "");
+  assert.equal(h.el("candidate-next").hidden && h.el("find-more").hidden, true);
+});
+
+test("a page request that succeeds takes down the error of the one that failed", async () => {
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  const summary = h.notices.at(-1).text;
+  assert.match(summary, /16 alternative\(s\) found/);
+  const answering = h.context.window.duplotrainApi;
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await h.el("candidate-next").click();
+  assert.deepEqual([h.el("status").textContent, h.el("status").className], ["Failed to fetch", "err"]);
+  // Asked again, the page arrives: the line says what the search found, as before.
+  h.context.window.duplotrainApi = answering;
+  await h.el("candidate-next").click();
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  assert.deepEqual([h.el("status").textContent, h.el("status").className], [summary, ""]);
+  // A line that reports no error is left alone by a page that arrives, and so is an
+  // error no failed request wrote: a joint warning, input that is still wrong.
+  for (const [text, kind] of [["Previewing a suggestion", ""],
+                              ["1 joint(s) need attention. Joint #7 \u2194 #8: planar gap.", "err"],
+                              ["Rectangles use xmin, ymin, xmax, ymax in cm, with positive area.", "err"]]) {
+    h.context.told = [text, kind];
+    h.run("status(...told)");
+    await h.el(shown(h).startsWith("8") ? "candidate-prev" : "candidate-next").click();
+    assert.deepEqual([h.el("status").textContent, h.el("status").className], [text, kind]);
+  }
+  // Nor does the request's error give way once something else has taken the line.
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await h.el("candidate-next").click();
+  h.run('status("Remove tool")');
+  h.context.window.duplotrainApi = answering;
+  await h.el("candidate-next").click();
+  assert.equal(h.el("status").textContent, "Remove tool");
+  h.run('status("Failed to fetch", "err")');  // the same words, of something else, later
+  await h.el("candidate-prev").click();
+  assert.deepEqual([h.el("status").textContent, h.el("status").className], ["Failed to fetch", "err"]);
+});
+
+test("a search that found nothing keeps its red line when a page request succeeds after a failed one", async () => {
+  // The line the search's end wrote comes back as it was: an error where it found nothing.
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  const nothing = {...job({revision: 8, status: "done", found: 0, complete: true, resumable: false,
+    can_harden: false}), candidates: []};
+  h.context.nothing = nothing;
+  h.run("interactiveJob = publishedPage = nothing; status(searchOutcome(nothing), 'err')");
+  const summary = h.el("status").textContent;
+  assert.match(summary, /No completion fits/);
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await h.run("searchPageTo(0)");
+  assert.equal(h.el("status").textContent, "Failed to fetch");
+  h.context.window.duplotrainApi = async (path, body) => ({...nothing, sort: body.sort});
+  await h.run("searchPageTo(0)");
+  assert.deepEqual([h.el("status").textContent, h.el("status").className], [summary, "err"]);
+});
+
+test("with no search held, a request's error over the published pages gives way to the editor's line", async () => {
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  h.run("interactiveJob = null");
+  h.context.window.duplotrainApi = async () => {
+    throw Object.assign(new Error("The session changed in another tab."), {code: "stale_revision"});
+  };
+  await h.el("candidate-next").click();
+  assert.deepEqual([h.el("status").textContent, h.el("status").className],
+                   ["The session changed in another tab.", "err"]);
+  h.context.window.duplotrainApi = async (path, body) => ({...told(8), page: body.page,
+    sort: body.sort, candidates: [...Array(8).keys()].map(i => candidate(i + 8 * body.page, 8))});
+  await h.el("candidate-next").click();
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  assert.notEqual(h.el("status").className, "err");
+  assert.doesNotMatch(h.el("status").textContent, /another tab|alternative/);
+});
+
+for (const [what, failure] of [
+  ["lost on the way", () => new Error("Failed to fetch")],
+  ["the engine refuses", () => Object.assign(
+    new Error("This search is no longer active; start a new search"), {refused: true})]]) {
+  test(`a tick ${what} takes the previewed suggestion's ghost off the canvas`, async () => {
+    const {h} = engine();
+    await h.run("startInteractiveSearch(null, null)");
+    h.context.window.duplotrainApi = async path => {
+      if (path === "/api/search/continue") return job({revision: 8, found: 16});
+      throw failure();
+    };
+    const painted = [];
+    h.context.draw = () => painted.push(h.run("preview"));
+    h.run("selectedCandidate = `${S.revision}:${visibleCandidates()[1].index}`; renderCandidates(); draw()");
+    assert.notEqual(painted.at(-1), null);
+    await h.run("continueSearch()");
+    // The selection went with the search; the canvas is painted again, without it.
+    assert.equal(h.run("selectedCandidate"), null);
+    assert.equal(painted.at(-1), null);
+    assert.match(h.notices.at(-1).text, /Failed to fetch|no longer active/);
+    assert.equal(shown(h), "0,1,2,3,4,5,6,7");  // what was published stays listed
+  });
+}
+
+for (const change of ["interactiveJob.revision = 99", 'publishedPage.job_id = "other"',
+                      "publishedPage.revision = 99", "publishedPage = null"]) {
   test(`an unpublished or stale page never replaces the kept one: ${change}`, async () => {
     const {h} = engine();
     await h.run("startInteractiveSearch(null, null)");
-    h.run(`window.kept = S.candidates; interactiveJob = {...interactiveJob, candidates: [{index: 9}]};
+    h.run(`interactiveJob = {...interactiveJob, candidates: [{index: 9}]};
       ${change}; retainPublishedPage()`);
-    assert.equal(h.run("S.candidates === window.kept"), true);
+    assert.equal(h.run("publishedPage === interactiveJob"), false);
   });
 }
 
@@ -738,21 +1056,112 @@ test("a new search withdraws the published pager with the suggestions", async ()
     return new Promise(() => {});  // the new search's first tick never answers
   };
   h.run("startInteractiveSearch(null, null)"); await turn();
-  assert.equal(h.context.S.search_job, undefined);
-  assert.deepEqual(clean(h.context.S.candidates), []);
+  assert.equal(h.run("publishedPage"), null);
+  assert.equal(h.run("visibleCandidates().length"), 0);
   assert.equal(h.run("publishedPages()"), null);
 });
 
-test("a failed request for a published page withdraws that pager, not the cards", async () => {
+test("a refused page of this tab's own search withdraws it and its suggestions; a lost request keeps both", async () => {
+  const {h} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  const answering = h.context.window.duplotrainApi;
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await h.el("candidate-next").click();
+  assert.equal(h.run("interactiveJob.job_id"), "job-A");
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.el("find-more").hidden, false);
+  assert.match(h.notices.at(-1).text, /Failed to fetch/);
+  h.context.window.duplotrainApi = answering;  // the server answers again: the page is asked for anew
+  await h.el("candidate-next").click();
+  assert.equal(shown(h), "8,9,10,11,12,13,14,15");
+  // Another tab's new search has withdrawn the suggestions: the engine refuses the page.
+  h.context.window.duplotrainApi = async () => {
+    throw Object.assign(new Error("This search is no longer active; start a new search"), {refused: true});
+  };
+  // A suggestion is previewed: its ghost is on the canvas.
+  const painted = [];
+  h.context.draw = () => painted.push(h.run("preview"));
+  h.run("selectedCandidate = `${S.revision}:${visibleCandidates()[0].index}`; renderCandidates(); draw()");
+  assert.notEqual(painted.at(-1), null);
+  await h.el("candidate-prev").click();
+  assert.equal(h.run("interactiveJob || publishedPage"), null);
+  assert.equal(shown(h), "");
+  assert.equal(h.el("find-more").hidden && h.el("candidate-prev").hidden, true);
+  assert.match(h.notices.at(-1).text, /no longer active/);
+  // The canvas is painted again, without the withdrawn suggestion's ghost.
+  assert.equal(painted.at(-1), null);
+  assert.equal(h.run("selectedCandidate"), null);
+});
+
+test("an Apply the engine refuses withdraws the suggestions; one that never arrived keeps them", async () => {
+  const {h, calls} = engine();
+  await h.run("startInteractiveSearch(null, null)");
+  const apply = async index => {
+    const row = h.run(`candidateRows[${index}]`);
+    await row.show.click(); await row.apply.click();
+  };
+  // The request fails on its way: nothing is known about the suggestions.
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await apply(1);
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.run("interactiveJob.job_id"), "job-A");
+  assert.match(h.notices.at(-1).text, /Failed to fetch/);
+  // Another tab's new search has withdrawn them: the engine refuses the Apply, and
+  // none of the cards shown can be applied any more.
+  const painted = [];
+  h.context.draw = () => painted.push(h.run("preview"));
+  h.context.window.duplotrainApi = async path => {
+    calls.push([path.replace("/api/", "")]);
+    throw Object.assign(new Error("candidate is stale (solve again)"), {refused: true});
+  };
+  await apply(1);
+  assert.equal(calls.at(-1)[0], "apply");
+  assert.match(h.notices.at(-1).text, /candidate is stale/);
+  assert.equal(h.run("interactiveJob || publishedPage"), null);
+  assert.equal(shown(h), "");
+  assert.equal(h.el("find-more").hidden && h.el("candidate-next").hidden, true);
+  assert.equal(h.run("selectedCandidate"), null);
+  assert.equal(painted.at(-1), null);
+});
+
+test("an Apply refused as stale shows the page of the state it adopted", async () => {
+  const state = scene([], 7);
+  state.search_job = told(7);
+  const h = harness({state, events: true, omit: ["api"], overrides: {setTimeout: fn => { fn(); return 1; }}});
+  h.run("redraw()");
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  // Another tab's Find more has published thirty-two on a new revision: the state
+  // that comes with the refusal names them, and they are not withdrawn with it.
+  h.context.window.duplotrainApi = async () => {
+    throw Object.assign(new Error("The session changed in another tab."), {refused: true,
+      code: "stale_revision", state: {...scene([], 8), search_job: told(8, 32)}});
+  };
+  const row = h.run("candidateRows[1]");
+  await row.show.click(); await row.apply.click();
+  assert.equal(h.context.S.revision, 8);
+  assert.equal(h.run("publishedPages().found"), 32);
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 4");
+  assert.match(h.notices.at(-1).text, /changed in another tab/);
+});
+
+test("a refused request for a published page withdraws the suggestions; one that never arrived keeps them", async () => {
   const {h} = engine();
   await h.run("startInteractiveSearch(null, null)");
   await h.run('startRouteAnalysis("all")');
+  // The request fails on its way: it says nothing about the suggestions.
+  h.context.window.duplotrainApi = async () => { throw new Error("Failed to fetch"); };
+  await h.el("candidate-next").click();
+  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(h.el("candidate-page").textContent, "Page 1 / 2");
+  assert.match(h.notices.at(-1).text, /Failed to fetch/);
+  // The engine refuses it: another tab's new search has withdrawn them.
   h.context.window.duplotrainApi = async () => {
-    throw new Error("This search is no longer active; start a new search");
+    throw Object.assign(new Error("This search is no longer active; start a new search"), {refused: true});
   };
   await h.el("candidate-next").click();
   assert.equal(h.el("candidate-next").hidden, true);
-  assert.equal(shown(h), "0,1,2,3,4,5,6,7");
+  assert.equal(shown(h), "");
   assert.match(h.notices.at(-1).text, /no longer active/);
 });
 

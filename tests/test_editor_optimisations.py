@@ -25,19 +25,23 @@ def reference_overlaps(layout):
         neighbours.setdefault(a, set()).add(b)
     fields, result = [], []
     for i, placement in enumerate(layout):
-        points = [point for line in placement.centrelines(8.0) for point in line]
-        half, bounds = placement.piece.width / 2, bounds_of(points)
+        # Every cloud of the body against every cloud of each earlier one: its rows,
+        # and a road plate's corner fill.
+        parts = [(list(points), half, bounds_of(list(points)))
+                 for points, half in placement.body_clouds(8.0)]
+        arch = placement.piece.underpass
         for j, field in enumerate(fields):
             if j in neighbours.get(i, ()):
                 continue
-            if field.near(bounds, half, set()) and field.clashes(
-                points, half, set(), underpass=placement.piece.underpass,
-            ):
+            if any(field.near(bounds, half, set()) and field.clashes(points, half, set(),
+                                                                     underpass=arch)
+                   for points, half, bounds in parts):
                 result.append([j, i])
                 if len(result) == 200:
                     return result, False
         field = CollisionField(clearance=DEFAULT_CLEARANCE)
-        field.add(i, points, half, underpass=placement.piece.underpass)
+        for points, half, _bounds in parts:
+            field.add(i, points, half, underpass=arch)
         fields.append(field)
     return result, True
 
@@ -58,6 +62,46 @@ def test_indexed_diagnostics_match_original_sampled_pairs(seed):
     layout = Layout(tuple(placements))
     report = check_session(Session(history=[layout]))
     assert (report["overlaps"], report["overlap_check_complete"]) == reference_overlaps(layout)
+
+
+@pytest.mark.parametrize("heading", [1, 2, 3, 4, 5])
+def test_the_index_shortlists_for_a_turned_plates_corners_too(heading):
+    # A road plate's corner fill stands outside the box of its rows, by 17 mm on a plate
+    # turned by 45 degrees: shortlisted by the rows' box alone, a piece whose samples begin
+    # just beyond a cell of the index was never tested against the corner. One verdict
+    # for a pair of poses, whatever the number and the order of the pieces.
+    pieces = default_catalog()
+    upright = Placement(pieces["straight"], Pose.make(x=256, y=0, heading=6))
+    far = [Placement(pieces["straight"], Pose.make(-900 * i, -5000)) for i in range(1, 128)]
+    verdicts = set()
+    for x in range(50, 131):
+        plate = Placement(pieces["level_crossing"], Pose.make(x=x, y=0, heading=heading))
+        pair = check_session(Session(history=[Layout((upright, plate))]))["overlaps"]
+        for layout, found in ((Layout((upright, *far, plate)), [[0, 128]]),
+                              (Layout((plate, *far, upright)), [[0, 128]]),
+                              (Layout((*far, upright, plate)), [[127, 128]])):
+            report = check_session(Session(history=[layout]))
+            assert report["overlaps"] == (found if pair else []), (heading, x)
+            assert (report["overlaps"], True) == reference_overlaps(layout)
+        verdicts.add(bool(pair))
+    assert verdicts == {False, True}  # the sweep crosses from clear to overlapping
+
+
+def test_the_index_keeps_a_stored_plates_corners_too():
+    # With road plates alone in the index its reach is a plate's: two of them turned by
+    # 45 degrees, corner in corner, meet through their corner fills only, which stand
+    # outside both boxes of rows. Shifted across the index's cells, the pair is found
+    # at every shift, as it is with the two alone.
+    plate = default_catalog()["level_crossing"]
+    far = [Placement(plate, Pose.make(-900 * i, -9000, heading=3)) for i in range(1, 128)]
+    for shift in range(0, 256, 8):
+        first = Placement(plate, Pose.make(x=0, y=shift, heading=3))
+        second = Placement(plate, Pose.make(x=0, y=shift + 218, heading=3))
+        assert check_session(Session(history=[Layout((first, second))]))["overlaps"] == [[0, 1]]
+        for layout in (Layout((first, *far, second)), Layout((second, *far, first))):
+            report = check_session(Session(history=[layout]))
+            assert report["overlaps"] == [[0, 128]], shift
+            assert (report["overlaps"], True) == reference_overlaps(layout)
 
 
 SPREAD = [300 * i for i in range(128)]  # 128 straights in a row, 172 mm apart
@@ -97,7 +141,7 @@ def test_diagnostic_neighbours_and_sample_cache_match(monkeypatch):
     # Warm the shared point-cloud cache, then prove the diagnostic path no longer
     # transforms/reshapes the same routes via the drawing helper.
     for placement in layout:
-        assert placement.centreline_points(8.0) == tuple(
+        assert placement.body_points(8.0) == tuple(
             point for line in placement.centrelines(8.0) for point in line
         )
     monkeypatch.setattr(Placement, "centrelines", lambda *_a, **_k: pytest.fail("resampled"))
@@ -132,7 +176,7 @@ def test_drawing_cache_keeps_routes_values_and_public_mutability_isolation(pid):
     expected = {"width": piece.width, "lines": [
         [[round(x, 2), round(y, 2), round(z, 2)] for x, y, z in line]
         for line in placement.centrelines(10.0)
-    ]}
+    ], **({"overhang": 16.0} if pid == "level_crossing" else {})}
     one, two = Session._drawing_json(placement), Session._drawing_json(placement)
     assert one == two == expected and one is not two
     one["lines"][0][0][0] = 1e99

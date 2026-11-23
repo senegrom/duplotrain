@@ -344,9 +344,13 @@ class Session:
     @staticmethod
     def _drawing_json(placement: Placement) -> dict[str, Any]:
         """Disposable drawing data, never a substitute for the exact placement."""
+        piece = placement.piece
         return {
-            "width": placement.piece.width,
+            "width": piece.width,
             "lines": [[list(point) for point in line] for line in _drawing_lines(placement)],
+            # How far the body lies past its connectors, where it does: a road plate
+            # is painted as long as an overlap check takes it.
+            **({"overhang": piece.end_overhang} if piece.end_overhang > 0 else {}),
         }
 
     def _layout_json(self, layout: Layout, port_poses: Mapping[End, Pose]) -> dict[str, Any]:
@@ -441,11 +445,13 @@ class Session:
             out[pid] = _count(count)
         return out
 
-    def state(self, *, include_candidates: bool = True) -> dict[str, Any]:
-        """Return fresh state, every candidate with a compact preview.
+    def state(self, *, search_job: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Return fresh state.
 
-        Without *include_candidates* the suggestions are left out, as a publication
-        leaves them: the session still holds every exact layout.
+        Suggestions a search published are named by one page of them, as
+        ``search_job``: the session holds every exact layout, and any tab can ask
+        for the other pages. That page is *search_job*, the publishing search's own
+        reply, or else the first (:func:`editor_search.published_page`).
         """
         layout = self.layout
         port_poses = {
@@ -498,6 +504,11 @@ class Session:
                 }
             )
         mates = [[list(a), list(b)] for a, b in layout.matable_pairs(port_poses)]
+        if search_job is None and self.candidates and (
+                self._candidate_revision == self.revision):
+            from .editor_search import published_page
+
+            search_job = published_page(self, {})
         return {
             "layout": self._layout_json(layout, port_poses),
             "open_ends": [list(end) for end in layout.connectable_ends()],
@@ -531,10 +542,7 @@ class Session:
             "revision": self.revision,
             "instance": self.instance,
             "snapshot": self.snapshot(),
-            "candidates": [
-                self._candidate_json(i, s)
-                for i, s in enumerate(self.candidates if include_candidates else ())
-            ],
+            **({} if search_job is None else {"search_job": search_job}),
         }
 
     def _candidate_json(self, index: int, sol: Solution) -> dict[str, Any]:
@@ -665,11 +673,11 @@ class Session:
             return
         if remove_only:
             raise ValueError("no such stone at the selected position")
-        if piece.id not in STONE_MOUNTS:
-            raise ValueError(f"action stones clip onto straights, not {piece.id!r}")
+        # Clipped on first: where a stone cannot go matters before how many are left.
+        stoned = self.layout.with_accessory(placement, stone_id, at_port=at_port)
         if self.stones_remaining().get(stone_id, 0) <= 0:
             raise ValueError(f"no {stone_id!r} left (edit the inventory)")
-        self._push(self.layout.with_accessory(placement, stone_id, at_port=at_port), "place stone")
+        self._push(stoned, "place stone")
 
     def _arc_events(
         self, grow: End, close: End, max_results: int, max_pieces: int, *, auditor
@@ -969,7 +977,8 @@ def dispatch_session(session: Session, path: str, body: object) -> dict[str, Any
     if path not in MUTATING_ROUTES and path not in ("/api/check", "/api/drive"):
         raise ValueError(f"no route {path}")
     revision = body.get("revision")
-    # The editor also names the engine instance it saw; older API clients may omit it.
+    # The editor also names the engine instance it saw. boot.js, restoring a session
+    # into a worker it has just restarted, has seen none yet and omits it.
     if (type(revision) is not int or revision != session.revision
             or body.get("instance", session.instance) != session.instance):
         raise RevisionConflictError(
