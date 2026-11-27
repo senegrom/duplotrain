@@ -214,7 +214,12 @@ def test_shared_overlap_audit_matches_the_standalone_audit_and_restores_its_fiel
     catalog = default_catalog()
     base = build_chain([(catalog["curve"], 0, 1)] * 6 + [(catalog["ramp"], 0, 1)])
     audit = _OverlapAudit(base, 120.0, 8.0)
-    assert len(audit.field._clouds) == len(base)
+    # A cloud of discs for each placement, and one more for each of the base's two
+    # open ends, where the body reaches as far as a tab.
+    base_open = base.open_ports()
+    assert [sorted(ports) for ports in base_open] == [[0]] + [[]] * 5 + [[1]]
+    in_base = sum(len(p.body_clouds(8.0, ports)) for p, ports in zip(base, base_open, strict=True))
+    assert len(audit.field._clouds) == in_base == len(base) + 2
     result = solve({"curve": 6, "straight": 4, "ramp": 1, "span": 2}, catalog,
                    SolverConfig(min_pieces=0, max_results=8), base=base)
     candidates = [s.layout for s in result.solutions]
@@ -230,8 +235,22 @@ def test_shared_overlap_audit_matches_the_standalone_audit_and_restores_its_fiel
         n_base = len(base) if layout.placements[:len(base)] == base.placements else 0
         expected = _solution_overlaps(layout, n_base, 120.0, 8.0)
         assert audit.overlaps(layout) is expected
-        # The field is the kept prefix.
-        assert len(audit.field._clouds) == len(base) + len(audit.pushed)
+        # The field is the base and the kept prefix: the base's placements whose open
+        # ends the layout joins, as they then are, and the layout's own.
+        assert len(audit.field._clouds) == in_base + sum(entry[4] for entry in audit.pushed)
+        joins = [index for index, ports in enumerate(base_open)
+                 if any((index, port) in layout.links for port in ports)]
+        if layout.placements[:len(base)] == base.placements:
+            again = [entry for entry in audit.pushed if entry[0] < len(base)]
+            assert [entry[0] for entry in again] == joins and audit.pushed[:len(again)] == again
+            assert all(entry[3] == layout.open_ports()[entry[0]] for entry in again)
+            # Each has an added piece joined to it: it was checked like one, against all
+            # that lay there before it but itself and the placements the base joins it
+            # to. The added pieces come after it, whichever they are.
+            for index, _placement, unchecked, _ports, _clouds in again:
+                beside = {b[0] for a, b in layout.links.items() if a[0] == index}
+                assert max(beside) >= len(base)
+                assert unchecked == {other for other in beside if other < len(base)} | {index}
         verdicts.add(expected)
     assert verdicts == {True, False}
     # A layout over another base is audited standalone, and the loop-mode
@@ -239,7 +258,7 @@ def test_shared_overlap_audit_matches_the_standalone_audit_and_restores_its_fiel
     empty = _OverlapAudit(None, 120.0, 8.0)
     for layout in candidates:
         assert empty.overlaps(layout) is _solution_overlaps(layout, 0, 120.0, 8.0)
-        assert len(empty.field._clouds) == len(empty.pushed)
+        assert len(empty.field._clouds) == sum(entry[4] for entry in empty.pushed)
 
 
 def test_shared_overlap_audit_accepts_equal_copies_of_the_base_and_shorter_layouts():
@@ -258,16 +277,18 @@ def test_shared_overlap_audit_accepts_equal_copies_of_the_base_and_shorter_layou
     onto_base = Layout(base.placements + (base.placements[2],), dict(base.links))
     # Whatever the prefix, the verdict is the standalone audit's over this base:
     # equal copies take the shared path, anything else falls back to it.
+    in_base = len(audit.field._clouds)
     for layout in (Layout(copies + (extra,), dict(base.links)), onto_base,
                    Layout(copies[:3], {}), Layout(), base):
         assert audit.overlaps(layout) is _solution_overlaps(layout, len(base), 120.0, 8.0)
-        assert len(audit.field._clouds) == len(base) + len(audit.pushed)
+        assert len(audit.field._clouds) == in_base + sum(entry[4] for entry in audit.pushed)
 
 
 def test_shared_overlap_audit_keeps_a_prefix_only_with_the_same_links():
     """Consecutive loop solutions share placements; transits and closings change
-    which earlier placements a kept piece is linked to, so a kept prefix must
-    carry the same link sets, and every verdict must equal the standalone audit's."""
+    which earlier placements a kept piece is linked to and which of its connectors
+    stay open, so a kept prefix must carry the same link sets and open connectors,
+    and every verdict must equal the standalone audit's."""
     import random
 
     from duplotrain.layout import Placement
@@ -294,13 +315,204 @@ def test_shared_overlap_audit_keeps_a_prefix_only_with_the_same_links():
             before = list(audit.pushed)
             expected = _solution_overlaps(layout, 0, 120.0, 8.0)
             assert audit.overlaps(layout) is expected
-            assert len(audit.field._clouds) == len(audit.pushed)
+            assert len(audit.field._clouds) == sum(entry[4] for entry in audit.pushed)
             # Every kept entry is the same object, checked under the same links.
             shared = sum(1 for a, b in zip(before, audit.pushed, strict=False) if a is b)
             kept += shared
-            for index, (placement, links) in enumerate(audit.pushed):
+            open_ports = layout.open_ports()
+            for position, (index, placement, links, ports, clouds) in enumerate(audit.pushed):
+                assert index == position  # over no base: the layout's placements, in order
                 current = layout.placements[index]  # a kept entry is an earlier object
                 assert placement is current or (placement.piece is current.piece
                                                 and placement.frame is current.frame)
                 assert links == {b[0] for a, b in layout.links.items() if a[0] == index}
+                assert ports == open_ports[index]
+                assert clouds == len(placement.body_clouds(8.0, ports))
         assert kept > 0
+
+
+def test_shared_overlap_audit_checks_a_piece_anew_under_other_links_or_with_other_ends_open():
+    # A kept placement has been checked against those before it, but for the ones it is
+    # linked to, with the body its open connectors leave it. Links name any two ends
+    # here: an audit takes a layout's links as they are.
+    from duplotrain.layout import Placement
+    from duplotrain.solver import _OverlapAudit
+
+    straight = default_catalog()["straight"]
+    first = Placement(straight, Pose.make())
+    second = Placement(straight, Pose.make(x=128))
+    upon = Placement(straight, Pose.make(x=-64, y=10))  # lies on the first, clear of the second
+    away = Placement(straight, Pose.make(y=1000))
+
+    def layout(placements, *pairs):
+        return Layout(placements, {end: other for a, b in pairs for end, other in ((a, b), (b, a))})
+
+    # The same four placements, each with the same connectors open, and the third linked
+    # to the first or to the second: next to the second it overlaps the first.
+    four = (first, second, upon, away)
+    to_first = layout(four, ((0, 1), (1, 0)), ((2, 0), (0, 0)), ((3, 0), (1, 1)))
+    to_second = layout(four, ((0, 1), (1, 0)), ((2, 0), (1, 1)), ((3, 0), (0, 0)))
+    assert to_first.open_ports() == to_second.open_ports()
+    audit = _OverlapAudit(None, 120.0, 8.0)
+    for candidate, verdict in ((to_first, False), (to_second, True), (to_first, False),
+                               (to_second, True), (to_second, True), (to_first, False)):
+        assert _solution_overlaps(candidate, 0, 120.0, 8.0) is verdict
+        assert audit.overlaps(candidate) is verdict
+    # The same three placements under the same links by index, the first one's far end
+    # open or joined: 20 mm in front of it track is clear of a tab, not of half a width.
+    across = Placement(straight, Pose.make(x=128 + 32 + 20, y=-64, heading=6))
+    three = (first, upon, across)
+    far_open = layout(three, ((1, 0), (0, 0)))
+    far_joined = layout(three, ((1, 0), (0, 0)), ((1, 1), (0, 1)))
+    assert [sorted(ports) for ports in far_open.open_ports()] == [[1], [1], [0, 1]]
+    assert [sorted(ports) for ports in far_joined.open_ports()] == [[], [], [0, 1]]
+    audit = _OverlapAudit(None, 120.0, 8.0)
+    for candidate, verdict in ((far_open, False), (far_joined, True), (far_open, False),
+                               (far_open, False), (far_joined, True), (far_joined, True)):
+        assert _solution_overlaps(candidate, 0, 120.0, 8.0) is verdict
+        assert audit.overlaps(candidate) is verdict
+
+
+def test_shared_overlap_audit_goes_by_the_layouts_links_where_they_are_not_the_bases():
+    # The audit holds its base as the base's links leave it. A layout over the same
+    # placements that lacks one of those links has smaller bodies there than the field,
+    # and one that joins two of the base's ends to each other larger ones: both are
+    # audited standalone, and what the field keeps of earlier candidates stays.
+    from duplotrain.layout import Placement
+    from duplotrain.solver import _OverlapAudit
+
+    straight = default_catalog()["straight"]
+    first = Placement(straight, Pose.make())
+    other = Placement(straight, Pose.make(y=1000))
+    across = Placement(straight, Pose.make(x=128 + 32 + 20, y=-64, heading=6))
+    linked = {(0, 1): (1, 0), (1, 0): (0, 1)}  # the first one's far end, to a piece elsewhere
+    base = Layout((first, other), linked)
+    audit = _OverlapAudit(base, 120.0, 8.0)
+    clear = Layout((first, other, Placement(straight, Pose.make(y=-1000))), linked)
+    kept = Layout((first, other, across), linked)
+    lacking = Layout((first, other, across), {})
+    rewired = Layout((first, other, across), {(0, 1): (1, 1), (1, 1): (0, 1)})
+    more = Layout((first, other, across), {**linked, (0, 0): (1, 1), (1, 1): (0, 0)})
+    beside = Placement(straight, Pose.make(x=-32 - 20, y=-64, heading=6))
+    near_end = Layout((first, other, beside), linked)  # 20 mm in front of its open near end
+    near_joined = Layout((first, other, beside), {**linked, (0, 0): (1, 1), (1, 1): (0, 0)})
+    for candidate, verdict, standalone in (
+            (clear, False, False), (kept, True, False), (clear, False, False),
+            (lacking, False, True), (more, True, True), (rewired, True, True),
+            (near_end, False, False), (near_joined, True, True), (clear, False, False),
+            (lacking, False, True)):
+        assert _solution_overlaps(candidate, 2, 120.0, 8.0) is verdict
+        before = list(audit.pushed)
+        assert audit.overlaps(candidate) is verdict
+        if standalone:
+            assert audit.pushed == before != []
+        else:
+            assert len(audit.pushed) == (not verdict)
+
+
+def test_a_base_piece_an_added_one_is_joined_to_is_audited_with_the_body_it_then_has():
+    # A straight at a bridge's crest, raised on bricks, its far end open, and track on the
+    # floor across, 50 mm past that end: clear of the end's tab. An arch and a ramp from
+    # there would pass over the floor track, which an arch allows. The raised straight,
+    # once joined, has its half disc back, 32 mm past its end and solid down to the
+    # floor, and overlaps the floor track with it. Over a base free of overlaps a search
+    # offers nothing that is not: Check layout would name the two.
+    from duplotrain import build_chain
+    from duplotrain.editor_tools import check_session
+    from duplotrain.solver import _OverlapAudit
+
+    catalog = default_catalog()
+    ramp, span, straight = catalog["ramp"], catalog["span"], catalog["straight"]
+    found = {}
+    for past in (50, 62):
+        base = build_chain([(ramp, 0, 1), (span, 0, 1), (straight, 0, 1)])
+        assert (float(base.pose_of((2, 1)).x), float(base.pose_of((2, 1)).z)) == (640.0, 76.8)
+        base, across = base.with_piece(straight, Pose.make(x=640 + past, y=-64, heading=6))
+        base, landing = base.with_piece(straight, Pose.make(x=640 + 192 + 320))
+        assert not _solution_overlaps(base, 0, 120.0, 8.0)
+        assert check_session(Session(history=[base]))["overlaps"] == []
+        found[past] = solve({"span": 1, "ramp": 1}, catalog, SolverConfig(min_pieces=1),
+                            base=base, grow_from=(2, 1), close_onto=(landing, 0))
+        # The one closure there is, built by hand: an arch, a ramp, onto the landing.
+        closed, arch = base.attach(span, 1, (2, 1))
+        closed, down = closed.attach(ramp, 1, (arch, 0))
+        closed = closed.join((down, 0), (landing, 0))
+        overlaps = past == 50
+        assert _solution_overlaps(closed, 0, 120.0, 8.0) is overlaps
+        assert _solution_overlaps(closed, len(base), 120.0, 8.0) is overlaps
+        audit = _OverlapAudit(base, 120.0, 8.0)
+        assert audit.overlaps(closed) is overlaps and audit.overlaps(closed) is overlaps
+        assert check_session(Session(history=[closed]))["overlaps"] == (
+            [[2, across]] if overlaps else [])
+    assert [len(found[past].solutions) for past in (50, 62)] == [0, 1]
+    assert [found[past].stats.dropped_overlap for past in (50, 62)] == [1, 0]
+    assert found[62].solutions[0].layout.piece_counts == {"ramp": 2, "span": 2, "straight": 3}
+
+
+def test_an_audit_takes_a_link_that_names_no_placement_for_joining_nothing():
+    # A layout built by hand may hold links to placements it has not: they join nothing,
+    # and the ends they name stay as open as they were.
+    from duplotrain.layout import Placement
+    from duplotrain.solver import _OverlapAudit
+
+    straight = default_catalog()["straight"]
+    first = Placement(straight, Pose.make())
+    across = Placement(straight, Pose.make(x=128 + 32 + 20, y=-64, heading=6))
+    odd = {(5, 0): (0, 1), (-1, 1): (0, 0), (0, -1): (1, 0)}
+    layout = Layout((first, across), odd)
+    assert layout.open_ports() == (frozenset({0, 1}), frozenset({0, 1}))
+    assert _solution_overlaps(layout, 0, 120.0, 8.0) is False
+    assert _solution_overlaps(layout, 1, 120.0, 8.0) is False
+    assert _OverlapAudit(None, 120.0, 8.0).overlaps(layout) is False
+    assert _OverlapAudit(Layout((first,)), 120.0, 8.0).overlaps(layout) is False
+    # A link from an end of the base to a placement there is not leaves that end joined,
+    # to nothing that was added: over the two as a base, they stay the base's business.
+    dangling = Layout((first, across, Placement(straight, Pose.make(y=1000))), {(0, 1): (7, 0)})
+    assert dangling.open_ports()[0] == frozenset({0})
+    over_two = _OverlapAudit(Layout((first, across)), 120.0, 8.0)
+    assert over_two.overlaps(dangling) is _solution_overlaps(dangling, 2, 120.0, 8.0) is False
+    assert over_two.pushed == [] and _solution_overlaps(dangling, 0, 120.0, 8.0) is True
+
+
+def test_contact_inside_the_base_stays_the_callers_business_pair_by_pair():
+    # A base piece that an added piece is joined to is audited again, but not against what
+    # it overlaps in the base already: that pair was there before. A pair that its regrown
+    # end brings is new, whatever else the piece overlaps.
+    from duplotrain.layout import Placement
+    from duplotrain.solver import _OverlapAudit
+
+    straight = default_catalog()["straight"]
+    wide = replace(straight, id="wide", width=100.0)
+    thin = replace(straight, id="thin", width=32.0)
+    over = Placement(straight, Pose.make(x=64, y=-64, heading=6))  # across the wide piece
+    beside = Placement(straight, Pose.make(x=164, y=60))  # 36 mm past its far end, to one side
+    for others, verdict in (((over,), False), ((over, beside), True), ((beside, over), True),
+                            ((beside,), True), ((), False)):
+        base = Layout((Placement(wide, ORIGIN), *others))
+        assert _solution_overlaps(base, 0, 120.0, 8.0) is (over in others)
+        grown, _ = base.attach(thin, 0, (0, 1))
+        assert _solution_overlaps(grown, len(base), 120.0, 8.0) is verdict
+        audit = _OverlapAudit(base, 120.0, 8.0)
+        assert audit.base_exempt[0] == {0} | ({1 + others.index(over)} if over in others else set())
+        assert audit.overlaps(grown) is verdict and audit.overlaps(grown) is verdict
+        assert _solution_overlaps(grown, 0, 120.0, 8.0) is (verdict or over in others)
+
+
+def test_shared_overlap_audit_takes_a_link_from_a_face_nothing_joins_as_the_standalone_does():
+    # A buffer whose one connector is joined has no end an added piece could be joined
+    # to. A layout built by hand that links its bumper all the same is audited standalone.
+    from duplotrain.layout import Placement
+    from duplotrain.solver import _OverlapAudit
+
+    catalog = default_catalog()
+    base, _ = Layout().with_piece(catalog["buffer"], ORIGIN)
+    base, _ = base.attach(catalog["straight"], 0, (0, 0))
+    assert base.open_ports() == (frozenset(), frozenset({1}))
+    audit = _OverlapAudit(base, 120.0, 8.0)
+    assert sorted(audit.base_exempt) == [1]
+    across = Placement(catalog["straight"], Pose.make(x=64 + 32 + 20, y=-64, heading=6))
+    linked = Layout(base.placements + (across,), {**base.links, (0, 1): (2, 0), (2, 0): (0, 1)})
+    loose = Layout(base.placements + (across,), dict(base.links))
+    for layout in (linked, loose, linked):
+        assert audit.overlaps(layout) is _solution_overlaps(layout, 2, 120.0, 8.0) is False
+    assert [entry[0] for entry in audit.pushed] == [2]  # the loose one's, kept

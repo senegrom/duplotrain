@@ -24,11 +24,12 @@ def reference_overlaps(layout):
     for (a, _), (b, _) in layout.links.items():
         neighbours.setdefault(a, set()).add(b)
     fields, result = [], []
+    open_ports = layout.open_ports()
     for i, placement in enumerate(layout):
         # Every cloud of the body against every cloud of each earlier one: its rows,
-        # and a road plate's corner fill.
+        # the discs at its ends that nothing is joined to and a road plate's corner fill.
         parts = [(list(points), half, bounds_of(list(points)))
-                 for points, half in placement.body_clouds(8.0)]
+                 for points, half in placement.body_clouds(8.0, open_ports[i])]
         arch = placement.piece.underpass
         for j, field in enumerate(fields):
             if j in neighbours.get(i, ()):

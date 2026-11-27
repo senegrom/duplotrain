@@ -254,18 +254,21 @@ def test_solver_bins_collision_samples_only_for_placements_within_reach(monkeypa
     (log,) = [log for log in events.values() if ("defer",) in log]
     kinds = [event[0] for event in log]
     checked, added, deferred, binned = (kinds.count(k) for k in ("check", "add", "defer", "bin"))
-    # The base pieces are added eagerly before the search starts.
-    assert kinds[:2 * len(base)] == ["prepare", "add"] * len(base)
-    added -= len(base)
+    # The base pieces are added eagerly before the search starts: a cloud of discs
+    # each, and one more for the loose straight's two ends, which nothing joins. The
+    # ends this search closes are joined in every result, and keep their half discs.
+    clouds = len(base) + 1
+    assert kinds[:2 * clouds] == ["prepare", "add"] * clouds
+    added -= clouds
     assert checked > 0 and added > 0 and deferred > added
     # Every accepted candidate is one DFS node, give or take the root re-entered
     # by each IDA* contour and a child cut short by the result limit.
     assert abs(added + deferred - result.stats.nodes) <= result.stats.max_pieces_searched + 1
     # Samples are translated and binned once per point test, once per deferred
-    # placement a later query reached, and once per base piece; never otherwise.
-    assert kinds.count("prepare") == checked + binned + len(base)
+    # placement a later query reached, and once per cloud of the base; never otherwise.
+    assert kinds.count("prepare") == checked + binned + clouds
     # A successful point test hands its grouped samples straight to the field.
-    for i, event in enumerate(log[2 * len(base):], start=2 * len(base)):
+    for i, event in enumerate(log[2 * clouds:], start=2 * clouds):
         if event[0] == "add":
             assert log[i - 1] == ("check", event[1], False)
 

@@ -464,10 +464,10 @@ solutions.
   are legal, sub-2 mm grazes may slip through. A level crossing's road plate is sampled
   across its width with discs of its 16 mm overhang, and its corners with smaller ones:
   it claims its 160 × 160 mm and no more, and a corner may lie some 5 mm in another
-  plate before the check sees it. Track claims half its width of floor past an
-  end left open as well (a switch's unused branch, a teardrop's tip): a layout whose
-  track passes within 30 mm of such an end is refused although the pieces clear each
-  other.
+  plate before the check sees it. Past an end nothing is joined to (a switch's unused
+  branch, a teardrop's tip, a buffer's bumper) track claims the 16 mm its connector's
+  tab reaches, across its whole width: other track may cross 14 mm in front of such
+  an end, no nearer.
 
 ## Tests
 

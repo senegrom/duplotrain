@@ -6,6 +6,16 @@ placements clash when any two of their discs come closer than the sum of their r
 (minus a small margin so that exactly-touching parallel tracks stay legal -- sidings
 laid side by side are a feature, not a collision).
 
+A disc at the end of a path reaches half a width past it. Past a joined end that floor
+is the neighbour's. Past an end nothing is joined to (an open connector, a buffer's
+bumper) no track lies there, only the connector's tab: the samples whose discs would
+reach farther than a tab give way to a row of smaller discs across the track, a second
+cloud of the placement (``PieceType.body_clouds``), so that the body claims a tab's
+reach past such an end and no more. Which connectors are open is the layout's to say
+(``Layout.open_ports``); a search, which places a piece before its last link is known,
+prunes with the smaller body wherever a result may leave the end open, and leaves
+those smaller discs of the pieces it lays to the audit of each result.
+
 Height is respected two ways.  Points whose elevations differ by at least ``clearance``
 pass over each other freely.  Separately, pieces flagged ``underpass`` let track run
 beneath wherever their deck stands at least ``UNDERPASS_MIN`` higher. The current

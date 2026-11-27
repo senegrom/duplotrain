@@ -92,6 +92,98 @@ def test_switch_joins_the_circle_with_a_dangling_branch(catalog):
     assert_loop_is_sound(best)
 
 
+def test_track_may_pass_a_free_branch_beyond_the_reach_of_its_tab(catalog):
+    # Twelve curves and two switches close a teardrop whose second switch ends its free
+    # branch 29 mm short of a curve's side at the middle of the track, 11 mm at the near
+    # corner of its face: half a width would be claimed there, which the tab of that
+    # branch, 16 mm long, does not reach.
+    from duplotrain.explore import congruence_key
+    from duplotrain.solver import _solution_overlaps
+
+    curve, switch = catalog["curve"], catalog["switch"]
+    chain = build_chain([(switch, 0, 1), (curve, 0, 1)] + [(curve, 1, 0)] * 10 + [(switch, 0, 1)])
+    teardrop = chain.join((12, 1), (0, 2))
+    assert teardrop.connectable_ends() == [(0, 0), (12, 2)]  # its tail's tip, that branch
+    assert not _solution_overlaps(teardrop, 0, 120, 8)
+    result = solve({"curve": 12, "switch": 2}, catalog,
+                   SolverConfig(reversing_loops=True, max_results=1000))
+    assert result.stats.complete and result.stats.dropped_overlap == 0
+    assert congruence_key(teardrop) in {congruence_key(s.layout) for s in result.solutions}
+    for solution in result.solutions:
+        assert not _solution_overlaps(solution.layout, 0, 120, 8)
+    # With the curve beside that branch taken out again, one curve completes it, from
+    # either side: the free ends of the track a search starts from claim a tab's reach too.
+    base = teardrop.remove(1)
+    assert base.connectable_ends() == [(0, 0), (0, 1), (1, 1), (11, 2)]
+    for grow, close in (((0, 1), (1, 1)), ((1, 1), (0, 1))):
+        done = solve({"curve": 1}, catalog, SolverConfig(min_pieces=1), base=base,
+                     grow_from=grow, close_onto=close)
+        assert len(done.solutions) == 1 and done.stats.complete
+        assert done.stats.pruned_collision == done.stats.dropped_overlap == 0
+
+
+def test_a_walk_may_pass_its_target_where_it_can_close_into_a_stub_instead(catalog):
+    # The two switches of that teardrop alone, joined branch to branch. Eleven curves from
+    # the first one's other branch come round to its stem, or to the second one's: either
+    # way the walk has closed into a stub and its target, the second switch's free branch,
+    # stays open. It claims a tab's reach then, which the walk's first curve clears, and
+    # not the half width of an end that every result joins.
+    from duplotrain.explore import congruence_key
+    from duplotrain.layout import Layout
+    from duplotrain.solver import _solution_overlaps
+
+    curve, switch = catalog["curve"], catalog["switch"]
+    chain = build_chain([(switch, 0, 1), (curve, 0, 1)] + [(curve, 1, 0)] * 10 + [(switch, 0, 1)])
+    teardrop = chain.join((12, 1), (0, 2))
+    base = Layout((teardrop.placements[0], teardrop.placements[12]),
+                  {(0, 2): (1, 1), (1, 1): (0, 2)})
+    assert base.connectable_ends() == [(0, 0), (0, 1), (1, 0), (1, 2)]
+    done = solve({"curve": 11}, catalog, SolverConfig(min_pieces=1, reversing_loops=True),
+                 base=base, grow_from=(0, 1), close_onto=(1, 2))
+    assert done.stats.complete and done.stats.pruned_collision == done.stats.dropped_overlap == 0
+    assert sorted(s.layout.connectable_ends() for s in done.solutions) == [
+        [(0, 0), (1, 2)], [(1, 0), (1, 2)]]
+    assert congruence_key(teardrop) in {congruence_key(s.layout) for s in done.solutions}
+    for solution in done.solutions:
+        assert not _solution_overlaps(solution.layout, 0, 120, 8)
+    # Without reversing every result joins the target: onto that switch's stem the same
+    # curves close, past its free branch, and onto the branch itself nothing does.
+    onto_stem = solve({"curve": 11}, catalog, SolverConfig(min_pieces=1), base=base,
+                      grow_from=(0, 1), close_onto=(1, 0))
+    assert [s.layout.connectable_ends() for s in onto_stem.solutions] == [[(0, 0), (1, 2)]]
+    onto_branch = solve({"curve": 11}, catalog, SolverConfig(min_pieces=1), base=base,
+                        grow_from=(0, 1), close_onto=(1, 2))
+    assert onto_branch.solutions == [] and onto_branch.stats.complete
+
+
+def test_a_walk_may_pass_its_target_where_a_switch_of_its_stock_gives_it_a_stub(catalog):
+    # A tail of two curves, no junction in it, and a switch in the stock. The walk lays the
+    # switch, comes round in fifteen curves and closes into the switch's free branch,
+    # passing the tail's tip within half a width, beyond the reach of its tab. The tip is
+    # its target, and stays open: one of the six teardrops of this box that pass their own.
+    from duplotrain.explore import congruence_key
+    from duplotrain.layout import Layout
+    from duplotrain.solver import _solution_overlaps
+
+    curve, switch = catalog["curve"], catalog["switch"]
+    teardrop = build_chain([(curve, 0, 1), (curve, 0, 1), (switch, 1, 0)] + [(curve, 1, 0)] * 7
+                           + [(curve, 0, 1)] + [(curve, 1, 0)] * 7).join((17, 0), (2, 2))
+    assert teardrop.connectable_ends() == [(0, 0)] and not _solution_overlaps(teardrop, 0, 120, 8)
+    base = Layout(teardrop.placements[:2], {(0, 1): (1, 0), (1, 0): (0, 1)})
+    done = solve({"curve": 15, "switch": 1}, catalog,
+                 SolverConfig(min_pieces=1, reversing_loops=True, max_results=1000),
+                 base=base, grow_from=(1, 1), close_onto=(0, 0))
+    assert done.stats.complete and done.stats.dropped_overlap == 0
+    assert congruence_key(teardrop) in {congruence_key(s.layout) for s in done.solutions}
+    # Closing onto the tip, as every result without reversing does, the same pieces
+    # cannot pass in front of it.
+    plain = solve({"curve": 15, "switch": 1}, catalog, SolverConfig(min_pieces=1, max_results=1000),
+                  base=base, grow_from=(1, 1), close_onto=(0, 0))
+    assert plain.stats.complete
+    assert congruence_key(teardrop) not in {congruence_key(s.layout) for s in plain.solutions}
+    assert all((0, 0) not in s.layout.connectable_ends() for s in plain.solutions)
+
+
 def test_slop_never_closes_a_loop_that_cannot_turn_full_circle(catalog):
     # A simple closed loop must turn a net 360 degrees; ten curves cannot, so with or
     # without slop this inventory yields nothing. (test_slop_reports_engineered_gap
@@ -548,8 +640,12 @@ def test_solution_layouts_equal_their_replayed_constructions(catalog):
 
 @pytest.mark.parametrize("inventory, loops, teardrops", [
     ({"curve": 12, "switch": 1}, 2, 3),
-    # A second switch at the tail's end: the walk may start by either free branch.
-    ({"curve": 12, "switch": 2}, 19, 178),
+    # A second switch at the tail's end: the walk may start by either free branch. Twelve
+    # of the teardrops pass a free branch within half a width and beyond its tab's reach.
+    ({"curve": 12, "switch": 2}, 19, 190),
+    # A tail long enough to come back to the loop: six of the teardrops pass their own
+    # tip so, the end their walk began at.
+    ({"curve": 18, "switch": 1}, 18, 510),
 ])
 def test_reversing_loop_mode_offers_each_layout_once(inventory, loops, teardrops):
     # A ring through a switch is a loop with a stub, not a teardrop without a tail.

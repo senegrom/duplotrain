@@ -38,8 +38,8 @@ Caches are bounded and keyed by geometry, never by session: 128 piece
 traversals, 128 local centreline samples, 4,096 port transforms, 4,096 exact
 poses of lattice frames (equal frames give one object, so the placements
 assembled from them hit the sample and primitive caches by identity instead of
-comparing twelve coefficients), 2,048 sample clouds per piece, frame and
-spacing, and the translation-invariant footprint of a piece at each of its 24
+comparing twelve coefficients), 2,048 sample clouds per piece, frame, spacing
+and open connectors, and the translation-invariant footprint of a piece at each of its 24
 headings. No validation result, revision check,
 collision decision or mutable session response is cached. The recursive DFS
 clears its own closure reference when a search ends, so a finished collision
@@ -112,7 +112,12 @@ for boxes spanning more than 64 cells. One overlap auditor per search
 samples and bins the base once, recognises the base's own placement objects
 by identity, and keeps in its field the placements a candidate shares with the
 previous one, so consecutive solutions of a depth-first search, which share
-most of their placements, each audit only their own tail. The sampled model, its spacing,
+most of their placements, each audit only their own tail. A base placement
+whose open end a candidate joins enters that field once more, with the half
+disc it then has there, and stays for the candidates that join the same ends.
+A search prunes a piece it lays with one cloud whatever stays open on it; the
+small discs at an end left open, a junction's stub or a teardrop's tip, are a
+second cloud for the audit alone. The sampled model, its spacing,
 clearance and underpass rules are the same everywhere; every shortcut only
 skips pairs the point test would reject.
 

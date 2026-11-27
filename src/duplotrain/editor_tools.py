@@ -77,7 +77,8 @@ def check_session(session: Session) -> dict[str, Any]:
     incomplete, never a collision-free verdict. Accepted layouts already have
     a 1500-piece bound. Direct neighbours, and pieces whose ends meet exactly,
     touch as a joint does and are exempt; ends that meet but cannot join are a
-    mismatched bridge joint.
+    mismatched bridge joint. Past a connector that nothing is joined to or meets,
+    a body reaches as far as a tab (:meth:`PieceType.body_clouds`).
     """
     layout = session.layout
     opens = [list(end) for end in layout.connectable_ends()]
@@ -85,9 +86,12 @@ def check_session(session: Session) -> dict[str, Any]:
     neighbours: dict[int, set[int]] = {}
     for (a, _), (b, _) in layout.links.items():
         neighbours.setdefault(a, set()).add(b)
+    met: dict[int, set[int]] = {}  # the connectors that meet another without a link
     for a, b in layout.meeting_pairs():
         neighbours.setdefault(a[0], set()).add(b[0])
         neighbours.setdefault(b[0], set()).add(a[0])
+        met.setdefault(a[0], set()).add(a[1])
+        met.setdefault(b[0], set()).add(b[1])
         if not layout._kinds_mate(a, b):
             joints.append({"a": list(a), "b": list(b), "problems": ["mismatched bridge joint"]})
     overlaps = []
@@ -97,10 +101,12 @@ def check_session(session: Session) -> dict[str, Any]:
     # narrow-phase predicates in the same pair order.
     spatial = CollisionField(clearance=DEFAULT_CLEARANCE) if len(layout) >= 128 else None
     complete = True
+    open_ports = layout.open_ports()
     for i, placement in enumerate(layout):
         # Every cloud of the body is shortlisted for and stored by its own bounds and
         # radius: a turned road plate's corner fill stands outside the box of its rows.
-        parts = [(pts, half, bounds_of(pts)) for pts, half in placement.body_clouds(8.0)]
+        ports = open_ports[i] - met[i] if i in met else open_ports[i]
+        parts = [(pts, half, bounds_of(pts)) for pts, half in placement.body_clouds(8.0, ports)]
         arch = placement.piece.underpass
         candidates = (sorted({j for _pts, half, box in parts
                               for j in spatial.nearby_placements(box, half)})

@@ -219,8 +219,10 @@ def test_interactive_quota_preserves_first_stage_and_publishes_job_counters(slop
             "revision": session.revision, "job_id": job.id,
         })
         # Plain track (75 nodes), then the ordinary bridge stage, which reversing
-        # does not skip (102), then the full inventory (20).
-        assert published["search_job"]["searched"] == job.nodes == 197
+        # does not skip (102), then the full inventory (21: with its switches a walk
+        # may close into a stub and leave the target open, which then claims a tab's
+        # reach and not the half width the first two stages prune with).
+        assert published["search_job"]["searched"] == job.nodes == 198
         candidates = session.state()["search_job"]["candidates"]
         assert published["search_job"]["found"] == len(candidates) == 8
         assert published["snapshot"] == before
