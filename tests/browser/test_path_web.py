@@ -33,6 +33,7 @@ def exercise_interactive_features(page):
     fixtures = Path(__file__).parents[1] / "fixtures"
     page.locator("#unlimited").check()
     expect(page.locator('[data-piece-id="curve"] .count')).to_have_text("∞")
+    editor_tests.open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#reversing").dispatch_event("change")
     page.locator("#slop").fill("0")

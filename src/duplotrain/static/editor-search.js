@@ -118,6 +118,7 @@ function renderJobControls() {
   };
   const job = interactiveJob, active = !!job && job.revision === S?.revision;
   const pages = active ? job : publishedPages();
+  show("search-results", !!pages || jobLoop);
   show("find-more", active && job.resumable, jobLoop);
   show("resume-search", active && job.status === "paused", jobLoop);
   if (pages) {

@@ -157,6 +157,7 @@ def test_preview_is_required_before_applying_a_candidate(editor):
     session.inventory = {"curve": 12}
     session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
     load(page, url)
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     page.wait_for_selector(".cand")
@@ -175,6 +176,7 @@ def test_inventory_change_removes_suggestions(editor):
     session.inventory = {"curve": 12}
     session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
     load(page, url)
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     page.wait_for_selector(".cand")
@@ -196,6 +198,7 @@ def test_search_limit_message_and_deeper_search(editor):
         layout = layout.remove(index)
     session.history = [layout]
     load(page, url)
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     # Same entry point as two selected arrows, with exact endpoint IDs.
     page.evaluate("startInteractiveSearch([0, 1], [1, 0])")
@@ -226,6 +229,57 @@ def test_a_message_of_several_lines_is_shown_in_full(editor):
     assert not errors
 
 
+def test_sets_and_pieces_stand_at_the_top_of_the_panel(editor):
+    page, session, url, errors = editor
+    load(page, url)
+    order = ["solve", "sets", "palette", "stones", "check-layout", "test-train", "save-project",
+             "offline-install"]
+    assert page.evaluate("""ids => ids.every((id, i) => !i || document.getElementById(ids[i - 1])
+        .compareDocumentPosition(document.getElementById(id)) & Node.DOCUMENT_POSITION_FOLLOWING)
+        """, order)
+    # Nothing found and nothing running: no gap where a search's results go.
+    assert page.locator("#search-results").is_hidden()
+    page.set_viewport_size({"width": 1280, "height": 800})
+    first = page.locator('[data-piece-id="straight"]').get_by_role("button", name="ahead")
+    assert first.bounding_box()["y"] < 800, "the first piece needs scrolling to"
+    # A set's button says which set it is, and adds its pieces.
+    page.locator("summary", has_text="Your sets").click()
+    page.get_by_role("button", name="+ Steam Train (10874)").click()
+    page.wait_for_function("S.inventory.owned.curve === 36 && !apiBusy")
+    assert not errors
+
+
+def test_a_preview_that_reaches_beyond_the_view_is_framed(editor):
+    page, session, url, errors = editor
+    session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
+    load(page, url)
+    page.locator("#solve").tap()
+    page.wait_for_selector(".cand")
+    page.wait_for_function("!jobLoop && !apiBusy")
+    shown = """() => { const bar = document.getElementById("toolbar");
+        const points = previewPlacements(preview).flatMap(pl => pl.lines.flat());
+        return points.every(([x, y]) => { const [sx, sy] = worldToScreen(x, y);
+          return sx >= 0 && sx <= canvas.clientWidth &&
+            sy >= bar.offsetTop + bar.offsetHeight && sy <= canvas.clientHeight; }); }"""
+    cards = page.locator(".cand").get_by_role("button", name="Preview", exact=True)
+    cards.first.tap()  # the half circle was framed alone: its other half lies outside
+    assert page.evaluate(shown)
+    # A preview that shows as a whole leaves the view as it is.
+    page.locator("#zoom-out").tap()
+    before = page.evaluate("({...view})")
+    page.locator(".cand").get_by_role("button", name="Previewing").tap()
+    assert page.evaluate("({...view})") == before and page.evaluate(shown)
+    # Zoomed into one corner, or with its top under the toolbar, it is framed again.
+    for view in ("{x: 0, y: 0, scale: 3}", """{...view, y: view.y - (Math.min(
+            ...previewPlacements(preview).flatMap(pl => pl.lines.flat())
+              .map(([x, y]) => worldToScreen(x, y)[1])) - 40) / view.scale}"""):
+        page.evaluate(f"view = {view}; draw()")
+        assert not page.evaluate(shown)
+        page.locator(".cand").get_by_role("button", name="Previewing").tap()
+        assert page.evaluate(shown)
+    assert not errors
+
+
 def test_pause_and_save_controls_take_clicks_while_a_search_runs(editor):
     page, session, url, errors = editor
     session.inventory = {"curve": 12}
@@ -240,6 +294,7 @@ def test_pause_and_save_controls_take_clicks_while_a_search_runs(editor):
 
     page.route("**/api/search/tick", still_running)
     load(page, url)
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.evaluate("() => { startInteractiveSearch(null, null); }")  # runs until paused
     page.wait_for_function("jobLoop && document.body.classList.contains('busy')")
@@ -422,6 +477,7 @@ def test_built_pyodide_app_boots_and_recovers(browser, tmp_path):
             control.press("Tab")
             expect(control).to_have_value(count)
             expect(page.locator(f'[data-piece-id="{pid}"] .count')).to_have_text(remaining)
+        open_section(page, "Search settings")
         page.locator("#reversing").check()
         page.locator("#solve").tap()
         # Interactive search fills its quota beyond the first successful stage.
@@ -752,6 +808,7 @@ def test_candidate_preview_selection_preserves_card_and_button_identity(editor):
     session.inventory = {"curve": 12}
     session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
     load(page, url)
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     page.wait_for_selector(".cand")
@@ -788,6 +845,7 @@ def test_reported_bridge_search_preview_apply_and_undo(editor):
     wait_count(page, 59)
     page.locator("#unlimited").check()
     page.wait_for_function("S.inventory.unlimited && !apiBusy")
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     from playwright.sync_api import expect
@@ -822,6 +880,7 @@ def test_published_pages_outlive_a_train_analysis_and_apply_exactly(editor):
     session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
     load(page, url)
     original = session.snapshot()
+    open_section(page, "Search settings")
     page.locator("#reversing").uncheck()
     page.locator("#solve").tap()
     expect(page.locator("#status")).to_contain_text("8 alternative(s) found", timeout=30000)
@@ -833,7 +892,7 @@ def test_published_pages_outlive_a_train_analysis_and_apply_exactly(editor):
     page.locator("#candidate-next").tap()
     expect(page.locator("#candidate-page")).to_have_text("Page 2 / 2")
     for label in ("Test train", "Find and analyse train routes",
-                  "Search goals and floor constraints"):
+                  "Search settings"):
         open_section(page, label)
     page.locator("#route-all").tap()
     expect(page.locator("#route-report")).to_contain_text("12 / 12 runs", timeout=30000)
@@ -883,6 +942,7 @@ def exercise_project_history_and_tools(page):
         "buffer": json.dumps(project).encode(),
     })
     wait_count(page, 12)
+    open_section(page, "Search settings")
     expect(page.locator("#max-pieces")).to_have_value("52")
     expect(page.locator("#project-name")).to_have_value("Portable circle")
     field = page.locator('[data-piece-id="curve"] input')

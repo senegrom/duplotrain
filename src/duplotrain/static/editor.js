@@ -641,6 +641,21 @@ function fitView(placements = S && S.layout.placements) {
   view.x = (x0 + x1) / 2; view.y = (y0 + y1) / 2 + (covered - foot) / 2 / view.scale;
 }
 
+// Fit the view to *placements* where part of them lies outside the canvas or under the
+// toolbar over its top; a view that shows all of them stays as it is.
+function frameWhole(placements) {
+  if (!placements) return;
+  const bar = el("toolbar"), top = bar.offsetTop + bar.offsetHeight || 0;
+  const shown = placements.every(pl => {
+    const half = pl.width / 2 * view.scale;
+    return pl.lines.every(line => line.every(([x, y]) => {
+      const [sx, sy] = worldToScreen(x, y);
+      return sx >= half && sx <= canvas.clientWidth - half && sy >= top + half && sy <= canvas.clientHeight - half;
+    }));
+  });
+  if (!shown) { fitView(placements); fitted = true; }
+}
+
 // ---------- UI wiring ----------
 function el(id) { return document.getElementById(id); }
 const on = (id, action) => el(id).addEventListener("click", action);
@@ -785,9 +800,9 @@ function renderSets() {
   box.replaceChildren();
   for (const s of (S.sets || [])) {
     const b = document.createElement("button");
-    b.textContent = `+ ${s.code}`;
+    b.textContent = `+ ${s.name} (${s.code})`;
     // The set adds its action stones too.
-    b.title = `${s.name} (${s.year}): ` + [
+    b.title = `${s.year}: ` + [
       ...Object.entries(s.pieces).map(([pid, n]) => `${n}×${pid}`),
       ...Object.entries(s.stones || {}).map(([sid, n]) => `${n}×${S.stones.catalog[sid]?.name ?? sid}`),
     ].join(", ");
@@ -873,6 +888,7 @@ function renderCandidates() {
       show.addEventListener("click", () => {
         selectedCandidate = key(row.candidate);
         renderCandidates();
+        frameWhole(previewPlacements(preview));
         draw();
       });
       apply.addEventListener("click", async () => {

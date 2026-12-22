@@ -24,11 +24,6 @@
   <div id="status" role="status" aria-live="polite">loading…</div>
   <div id="save-status" role="status"></div>
   <div id="save-recovery" class="buttons" hidden><button id="save-download">Download saved session</button><button id="save-discard">Discard saved session</button><button id="save-discard-confirm" hidden>Delete it permanently and autosave this tab</button><button id="save-discard-cancel" hidden>Keep it</button></div>
-  <details><summary>Version and offline access</summary>
-    <div id="offline-status" role="status">Offline installation is available in the browser-engine app.</div>
-    <div class="buttons"><button id="offline-install">Make available offline</button><button id="offline-check">Check for update</button><button id="offline-update" hidden>Apply update and reload</button></div>
-    <p>No automatic reload. Download a project before updating. Browser storage may be evicted; keep portable backups.</p>
-  </details>
   <div id="actions">
     <button id="undo">↩ undo</button>
     <button id="redo">↪ redo</button>
@@ -37,30 +32,27 @@
     <button id="import">⭱ import JSON</button>
     <input id="importfile" type="file" accept=".json,application/json" hidden>
   </div>
-  <details>
-    <summary>Projects and backups</summary>
-    <div id="project-status" role="status"></div>
-    <label>Project name <input id="project-name" maxlength="80" value="Untitled track"></label>
-    <div class="buttons"><button id="save-project">Download project</button><button id="open-project">Open project</button></div>
-    <input id="projectfile" type="file" accept=".json,application/json" hidden>
-    <p>Projects include track, owned pieces and stones, sandbox, view and search settings. Layout JSON stays compatible.</p>
-    <label>Local projects <select id="project-slots"></select></label>
-    <div class="buttons"><button id="save-local">Save new local copy</button><button id="load-local">Open local copy</button><button id="refresh-projects">Refresh list</button></div>
-    <div class="buttons"><button id="rename-local">Rename selected copy</button><button id="delete-local">Delete selected copy</button></div>
-    <div id="project-manage" hidden></div>
-  </details>
-  <h2>Close the loop</h2>
   <div class="solverow">
-    <label>slop <input id="slop" type="number" min="0" step="0.5" value="0"> mm</label>
     <button id="solve" class="primary">Close the loop</button>
+    <button id="close-all">Close all gaps</button>
   </div>
-  <label class="solverow small" title="also propose teardrops that close into a switch branch — the train then needs a direction-change stone on the open tail">
-    <input id="reversing" type="checkbox"> allow reversing loops (uses the ↔ stone)
-  </label>
-  <label class="solverow">Search up to
-    <input id="max-pieces" type="number" min="1" max="128" step="1" value="26"> added pieces
-  </label>
-  <details><summary>Search goals and floor constraints</summary>
+  <div id="search-results" hidden>
+  <button id="find-more" hidden>Find more alternatives</button>
+  <button id="expand-search" hidden>Search harder</button>
+  <button id="resume-search" hidden>Resume search</button>
+  <div id="search-report"></div>
+  <div class="buttons"><button id="candidate-prev" hidden>Previous</button><span id="candidate-page"></span><button id="candidate-next" hidden>Next</button></div>
+  <button id="pause-search" hidden>Pause at next checkpoint</button>
+  <div id="cands"></div>
+  </div>
+  <details><summary>Search settings</summary>
+    <label class="solverow">Forced fits: slop <input id="slop" type="number" min="0" step="0.5" value="0"> mm in all</label>
+    <label title="also propose teardrops that close into a switch branch — the train then needs a direction-change stone on the open tail">
+      <input id="reversing" type="checkbox"> allow reversing loops (uses the ↔ stone)
+    </label>
+    <label class="solverow">Search up to
+      <input id="max-pieces" type="number" min="1" max="128" step="1" value="26"> added pieces
+    </label>
     <label>Rank alternatives <select id="candidate-sort">
       <option value="discovery">Discovery order</option><option value="pieces">Fewest added pieces</option>
       <option value="footprint">Smallest footprint</option><option value="scarce">Preserve scarce pieces</option>
@@ -73,14 +65,16 @@
     <div class="buttons"><button id="avoid-junctions">Exclude new junctions</button><button id="avoid-bridges">Exclude bridges</button><button id="reset-exclusions">Allow all pieces</button></div>
     <details><summary>Exclude individual pieces (owned stock unchanged)</summary><div id="search-exclusions"></div></details>
   </details>
-  <button id="close-all">Close all gaps</button>
-  <button id="find-more" hidden>Find more alternatives</button>
-  <button id="expand-search" hidden>Search harder</button>
-  <button id="resume-search" hidden>Resume search</button>
-  <div id="search-report"></div>
-  <div class="buttons"><button id="candidate-prev" hidden>Previous</button><span id="candidate-page"></span><button id="candidate-next" hidden>Next</button></div>
-  <button id="pause-search" hidden>Pause at next checkpoint</button>
-  <div id="cands"></div>
+  <details><summary>Your sets <span>(one click adds its pieces)</span></summary>
+    <div id="sets"></div>
+  </details>
+  <h2>Pieces <span>(arm one, then click a red arrow)</span></h2>
+  <label class="solverow small" title="sandbox: ignore inventory limits — place anything, and the solver may draw from a bottomless box">
+    <input id="unlimited" type="checkbox"> infinite pieces (sandbox)
+  </label>
+  <div id="palette"></div>
+  <h2>Action stones <span>(arm one, click a straight)</span></h2>
+  <div id="stones"></div>
   <details open>
     <summary>Check layout</summary>
     <button id="check-layout">Check layout</button>
@@ -115,15 +109,23 @@
     <button id="place-first">Place armed first piece</button>
     <p>Arm a piece or choose Close the loop, then use an end. Ctrl/Cmd+Z: undo; Shift+Z or Ctrl+Y: redo.</p>
   </details>
-  <h2>Your sets <span>(one click adds its pieces)</span></h2>
-  <div id="sets"></div>
-  <label class="solverow small" title="sandbox: ignore inventory limits — place anything, and the solver may draw from a bottomless box">
-    <input id="unlimited" type="checkbox"> infinite pieces (sandbox)
-  </label>
-  <h2>Action stones <span>(arm one, click a straight)</span></h2>
-  <div id="stones"></div>
-  <h2>Pieces <span>(arm one, then click a red arrow)</span></h2>
-  <div id="palette"></div>
+  <details>
+    <summary>Projects and backups</summary>
+    <div id="project-status" role="status"></div>
+    <label>Project name <input id="project-name" maxlength="80" value="Untitled track"></label>
+    <div class="buttons"><button id="save-project">Download project</button><button id="open-project">Open project</button></div>
+    <input id="projectfile" type="file" accept=".json,application/json" hidden>
+    <p>Projects include track, owned pieces and stones, sandbox, view and search settings. Layout JSON stays compatible.</p>
+    <label>Local projects <select id="project-slots"></select></label>
+    <div class="buttons"><button id="save-local">Save new local copy</button><button id="load-local">Open local copy</button><button id="refresh-projects">Refresh list</button></div>
+    <div class="buttons"><button id="rename-local">Rename selected copy</button><button id="delete-local">Delete selected copy</button></div>
+    <div id="project-manage" hidden></div>
+  </details>
+  <details><summary>Version and offline access</summary>
+    <div id="offline-status" role="status">Offline installation is available in the browser-engine app.</div>
+    <div class="buttons"><button id="offline-install">Make available offline</button><button id="offline-check">Check for update</button><button id="offline-update" hidden>Apply update and reload</button></div>
+    <p>No automatic reload. Download a project before updating. Browser storage may be evicted; keep portable backups.</p>
+  </details>
 </div>
 <div id="stage">
   <canvas id="canvas" tabindex="0" aria-label="Track layout. Choose a piece, then tap an open end to attach it."></canvas>

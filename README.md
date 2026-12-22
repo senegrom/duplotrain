@@ -208,16 +208,18 @@ the local editor; see [app icons](docs/icons.md) for the editable source and exp
 nothing to install). Because DUPLO only ever connects on the exact lattice there is no
 freeform dragging: arm a piece variant in the palette, click a red open-end arrow and
 it snaps on. Junction stubs are clickable ends like any other, piece counts come from
-your editable inventory, and **Close the loop** hands the layout to the completion
+your editable inventory (a click adds a whole boxed set), and **Close the loop**,
+above the palette, hands the layout to the completion
 solver — candidates are listed with their gap (exact or forced), preview as ghosts on
 hover, and apply with a click. Export/import round-trips the same exact-geometry JSON
 the CLI uses. On phones the canvas sits above the scrolling controls: drag to pan,
 pinch or use +/− to zoom, and use the Remove tool to delete a stone or piece.
-Completion cards require Preview before Apply, and inventory changes invalidate old
-suggestions. A search is a resumable job that reports whether it exhausted the
-inventory or stopped at its limits; one stopped at a limit never proves that no
-layout exists. [docs/search-jobs.md](docs/search-jobs.md) describes Find more and
-Search harder, and [docs/bridge-completion.md](docs/bridge-completion.md) the stages.
+Completion cards require Preview before Apply; Preview also frames a suggestion that
+reaches beyond the view. Inventory changes invalidate old suggestions. A search is a
+resumable job that reports whether it exhausted the inventory or stopped at its
+limits; one stopped at a limit never proves that no layout exists.
+[docs/search-jobs.md](docs/search-jobs.md) describes Find more and Search harder, and
+[docs/bridge-completion.md](docs/bridge-completion.md) the stages.
 
 Beyond closing loops, the editor keeps a bounded undo/redo history of track, owned
 pieces and sandbox mode, checks a layout for open connectors, sampled overlaps and
