@@ -465,9 +465,9 @@ solutions.
   across its width with discs of its 16 mm overhang, and its corners with smaller ones:
   it claims its 160 × 160 mm and no more, and a corner may lie some 5 mm in another
   plate before the check sees it. Past an end nothing is joined to (a switch's unused
-  branch, a teardrop's tip, a buffer's bumper) track claims the 16 mm its connector's
-  tab reaches, across its whole width: other track may cross 14 mm in front of such
-  an end, no nearer.
+  branch, a teardrop's tip, a buffer's bumper) track claims 16 mm, a little more than
+  its connector's 12.8 mm tab, across its whole width: other track may cross 14 mm in
+  front of such an end, no nearer.
 
 ## Tests
 

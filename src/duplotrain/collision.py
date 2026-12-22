@@ -8,9 +8,9 @@ laid side by side are a feature, not a collision).
 
 A disc at the end of a path reaches half a width past it. Past a joined end that floor
 is the neighbour's. Past an end nothing is joined to (an open connector, a buffer's
-bumper) no track lies there, only the connector's tab: the samples whose discs would
-reach farther than a tab give way to a row of smaller discs across the track, a second
-cloud of the placement (``PieceType.body_clouds``), so that the body claims a tab's
+bumper) no track lies there, at most the connector's tab: the samples whose discs would
+reach farther than ``TAB_REACH`` give way to a row of smaller discs across the track, a
+second cloud of the placement (``PieceType.body_clouds``), so that the body claims that
 reach past such an end and no more. Which connectors are open is the layout's to say
 (``Layout.open_ports``); a search, which places a piece before its last link is known,
 prunes with the smaller body wherever a result may leave the end open, and leaves

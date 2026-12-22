@@ -469,10 +469,10 @@ class PieceType:
         across its width, so that the discs end where the body does on every side.
         Past a joined end the half disc lies on the neighbour's floor. Past an end
         nothing is joined to, an open connector among *open_ports* or a sealed face,
-        the body reaches as far as its connector's tab, ``TAB_REACH``, or its own
-        overhang where that is longer: the centreline's samples whose discs would
-        reach farther, those nearer along the track to that end than the two radii
-        differ, are left out here, and :meth:`body_clouds` has smaller discs there.
+        the body reaches ``TAB_REACH``, or its own overhang where that is longer: the
+        centreline's samples whose discs would reach farther, those nearer along the
+        track to that end than the two radii differ, are left out here, and
+        :meth:`body_clouds` has smaller discs there.
         The sample nearest a path's middle always stays. With more of its ends
         joined a body holds all it held with fewer.
         """
@@ -555,9 +555,9 @@ def _body_radius(width: float, end_overhang: float) -> float:
     return end_overhang if rows else width / 2
 
 
-#: How far a connector's jigsaw tab reaches past its plane, mm: one stud, as a straight's
-#: ten studs of body over a pitch of eight leave at each end. Past an end nothing is
-#: joined to, track claims this much of the floor and not the half of its width.
+#: How far track claims the floor past an end nothing is joined to, mm: one stud, not the
+#: half of its width. A connector's jigsaw tab is 12.8 mm long (LDraw part 6377), and a
+#: buffer's bumper has none, so this errs on the side of refusing.
 TAB_REACH = 16.0
 
 

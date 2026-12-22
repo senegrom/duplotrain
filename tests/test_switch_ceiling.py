@@ -1,4 +1,4 @@
-"""The switch ceiling: no perfect layout has 3+ switches (abstract exhaustion).
+"""The switch ceiling: no layout with three switches is perfect (abstract exhaustion).
 
 Runs the wiring enumerator from theory/switch_ceiling_proof.py over all abstract
 networks of n switches (ports joined by paths or capped with guarded-buffer
@@ -8,7 +8,8 @@ automaton from every start and every initial tongue assignment.
 
 Expected: exactly ONE perfect wiring at n=1 (teardrop + guarded tail), exactly
 ONE at n=2 (the dogbone), and NONE at n=3.  Path lengths and geometry are
-irrelevant to the sweep question, so this is a proof for layouts of any size.
+irrelevant to the sweep question, so this covers layouts of any length with up to three
+switches; the script itself goes on to four, and to lobe-free cores of more.
 """
 
 import importlib.util

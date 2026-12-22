@@ -21,12 +21,18 @@ def test_sets_combine():
         "level_crossing": 1,
         "buffer": 2,
     }
-    assert stones == {"stone_stop": 1}
+    assert stones == {"stone_stop": 1, "stone_horn": 1}
 
 
 def test_owning_a_set_twice():
     pieces, _ = inventory_for_sets(["10874", "10874"])
     assert pieces == {"curve": 24, "straight": 8}
+
+
+def test_cargo_train_has_its_buffers():
+    pieces, _ = inventory_for_sets(["10875"])
+    assert pieces["buffer"] == 2
+    assert sum(pieces.values()) == 24  # the track pieces the set is sold with
 
 
 def test_unknown_set_rejected():

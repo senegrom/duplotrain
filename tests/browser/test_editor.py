@@ -209,6 +209,23 @@ def test_search_limit_message_and_deeper_search(editor):
     assert not errors
 
 
+def test_a_message_of_several_lines_is_shown_in_full(editor):
+    page, session, url, errors = editor
+    session.history = [build_chain([(session.catalog["curve"], 0, 1)] * 6)]
+    load(page, url)
+    page.locator("#solve").tap()
+    page.wait_for_selector(".cand")
+    page.wait_for_function("!jobLoop && !apiBusy")
+    box = page.evaluate(
+        "(() => { const e = document.getElementById('status'), r = document.createRange();"
+        " r.selectNodeContents(e); return [r.getBoundingClientRect().height,"
+        " r.getBoundingClientRect().bottom, e.getBoundingClientRect().bottom]; })()"
+    )
+    assert box[0] > 24, "the message fits one line: this checks nothing"
+    assert box[1] <= box[2], "the message runs out of its box over the line below"
+    assert not errors
+
+
 def test_pause_and_save_controls_take_clicks_while_a_search_runs(editor):
     page, session, url, errors = editor
     session.inventory = {"curve": 12}

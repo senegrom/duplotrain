@@ -32,7 +32,7 @@
   button.ghost { border-style: dashed; color: var(--dim); }
   #actions { display: flex; flex-wrap: wrap; gap: 6px; }
   #status { padding: 8px 10px; border-radius: 8px; background: #f0efe9; min-height: 38px;
-            overflow-wrap: anywhere; }
+            flex-shrink: 0; overflow-wrap: anywhere; }
   #status.closed { background: #e4f2e8; color: var(--good); font-weight: 600; }
   #status.err { background: #fbe9e7; color: var(--open); }
   .cand { border: 1px solid #e2e0da; border-radius: 8px; padding: 7px 10px; }

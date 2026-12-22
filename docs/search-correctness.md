@@ -426,9 +426,9 @@ radius, so the disc at the end of a path claims as much floor past it as to each
 side. Past a joined end that floor is the neighbour's, which is exempt. Past an
 end nothing is joined to, a switch's unused branch, a crossing's unused arm, a
 teardrop's tip or a loose piece's ends, and past a sealed face (a buffer's
-bumper), no track lies there, only the connector's tab, one stud long: a
-straight's body is ten studs over a pitch of eight. There a body claims
-`TAB_REACH`, 16 mm, or its own overhang where that is longer. The samples whose
+bumper), no track lies there, at most the connector's tab, which is 12.8 mm long
+(LDraw part 6377; a bumper has none). There a body claims `TAB_REACH`, one stud
+or 16 mm, or its own overhang where that is longer. The samples whose
 discs would reach farther, those nearer along the track to such an end than the
 two radii differ, are left out of `PieceType.body_points`, and each carries a
 row of discs of that reach across the track instead, no farther apart than their

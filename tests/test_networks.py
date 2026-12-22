@@ -308,7 +308,7 @@ def test_network_retains_a_valid_wide_circle(radius, width):
 def test_true_wide_piece_overlap_is_still_rejected():
     catalog = default_catalog()
     catalog["curve"] = parse_piece({
-        "id": "curve", "width": 160,
+        "id": "curve", "width": 560,  # wider than two radii: every piece covers the centre
         "paths": [{"segments": [{"type": "arc", "radius": 256, "degrees": 30}]}],
     })
     circle = build_chain([(catalog["curve"], 0, 1)] * 12).join((0, 0), (11, 1))

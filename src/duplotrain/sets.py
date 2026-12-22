@@ -4,8 +4,9 @@ Counts cover the DUPLO train sets from 2018 on and were taken from the Brickset 
 BrickOwl inventories of each set.  Only track geometry and action stones are listed --
 locomotives, wagons, figures and scenery bricks don't affect layouts.
 
-LEGO's 35965 "rail with plate" (a straight with a 2x4 mounting plate between the
-sleepers) is geometrically a plain straight and is counted as one.
+LEGO's 35965 "rail with plate" is a plain straight with a studded platform along one
+side that reaches 96 mm out from the middle of the track.  Its rail is counted as a
+straight; the floor under the platform is not modelled.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ SETS: dict[str, TrainSet] = {
                 "switch": 2,
                 "level_crossing": 1,
                 "slope": 2,
+                "buffer": 2,
             },
             stones={
                 "stone_stop": 1,
@@ -69,6 +71,7 @@ SETS: dict[str, TrainSet] = {
             name="Train Bridge and Tracks",
             year=2018,
             pieces={"straight": 8, "ramp": 2, "span": 2},
+            stones={"stone_horn": 1},
             notes="The four bridge pieces span exactly 8 straights (1024 mm) of run.",
         ),
         TrainSet(

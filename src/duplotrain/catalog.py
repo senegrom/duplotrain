@@ -65,7 +65,7 @@ DEFAULT_CATALOG_SPECS: list[dict[str, Any]] = [
             {"segments": [{"type": "straight", "run": STRAIGHT}]},
         ],
         "port_names": ["a", "b"],
-        "notes": "Connection pitch 128 mm = 8 studs; body overhangs to 10 studs via the tab.",
+        "notes": "Connection pitch 128 mm = 8 studs; the 12.8 mm tabs make the part 153.6 mm long.",
     },
     {
         "id": "curve",
