@@ -9,7 +9,7 @@ from duplotrain.catalog import default_catalog
 from duplotrain.explore import congruence_key, find_perfect_loops, find_perfect_networks
 from duplotrain.geometry import ORIGIN
 from duplotrain.layout import Placement, build_chain
-from duplotrain.networks import NetworkConfig, _attach_orientations, enumerate_networks
+from duplotrain.networks import NetworkConfig, enumerate_networks
 from duplotrain.pieces import Straight, parse_piece
 from duplotrain.solver import (
     SolverConfig,
@@ -18,6 +18,7 @@ from duplotrain.solver import (
     _solution_overlaps,
     solve,
 )
+from duplotrain.symmetry import distinct_entries
 
 
 def test_adding_a_level_crossing_does_not_hide_a_perfect_shuttle():
@@ -65,7 +66,7 @@ def hump_piece():
     })
 
 
-@pytest.mark.parametrize("enumerator", [_moves_for, _attach_orientations])
+@pytest.mark.parametrize("enumerator", [_moves_for, distinct_entries])
 def test_equal_ports_do_not_imply_equal_footprints(enumerator):
     piece = hump_piece()
     placements = [Placement(piece, piece.frame_for(e, ORIGIN)) for e in (0, 1)]
@@ -82,7 +83,7 @@ def test_hump_reflection_swaps_the_two_distinct_traversals():
 
 def test_known_straight_symmetry_still_collapses():
     piece = default_catalog()["straight"]
-    assert len(_moves_for(piece)) == len(_attach_orientations(piece)) == 1
+    assert len(_moves_for(piece)) == len(distinct_entries(piece)) == 1
     assert _mirror_traversals(piece) == {(0, 1): (0, 1), (1, 0): (0, 1)}
 
 
@@ -93,7 +94,7 @@ def test_unknown_segment_geometry_is_not_assumed_symmetric():
     piece = default_catalog()["straight"]
     path = replace(piece.paths[0], segments=(CustomSegment(piece.paths[0].segments[0].run),))
     piece = replace(piece, paths=(path,))
-    assert len(_moves_for(piece)) == len(_attach_orientations(piece)) == 2
+    assert len(_moves_for(piece)) == len(distinct_entries(piece)) == 2
     assert all(partner is None for partner in _mirror_traversals(piece).values())
 
 

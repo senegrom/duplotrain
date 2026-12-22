@@ -305,6 +305,23 @@ def test_network_retains_a_valid_wide_circle(radius, width):
     assert len(networks.layouts) == 1, "a valid circle was pruned before emission"
 
 
+def test_a_ring_of_wide_pieces_that_touch_only_their_neighbours_is_found():
+    # Twelve sectors 160 mm wide round a circle of 256 mm: a piece claims no floor half its
+    # width past its ends, where its neighbour lies and the next piece begins.
+    catalog = default_catalog()
+    catalog["curve"] = parse_piece({
+        "id": "curve", "width": 160,
+        "paths": [{"segments": [{"type": "arc", "radius": 256, "degrees": 30}]}],
+    })
+    circle = build_chain([(catalog["curve"], 0, 1)] * 12).join((0, 0), (11, 1))
+    assert not _solution_overlaps(circle, 0, 120.0, 8.0)
+    result = enumerate_networks(
+        {"curve": 12}, catalog,
+        NetworkConfig(min_pieces=12, max_pieces=12, use_all_pieces=True),
+    )
+    assert result.stats.complete and len(result.layouts) == 1
+
+
 def test_true_wide_piece_overlap_is_still_rejected():
     catalog = default_catalog()
     catalog["curve"] = parse_piece({

@@ -49,7 +49,7 @@ from .solver import (
     _placement_samples,
     _solution_overlaps,
 )
-from .symmetry import placement_key
+from .symmetry import distinct_entries
 from .validation import check_inventory
 
 
@@ -92,21 +92,6 @@ class NetworkResult:
     stats: NetworkStats
 
 
-def _attach_orientations(piece: PieceType) -> list[int]:
-    """Entry ports giving geometrically distinct placements against a fixed end."""
-    seen: set = set()
-    entries: list[int] = []
-    for entry in range(len(piece.ports)):
-        if entry in piece.sealed:
-            continue
-        signature = placement_key(piece, piece.frame_for(entry, ORIGIN))
-        if signature in seen:
-            continue
-        seen.add(signature)
-        entries.append(entry)
-    return entries
-
-
 def enumerate_networks(
     inventory: Mapping[str, int],
     pieces: Mapping[str, PieceType],
@@ -130,7 +115,7 @@ def enumerate_networks(
     piece_ids = sorted(counts)
     piece_obj = {pid: pieces[pid] for pid in piece_ids}
     moves_by_piece: dict[str, list[Move]] = {pid: _moves_for(pieces[pid]) for pid in piece_ids}
-    orientations = {pid: _attach_orientations(pieces[pid]) for pid in piece_ids}
+    orientations = {pid: distinct_entries(pieces[pid]) for pid in piece_ids}
     overhang_of = {pid: pieces[pid].end_overhang for pid in piece_ids}
     # Connector kinds (pieces.PORT_KINDS): a ramp's top joins only an arch's foot.
     kinds_of = {pid: tuple(port.kind for port in pieces[pid].ports) for pid in piece_ids}

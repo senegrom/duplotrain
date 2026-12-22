@@ -84,62 +84,35 @@ def _heading_trig(heading: int) -> tuple[float, float]:
     return math.cos(theta), math.sin(theta)
 
 
-@lru_cache(maxsize=2048)
-def _body_points(
-    piece: PieceType, frame: Pose, spacing: float, open_ports: frozenset[int] = frozenset()
-) -> tuple[tuple[float, float, float], ...]:
-    """The body samples of one placement (:meth:`PieceType.body_points`), as an
-    immutable cloud.
-
-    The same multiply/add order as :meth:`Placement.centrelines`, so every float
-    is bit-identical; only the result is kept. An editor closing audits dozens of
-    candidates over the same base and starts several searches over it, so the base
-    is sampled once.
-    """
+def _in_world(
+    frame: Pose, clouds: tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]
+) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+    """A piece's clouds of discs where *frame* places it, in the same multiply/add order
+    as :meth:`Placement.centrelines`, so that every float is bit-identical."""
     cos_t, sin_t = _heading_trig(frame.heading)
     ox, oy, oz = frame.xyz()
     return tuple(
-        (ox + cos_t * x - sin_t * y, oy + sin_t * x + cos_t * y, oz + z)
-        for x, y, z in piece.body_points(spacing, open_ports)
-    )
+        (tuple((ox + cos_t * x - sin_t * y, oy + sin_t * x + cos_t * y, oz + z)
+               for x, y, z in points), radius)
+        for points, radius in clouds)
+
+
+# An editor closing audits dozens of candidates over the same base and starts several
+# searches over it: the base's placements are sampled once.
+@lru_cache(maxsize=2048)
+def _body_clouds(
+    piece: PieceType, frame: Pose, spacing: float
+) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+    """The discs of one placement's body, immutable (:meth:`PieceType.body_clouds`)."""
+    return _in_world(frame, piece.body_clouds(spacing))
 
 
 @lru_cache(maxsize=2048)
-def _body_clouds(
-    piece: PieceType, frame: Pose, spacing: float, open_ports: frozenset[int] = frozenset()
+def _swept_clouds(
+    piece: PieceType, frame: Pose, spacing: float
 ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
-    """The discs of one placement's body (:meth:`PieceType.body_clouds`) in world
-    space, the first cloud the very samples of :func:`_body_points`."""
-    cos_t, sin_t = _heading_trig(frame.heading)
-    ox, oy, oz = frame.xyz()
-    (_rows, radius), *others = piece.body_clouds(spacing, open_ports)
-    return ((_body_points(piece, frame, spacing, open_ports), radius), *(
-        (tuple((ox + cos_t * x - sin_t * y, oy + sin_t * x + cos_t * y, oz + z)
-               for x, y, z in points), small)
-        for points, small in others))
-
-
-_NO_PORTS: frozenset[int] = frozenset()
-
-
-def _joined_ports(links: Mapping[End, End], count: int) -> list[int]:
-    """Per placement of *count*, a bit for each of its connectors that *links* joins
-    (a link that names no placement of theirs joins nothing)."""
-    joined = [0] * count
-    for index, port in links:
-        if 0 <= index < count and port >= 0:
-            joined[index] |= 1 << port
-    return joined
-
-
-def _open_ports(piece: PieceType, joined: int) -> frozenset[int]:
-    """The connectors of *piece* that nothing is joined to, *joined* holding a bit
-    for each one that is: the others, but for its sealed faces."""
-    count = len(piece.ports)
-    if joined == (1 << count) - 1:
-        return _NO_PORTS  # the usual case: one object, hashed once, for every cache key
-    return frozenset(port for port in range(count)
-                     if not joined >> port & 1 and port not in piece.sealed)
+    """The larger body of one placement, immutable (:meth:`PieceType.swept_clouds`)."""
+    return _in_world(frame, piece.swept_clouds(spacing))
 
 
 @lru_cache(maxsize=2048)
@@ -209,22 +182,18 @@ class Placement:
         local = self.piece.ports[port].pose
         return _port_pose(self.frame, local)
 
-    def body_points(
-        self, spacing: float = 8.0, open_ports: frozenset[int] = frozenset()
-    ) -> tuple[tuple[float, float, float], ...]:
-        """The centres of the discs the piece's body is sampled with in overlap checks
-        (radius :attr:`PieceType.body_radius`), cached per piece, frame, spacing and
-        the *open_ports*, its connectors nothing is joined to (:meth:`Layout.open_ports`)."""
-        return _body_points(self.piece, self.frame, spacing, open_ports)
-
     def body_clouds(
-        self, spacing: float = 8.0, open_ports: frozenset[int] = frozenset()
+        self, spacing: float = 8.0
     ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
-        """Every disc of the piece's body in world space, for an overlap audit:
-        ``(centres, radius)`` for :meth:`body_points`, then for the discs at the ends
-        nothing is joined to and for its corners' fill, where the piece has them
-        (:meth:`PieceType.body_clouds`)."""
-        return _body_clouds(self.piece, self.frame, spacing, open_ports)
+        """Every disc of the piece's body in world space, as clouds of ``(centres,
+        radius)`` (:meth:`PieceType.body_clouds`), cached per piece, frame and spacing."""
+        return _body_clouds(self.piece, self.frame, spacing)
+
+    def swept_clouds(
+        self, spacing: float = 8.0
+    ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+        """The larger body that holds it (:meth:`PieceType.swept_clouds`), likewise."""
+        return _swept_clouds(self.piece, self.frame, spacing)
 
     def centrelines(self, spacing: float = 8.0) -> list[list[tuple[float, float, float]]]:
         """Every route through the piece, sampled in world coordinates."""
@@ -311,13 +280,6 @@ class Layout:
             for p in range(len(placement.piece.ports))
             if (i, p) not in links and p not in placement.piece.sealed
         ]
-
-    def open_ports(self) -> tuple[frozenset[int], ...]:
-        """Per placement, its connectors that nothing is joined to: past them its
-        body reaches only as far as a tab (:meth:`Placement.body_clouds`)."""
-        joined = _joined_ports(self.links, len(self.placements))
-        return tuple(_open_ports(placement.piece, mask)
-                     for placement, mask in zip(self.placements, joined, strict=True))
 
     def meeting_pairs(
         self, port_poses: Mapping[End, Pose] | None = None

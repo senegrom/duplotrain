@@ -43,10 +43,10 @@ def exercise_interactive_features(page):
     original = page.evaluate("S.snapshot.layout")
     page.locator("#solve").click()
     expect(page.locator("#status")).to_contain_text("8 alternative(s) found", timeout=90000)
-    assert page.evaluate("interactiveJob.searched") == 1878
+    assert page.evaluate("interactiveJob.searched") == 1948
     page.locator("#find-more").click()
     expect(page.locator("#status")).to_contain_text("16 alternative(s) found", timeout=90000)
-    assert page.evaluate("interactiveJob.searched") == 1961
+    assert page.evaluate("interactiveJob.searched") == 2031
     expect(page.locator(".cand")).to_have_count(8)
     page.locator("#candidate-next").click()
     expect(page.locator("#candidate-page")).to_have_text("Page 2 / 2")

@@ -419,71 +419,77 @@ These contracts are exercised by `tests/test_drive.py`,
 `tests/test_stone_encounters.py`, `tests/test_stone_positions.py` and
 `tests/web/stone-selection.test.cjs`, including the HTTP and Pyodide dispatcher.
 
-## An end nothing is joined to claims its tab's reach
+## Track claims a stud of floor past its ends
 
 Track is sampled as discs along its centreline with half its width for their
-radius, so the disc at the end of a path claims as much floor past it as to each
-side. Past a joined end that floor is the neighbour's, which is exempt. Past an
-end nothing is joined to, a switch's unused branch, a crossing's unused arm, a
-teardrop's tip or a loose piece's ends, and past a sealed face (a buffer's
-bumper), no track lies there, at most the connector's tab, which is 12.8 mm long
-(LDraw part 6377; a bumper has none). There a body claims `TAB_REACH`, one stud
-or 16 mm, or its own overhang where that is longer. The samples whose
-discs would reach farther, those nearer along the track to such an end than the
-two radii differ, are left out of `PieceType.body_points`, and each carries a
-row of discs of that reach across the track instead, no farther apart than their
-radius: the cloud after the first in `PieceType.body_clouds`. Every such disc
-lies inside the disc its sample had, so nothing is claimed that half a width
-would not claim: to the sides the body reaches as far as it does anywhere, and
-past the end as far as a tab across its whole width, the two far corners of that
-band left round as rows of discs leave them. A joined end keeps its half disc. A
-body whose discs are no larger than that reach has nothing to leave out: a road
-plate, sampled with its overhang, and track no wider than two tabs. The sample
-nearest a path's middle always stays, which only a path shorter than its width
-less two tabs would lose: such a piece claims more than a tab past its free
-ends, and every body with an end joined contains the body with that end free.
-Track may cross 14 mm in front of a free end, with the 2 mm that touching takes,
-and passing aslant may cut a far corner of the band by some 9 mm of its
-diagonal: twelve curves and two switches close a teardrop whose second switch
-ends its unused branch 11 mm from a curve, 5 mm² of the band's corner in it, and
-it is listed.
+radius, so the disc at the end of a path would claim as much floor past it as to
+each side. No track of the piece lies there: past an open end at most the
+connector's tab, which is 12.8 mm long (LDraw part 6377), past a sealed face (a
+buffer's bumper) nothing, and past a joined end the neighbour, whose own body
+claims that floor. So a body reaches `TAB_REACH`, one stud or 16 mm, past each of
+its ends, or its own overhang where that is longer. The samples whose discs would
+reach farther, those nearer along the track to an end than the two radii differ,
+are left out of `PieceType.body_points`, and each carries a row of discs of that
+reach across the track instead, no farther apart than their radius: the second
+cloud of `PieceType.body_clouds`. To the sides the body reaches as far as it does
+anywhere, and past the end a stud across its whole width, the two far corners of
+that band left round as rows of discs leave them. A body whose discs are no
+larger than that reach has nothing to leave out: a road plate, sampled with its
+overhang, and track no wider than two studs. The sample nearest a path's middle
+always stays, which only a path shorter than its width less two studs would
+lose: such a piece claims more than a stud past its ends.
 
-Which connectors are open is the layout's to say (`Layout.open_ports`), and every
-overlap audit asks it: `_solution_overlaps`; `_OverlapAudit`, which holds its
-base as the base's own links leave it and, where an added piece is joined to a
-placement of the base, adds that placement again as it then is, the larger body
-containing the smaller; and Check layout, for which a connector that meets
-another counts as joined, as the two pieces count as neighbours. Over a base an
-audit checks the pieces a search added, and with them each piece of the base
-that one of them is joined to: it has its half disc at that end again, which the
-piece joined to it need not cover (an arch lets floor track pass where the
-raised straight it is joined to does not). What such a piece overlaps in the
-base already stays the caller's business, as all contact inside the base does,
-and so do two of the base's own ends that a layout joins to each other: that
-layout, and one that lacks a link of the base, `_OverlapAudit` audits
-standalone. Over a base that is free of overlaps a search so offers nothing in
-which Check layout would find one, unless it forces two of the base's own ends
-together across 30 mm or more: ends nearer than that overlap in the base
+The body is the piece's own, the same whatever is joined to it, in a search, its
+audit and Check layout alike. Track may cross 14 mm in front of an end, with the
+2 mm that touching takes, and passing aslant may cut a far corner of the band by
+some 9 mm of its diagonal: twelve curves and two switches close a teardrop whose
+second switch ends its unused branch 11 mm from a curve, 5 mm² of the band's
+corner in it, and it is listed. A bridge may go on from a raised
+straight's end over floor track 14 mm in front of that end: the arch joined there
+lets track pass beneath it, and the straight claims no more for being joined.
+
+An audit exempts the placements a piece is linked to, Check layout also those
+whose ends meet its own. Over a base an audit checks the pieces a search added;
+contact inside the base is the caller's business. Over a base free of overlaps a
+search so offers nothing in which Check layout would find one.
+
+A search prunes a piece it lays with the first cloud of its body, over every cloud
+of the track it starts from, and leaves the small discs, like the fill of a road
+plate's corners, to the final audit of each result, which drops what the whole
+body refuses. That audit tests larger bodies first, one cloud a piece: the
+centreline's discs of half the width at every sample (`PieceType.swept_clouds`).
+Every disc of a body lies inside one of those, at its height, so a layout clear of
+them is clear, and only the few that are not are settled by the bodies themselves
+(`_OverlapAudit`; Check layout does the same pair by pair).
+
+`tests/test_layout.py` pins the reach past open, joined and sealed ends and that
+the larger body holds the smaller; `tests/test_solver.py` the teardrop above,
+listed and completed from either side, and walks that pass their own target;
+`tests/test_completion_collision.py` the audit that keeps what two candidates
+share, its two steps, the bridge over floor track and the contact a base had
 already.
 
-A search places a piece before its last link is known and prunes with the first
-cloud of the least body a result could leave it: open at a junction's connectors
-besides the two the walk passes through, at a fresh walk's first entry where
-reversing loops and a junction in stock may leave it a teardrop's tip, and at a
-base's open ends other than the one grown from and the target, the target too
-where the walk may close into a stub. Of the track it starts from it checks the
-discs at those open ends as well; those of the pieces it lays it leaves, like
-the fill of a road plate's corners, to the final audit of each result, which
-knows the links and drops what the whole body refuses. A search so lists exactly
-the layouts its audit accepts. A closed network joins every connector: its
-search prunes with half discs at every joined end and leaves the discs at a
-sealed face to the audit. `tests/test_layout.py` pins the reach at open ends,
-sealed faces and free branches, what a joined end claims, bodies that grow with
-every joint and the audit over a base; `tests/test_solver.py` the teardrop
-above, listed and completed from either side, and walks that pass their own
-target; `tests/test_completion_collision.py` the audit that keeps what two
-candidates share, the raised straight an arch is joined to and the contact a
-base had already.
+## A completion keeps room for a piece at its target
+
+Every exact completion joins its target, and unless a junction of the base already
+meets that end it is a piece of the stock that comes to lie there. The search knows
+each way to lay one: every stock piece by every distinct entry whose connector mates,
+with the first cloud of its body. A placement that overlaps such a piece rules it out,
+since the final audit would refuse the two side by side, unless they would be joined:
+the placement has a connector open, the walk's own end or a stub, from which the piece
+would be laid. A walk that has ruled out every one cannot close, whatever it goes on
+to lay, and is given up there; where nothing fits at the target to begin with, no step
+is searched at all. A piece the walk itself lays at the target needs no other, and the
+walk may come back to it through a junction. Forced fits, whose last joint is off the
+target, and reversing loops, which may leave it open, are searched without the rule, and
+a search's first thousand nodes (`_ROOM_NODES`) as well: a short one gains nothing by it.
+
+It removes only walks without closures, so a search that runs to its end lists the
+same results. An ordinary gap shows what it is for: beside the closing end of a circle
+that lacks one curve there is room for a curve that turns the other way, and beyond it
+for thousands of walks that can never come back into the gap.
+`tests/test_completion_collision.py` pins that gap, a target that is walled in, and the
+neighbours, plates and bridge joints the rule has to respect.
 
 ## A road plate claims its own floor
 
@@ -510,13 +516,13 @@ every pose on a millimetre grid, a corner up to 5.4 mm into another plate and
 3.7 mm into a straight, where the rows alone passed 11.8 and 8.7 mm. What the
 centreline's discs accepted is accepted still, except at a corner, which the
 plate's fill covers 0.9 mm farther than they did: a layout that cuts a corner by
-as much, or brings one into the floor an end's tab claims (above), is refused
+as much, or brings one into the floor track claims past an end (above), is refused
 now. An overhang
 under 8 mm keeps the centreline's discs, since rows sampled where the centreline
 is need discs of that size to cover a body, and so does a body more than
 eighteen overhangs wide: a row costs what the centreline costs to sample, and
 seventeen are the most a body is given. Every other piece keeps its centreline
-samples, float for float, up to an end nothing is joined to (above). Two plates
+samples, float for float, but for those at its ends (above). Two plates
 still never mate (`Layout.join`), and the
 exemption of joined neighbours is unchanged. `tests/test_layout.py` pins the
 samples, the plate's reach on every side, its corners and crossings a piece

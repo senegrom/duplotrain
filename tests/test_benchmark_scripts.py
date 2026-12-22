@@ -24,6 +24,6 @@ def test_benchmark_script_runs_and_reports_json(name, args, monkeypatch, capsys)
         assert rows["mixed_gap"]["nodes"] == 138
         reported = [rows[f"reported_{stock}_{end}"] for stock in ("finite", "unlimited")
                     for end in ("forward", "reverse")]
-        assert [row["nodes"] for row in reported] == [1742, 718, 1878, 854]
+        assert [row["nodes"] for row in reported] == [1788, 764, 1948, 924]
         # Eight 24-piece closings each, which the benchmark audits as it goes.
         assert all(row["found"] == 8 and row["added"] == [24] * 8 for row in reported)

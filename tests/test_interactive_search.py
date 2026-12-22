@@ -84,9 +84,9 @@ def test_bridge_more_resumes_exact_stack_and_retains_every_original(gap):
     job = SearchJob(session, {"max_results": 8})
     try:
         settle(job)
-        assert (len(job.solutions), job.nodes) == (8, 1878)
+        assert (len(job.solutions), job.nodes) == (8, 1948)
         first = [layout_key(s.layout) for s in job.solutions]
-        for count, nodes in [(16, 1961), (32, 2101)]:
+        for count, nodes in [(16, 2031), (32, 2171)]:
             job.more()
             settle(job)
             assert len(job.solutions) == count

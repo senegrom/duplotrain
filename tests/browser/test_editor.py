@@ -798,7 +798,7 @@ def test_reported_bridge_search_preview_apply_and_undo(editor):
         "visibleCandidates().every(c => c.preview.format === 'duplotrain-preview/1' "
         "&& c.preview.base_count === 59 && c.preview.placements.length === 24)")
     assert page.locator("#expand-search").is_visible()
-    assert page.evaluate("interactiveJob.searched") == 1878
+    assert page.evaluate("interactiveJob.searched") == 1948
     candidate = page.locator(".cand").first
     candidate.get_by_role("button", name="Preview", exact=True).tap()
     candidate.get_by_role("button", name="Apply").tap()

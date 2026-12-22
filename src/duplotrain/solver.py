@@ -37,7 +37,7 @@ import math
 import time
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -46,9 +46,9 @@ from .collision import DEFAULT_CLEARANCE, CollisionField, bounds_of
 from .exact import Alg
 from .geometry import HEADING_STEPS, ORIGIN, Pose, cos_sin
 from .lattice import ROT_COS_SIN, SCALE, LatticePoint, LatticePose, from_alg_xy, z_from_alg
-from .layout import _NO_PORTS, Layout, Placement, _joined_ports, _open_ports
+from .layout import Layout, Placement
 from .pieces import Arc, PieceType, Ramp, Straight, kinds_mate
-from .symmetry import placement_key, pose_key
+from .symmetry import distinct_entries, placement_key, pose_key
 from .validation import check_inventory
 
 
@@ -812,21 +812,18 @@ def _placement_samples(eng, pieces: Mapping[str, PieceType], spacing: float):
 
     Frames of one piece and heading differ only by a translation, so the trig runs
     once per key and a placement adds its frame's offset to the cached bounds.
-    Returns ``samples(pid, frame, open_ports) -> (local points, offset, world
-    bounds)``: the discs a search prunes with, those of the body's first cloud
-    with the *open_ports* joined to nothing (:meth:`PieceType.body_points`).
+    Returns ``samples(pid, frame) -> (local points, offset, world bounds)``: the
+    discs a search prunes with, the body's first cloud (:meth:`PieceType.body_points`).
     """
-    cache: dict[tuple[str, int, frozenset[int]], tuple[list, tuple]] = {}
+    cache: dict[tuple[str, int], tuple[list, tuple]] = {}
 
-    def samples(
-        pid: str, frame, open_ports: frozenset[int] = _NO_PORTS
-    ) -> tuple[list, tuple, tuple]:
+    def samples(pid: str, frame) -> tuple[list, tuple, tuple]:
         hkey, fx, fy, fz, cos_t, sin_t = eng.frame_floats(frame)
-        key = (pid, hkey, open_ports)
+        key = (pid, hkey)
         cached = cache.get(key)
         if cached is None:
             points = [(cos_t * lx - sin_t * ly, sin_t * lx + cos_t * ly, lz)
-                      for lx, ly, lz in pieces[pid].body_points(spacing, open_ports)]
+                      for lx, ly, lz in pieces[pid].body_points(spacing)]
             cached = cache[key] = (points, bounds_of(points))
         points, local = cached
         return points, (fx, fy, fz), (local[0] + fx, local[1] + fx, local[2] + fy,
@@ -1682,25 +1679,6 @@ def _canonical_signature(
 _NO_LINKS: frozenset[int] = frozenset()
 
 
-def _overlapped(
-    field: CollisionField, placements: Sequence[Placement], bodies: Sequence[tuple],
-    index: int, ignore: set[int] | frozenset[int], clearance: float,
-) -> frozenset[int]:
-    """The placements that the one at *index* overlaps, besides those in *ignore*,
-    itself among them: *bodies* has the clouds of each, and *field* exactly those."""
-    arch = placements[index].piece.underpass
-    if not any(field.clashes(pts, half, ignore, underpass=arch) for pts, half in bodies[index]):
-        return _NO_LINKS
-    own = CollisionField(clearance=clearance)
-    for pts, half in bodies[index]:
-        own.add(index, pts, half, underpass=arch)
-    return frozenset(
-        other for other, clouds in enumerate(bodies)
-        if other not in ignore and any(
-            own.clashes(pts, half, _NO_LINKS, underpass=placements[other].piece.underpass)
-            for pts, half in clouds))
-
-
 def _solution_overlaps(
     layout: Layout, n_base: int, clearance: float, spacing: float
 ) -> bool:
@@ -1710,52 +1688,21 @@ def _solution_overlaps(
     bookkeeping is intricate (anchors, stubs, transits, forced fits).  This
     checks the assembled layout against its real link graph: a solution is
     rejected if any piece the search added (index >= *n_base*) overlaps a
-    placement it is not directly joined to.  A placement's body is the one the
-    links leave it: past a connector nothing is joined to it reaches as far as a
-    tab, not half its width (:meth:`PieceType.body_clouds`).
-
-    Contact inside the base, the first *n_base* placements as they are joined
-    among themselves, is the caller's business and stays exempt.  A placement of
-    the base that an added piece is joined to has its half disc at that end
-    again: it is checked with it as the added pieces are, but for the placements
-    it overlaps in the base already.  Over a base free of overlaps, so is every
-    solution that passes.
+    placement it is not directly joined to.  Contact inside the base, its first
+    *n_base* placements, is the caller's business and stays exempt: over a base
+    free of overlaps, so is every solution that passes.
     """
-    placements = layout.placements
-    count = len(placements)
-    n_base = min(n_base, count)
     neighbours: dict[int, set[int]] = {}
-    within = [0] * n_base  # per base placement, a bit for each connector joined inside the base
-    grown: set[int] = set()  # the base's placements that an added piece is joined to
-    for (ai, ap), (bi, _bp) in layout.links.items():
+    for (ai, _ap), (bi, _bp) in layout.links.items():
         neighbours.setdefault(ai, set()).add(bi)
-        if 0 <= ai < n_base and ap >= 0:
-            if n_base <= bi < count:
-                grown.add(ai)
-            else:
-                within[ai] |= 1 << ap
-    open_ports = layout.open_ports()
     check = CollisionField(clearance=clearance)
-    # The base as it lies without the added pieces, unchecked.
-    bodies = []
-    for index in range(n_base):
-        placement = placements[index]
-        ports = _open_ports(placement.piece, within[index]) if index in grown else open_ports[index]
-        bodies.append(placement.body_clouds(spacing, ports))
-        for pts, half in bodies[index]:
-            check.add(index, pts, half, underpass=placement.piece.underpass)
-    known = {index: _overlapped(check, placements, bodies, index,
-                                neighbours[index] | {index}, clearance)
-             for index in sorted(grown)}
-    # Then its placements that grew, as they now are, and the added pieces.
-    for index in (*sorted(grown), *range(n_base, count)):
-        placement = placements[index]
-        clouds = placement.body_clouds(spacing, open_ports[index])
+    for index, placement in enumerate(layout.placements):
+        clouds = placement.body_clouds(spacing)
         arch = placement.piece.underpass
-        ignore: set[int] | frozenset[int] = neighbours.get(index, _NO_LINKS)
-        if index < n_base:
-            ignore = ignore | known[index] | {index}
-        if any(check.clashes(pts, half, ignore, underpass=arch) for pts, half in clouds):
+        if index >= n_base and any(
+            check.clashes(pts, half, neighbours.get(index, _NO_LINKS), underpass=arch)
+            for pts, half in clouds
+        ):
             return True
         for pts, half in clouds:
             check.add(index, pts, half, underpass=arch)
@@ -1771,120 +1718,68 @@ class _OverlapAudit:
     and the next candidate pops only those it does not share. A placement's
     verdict depends on the placements before it, its own samples and the
     indices it is linked to, so a kept placement, identified by its piece and
-    frame objects, an unchanged link set and the same connectors joined to
-    nothing, has already seen exactly the point tests the standalone audit runs.
+    frame objects and an unchanged link set, needs no second test.
 
-    The base lies in the field as its own links leave it. A placement of the
-    base that an added piece is joined to reaches half a width past that end
-    again: it enters the field once more as it then is, ahead of the candidate's
-    own placements and checked as they are, and stays for the candidates that
-    join the same ends. A layout that does not start with the base, lacks one of
-    its links or joins two of its ends to each other is audited standalone.
+    The field holds the larger bodies of :meth:`PieceType.swept_clouds`, a single
+    cloud for all but a road plate: a candidate clear of those is clear. The few
+    that are not, and a layout that does not start with the base, are audited
+    standalone.
     """
 
     def __init__(self, base: Layout | None, clearance: float, spacing: float) -> None:
         self.base = base.placements if base is not None else ()
         self.clearance, self.spacing = clearance, spacing
         self.field = CollisionField(clearance=clearance)
-        #: The base's links, and per placement of the base a bit for each connector
-        #: they join.
-        self.base_links: Mapping[tuple[int, int], tuple[int, int]] = (
-            base.links if base is not None else {})
-        self.base_joined = _joined_ports(self.base_links, len(self.base))
-        beside: dict[int, set[int]] = {}
-        for (ai, _ap), (bi, _bp) in self.base_links.items():
-            beside.setdefault(ai, set()).add(bi)
-        bodies = []
         for index, placement in enumerate(self.base):
-            ports = _open_ports(placement.piece, self.base_joined[index])
-            bodies.append(placement.body_clouds(spacing, ports))
-            for pts, half in bodies[index]:
+            for pts, half in placement.swept_clouds(spacing):
                 self.field.add(index, pts, half, underpass=placement.piece.underpass)
-        #: Per placement of the base with a connector open, what it is not checked
-        #: against once an added piece is joined to it: itself, the placements the
-        #: base joins it to and those it overlaps in the base already, which is the
-        #: caller's business.
-        self.base_exempt: dict[int, frozenset[int]] = {}
-        for index, placement in enumerate(self.base):
-            if _open_ports(placement.piece, self.base_joined[index]):
-                ignore = beside.get(index, set()) | {index}
-                self.base_exempt[index] = frozenset(ignore) | _overlapped(
-                    self.field, self.base, bodies, index, ignore, clearance)
-        #: What lies in the field beyond the base, in field order: its index, the
-        #: placement, the placements it was not checked against, its open
-        #: connectors, its clouds.
-        self.pushed: list[tuple[int, Placement, frozenset[int] | set[int],
-                                frozenset[int], int]] = []
+        #: The placements beyond the base in the field, with the links they were
+        #: checked under, in field order.
+        self.pushed: list[tuple[Placement, frozenset[int] | set[int]]] = []
 
     def overlaps(self, layout: Layout) -> bool:
+        return not self._clear(layout) and _solution_overlaps(
+            layout, len(self.base), self.clearance, self.spacing)
+
+    def _clear(self, layout: Layout) -> bool:
+        """Does *layout* start with the base, and keep even its larger bodies apart?"""
         placements = layout.placements
         n_base = len(self.base)
-        count = len(placements)
         # Assembled and expanded layouts carry the base's own placement objects,
         # so identity settles the prefix without comparing exact frames.
-        if count < n_base or (
+        if len(placements) < n_base or (
             any(p is not q for p, q in zip(placements, self.base, strict=False))
             and placements[:n_base] != self.base
         ):
-            return _solution_overlaps(layout, n_base, self.clearance, self.spacing)
-        base_links = self.base_links
-        kept_links = 0  # the base's links that the layout has
-        joined = [0] * (count - n_base)  # per added placement, a bit for each connector joined
-        linked: dict[int, set[int]] = {}  # the placements each of those is linked to
-        grown: dict[int, int] = {}  # per base placement, a bit for each connector they join
-        for end, other in layout.links.items():
-            ai, ap = end
-            bi = other[0]
+            return False
+        linked: dict[int, set[int]] = {}
+        for (ai, _ap), (bi, _bp) in layout.links.items():
             if ai >= n_base:
-                if ai < count and ap >= 0:
-                    joined[ai - n_base] |= 1 << ap
                 linked.setdefault(ai, set()).add(bi)
-            elif n_base <= bi < count and ai >= 0 and ap >= 0:
-                grown[ai] = grown.get(ai, 0) | 1 << ap
-            elif base_links.get(end) == other:
-                kept_links += 1
-            else:  # two ends of the base joined to each other, or a link to no placement
-                return _solution_overlaps(layout, n_base, self.clearance, self.spacing)
-        if kept_links != len(base_links):
-            return _solution_overlaps(layout, n_base, self.clearance, self.spacing)
-        # The base's placements that grew come again as they then are, then the
-        # added pieces: each checked against all before it but those it is linked to.
-        # The added pieces a grown one is joined to come after it: it is exempt from
-        # the same placements whatever the candidate, and kept for the next one.
-        wanted: list[tuple[int, frozenset[int] | set[int], frozenset[int]]] = []
-        for index in sorted(grown):
-            exempt = self.base_exempt.get(index)
-            if exempt is None:  # a link from a face that nothing can be joined to
-                return _solution_overlaps(layout, n_base, self.clearance, self.spacing)
-            wanted.append((index, exempt, _open_ports(
-                placements[index].piece, self.base_joined[index] | grown[index])))
-        wanted += [(index, linked.get(index, _NO_LINKS),
-                    _open_ports(placements[index].piece, joined[index - n_base]))
-                   for index in range(n_base, count)]
         field, spacing, pushed = self.field, self.spacing, self.pushed
         keep = 0
-        for (index, ignore, ports), (was, kept, kept_ignore, kept_ports, _clouds) in zip(
-                wanted, pushed, strict=False):
-            placement = placements[index]
-            if index != was or (placement is not kept and (
-                    placement.piece is not kept.piece or placement.frame is not kept.frame)):
+        for placement, (kept, ignore) in zip(placements[n_base:], pushed, strict=False):
+            if placement is not kept and (
+                placement.piece is not kept.piece or placement.frame is not kept.frame
+            ):
                 break
-            if ignore != kept_ignore or ports != kept_ports:
+            if linked.get(n_base + keep, _NO_LINKS) != ignore:
                 break
             keep += 1
         while len(pushed) > keep:
-            for _cloud in range(pushed.pop()[4]):
+            for _cloud in pushed.pop()[0].swept_clouds(spacing):
                 field.pop()
-        for index, ignore, ports in wanted[keep:]:
+        for index in range(n_base + keep, len(placements)):
             placement = placements[index]
-            clouds = placement.body_clouds(spacing, ports)
+            clouds = placement.swept_clouds(spacing)
             arch = placement.piece.underpass
+            ignore = linked.get(index, _NO_LINKS)
             if any(field.clashes(pts, half, ignore, underpass=arch) for pts, half in clouds):
-                return True
+                return False
             for pts, half in clouds:
                 field.add(index, pts, half, underpass=arch)
-            pushed.append((index, placement, ignore, ports, len(clouds)))
-        return False
+            pushed.append((placement, ignore))
+        return True
 
 
 # --------------------------------------------------------------------------------------
@@ -1897,6 +1792,9 @@ _MAX_SEARCH_DEPTH = 400
 #: at this many, well inside Python's default recursion limit with its callers on
 #: the stack too, however many base junctions it could still pass through.
 _MAX_WALK_STEPS = 2 * _MAX_SEARCH_DEPTH
+#: Nodes after which a completion watches the room at its target (see solve_steps):
+#: one that finds its closures sooner has nothing to gain by it.
+_ROOM_NODES = 1_000
 #: A distance and a turn no walk makes: what a search with no closing target yet
 #: has to cover, so that it is pruned unless a junction's stub brings one.
 _NO_TARGET = (1e300, 1 << 60)
@@ -2281,15 +2179,6 @@ def solve_steps(
             entry_floors = {pid: tuple(eng.height_of(floor + z) for z in values)
                             for pid, values in offsets.items()}
     placement_samples = _placement_samples(eng, pieces, 8.0)
-    # The connectors a walk leaves joined to nothing when it places a piece: a
-    # junction's ports besides the two it passes through. Whether such a stub is
-    # joined later or stays open, the piece prunes with the first cloud of the body
-    # it has with the stub open, the smaller of the two: the final audit knows
-    # which it is, and checks the discs at an end that stayed open.
-    left_open = {(pid, entry, exit_port): frozenset(
-                     port for port in range(len(pieces[pid].ports))
-                     if port not in (entry, exit_port) and port not in pieces[pid].sealed)
-                 for pid in piece_ids for entry, exit_port, _apply in eng.moves[pid]}
     # A fresh loop closes onto the origin face exactly as a completion closes onto
     # its target, so the same reverse tables prune walks that cannot return with
     # the traversals left in either mode.
@@ -2303,13 +2192,6 @@ def solve_steps(
         if pieces[pid].is_junction else 0
         for pid in piece_ids
     }
-    # A walk that closes into a stub leaves open the end it would otherwise close
-    # onto: a fresh walk's first entry, a teardrop's tip then, or a completion's
-    # target. With a junction to bring a stub, the piece at that end prunes with
-    # the body it has with the end open, as a stub's does; with none, every
-    # result joins the end.
-    tip_open = base is None and cfg.reversing_loops and any(stub_capacity.values())
-
     eligible_cache: dict[tuple[str, frozenset[int]], frozenset[int]] = {}
 
     def eligible_ports(piece: PieceType, ports) -> frozenset[int]:
@@ -2371,24 +2253,61 @@ def solve_steps(
                     if port in placement.piece.sealed:
                         continue
                     stubs.append((index, port, base_stub_poses[(index, port)]))
-        # Past its open ends the base's track reaches as far as a tab, but for those
-        # that every result joins: the end the walk grows from, and its target unless
-        # the walk may close into a stub. The discs at those ends go into the field
-        # with the first cloud; the fill of a road plate's corners is left to the
-        # final audit.
-        joined = {grow_from, close_onto}
-        if cfg.reversing_loops and (stubs or any(stub_capacity.values())):
-            joined = {grow_from}
-        for index, (placement, open_ports) in enumerate(
-                zip(base.placements, base.open_ports(), strict=True)):
-            if open_ports:
-                open_ports = frozenset(port for port in open_ports
-                                       if (index, port) not in joined)
-            clouds = placement.body_clouds(8.0, open_ports)
-            if placement.piece.body_radius < placement.piece.width / 2:
-                clouds = clouds[:1]
-            for pts, half in clouds:
+        for index, placement in enumerate(base.placements):
+            for pts, half in placement.body_clouds(8.0):
                 field.add(index, pts, half, underpass=placement.piece.underpass)
+
+    # Where every result joins the target exactly, some piece of the stock comes to lie
+    # there. (A result may leave the target open where the walk can close into a stub, and
+    # a junction of the base that meets it needs no piece there.)
+    must_join = base is not None and not cfg.reversing_loops and not cfg.slop and not any(
+        eng.closes(pose) for _index, _port, pose in stubs)
+
+    def ways_to_join() -> Iterator[tuple]:
+        """Each way to lay a piece of the stock at the target: its samples and a field
+        that holds them, with the cursors the walk would lay it from."""
+        for pid in piece_ids:
+            piece = pieces[pid]
+            if overhang_of[pid] > 0 and overhang_of[placements[anchor_index][0]] > 0:
+                continue
+            for entry in distinct_entries(piece):
+                if kinds_matter and not kinds_mate(kinds_of[pid][entry], target_kind):
+                    continue
+                frame = eng.frame(pid, entry, eng.reverse(eng.anchor))
+                samples, (fx, fy, fz), bounds = placement_samples(pid, frame)
+                samples = [(x + fx, y + fy, z + fz) for x, y, z in samples]
+                alone = CollisionField()
+                alone.add(0, samples, piece.body_radius, underpass=piece.underpass)
+                yield samples, bounds, piece, alone, frozenset(
+                    eng.reverse(eng.port_world(pid, port, frame))
+                    for port in range(len(piece.ports))
+                    if port != entry and port not in piece.sealed)
+
+    joiners: list[tuple] = []  # those ways, as far as they have been asked for
+    more_joiners = ways_to_join()
+
+    def joiner_left(number: int, owners: list[tuple[int, object]]) -> int | None:
+        """The first joiner from *number* on that the placements leave room for.
+
+        *owners* names those with a connector the walk could go on from, and its pose:
+        a joiner laid from there is their neighbour, and may touch them. With none left
+        the walk cannot close, whatever else it lays.
+        """
+        while True:
+            if number == len(joiners):
+                joiner = next(more_joiners, None)
+                if joiner is None:
+                    return None
+                joiners.append(joiner)
+            samples, bounds, piece, _alone, cursors = joiners[number]
+            ignore = {anchor_index, *(index for index, pose in owners if pose in cursors)}
+            if not field.near(bounds, piece.body_radius, ignore) or not field.clashes(
+                    samples, piece.body_radius, ignore, underpass=piece.underpass):
+                return number
+            number += 1
+
+    first_joiner = joiner_left(0, [(start_prev, eng.start_cursor), *(
+        (index, pose) for index, _port, pose in stubs)]) if must_join else None
 
     remaining_span = sum(span_of[pid] * n for pid, n in counts.items())
     remaining_turn = sum(turn_of[pid] * n for pid, n in counts.items())
@@ -2612,14 +2531,16 @@ def solve_steps(
             ready.append(candidate)
 
     def dfs(cursor, used: int, slack_used: float, prev_index: int | None,
-            handed: bool, kind: str | None) -> Generator[dict, None, bool]:
+            handed: bool, kind: str | None,
+            joiner: int | None) -> Generator[dict, None, bool]:
         """Depth-first over moves; returns False when global limits say stop.
 
         *prev_index* is the placement owning the connector the walk currently stands
         on -- the last piece placed, or the junction just transited -- which the next
         placement legitimately butts against. *handed* is False only while a
         one-handed loop search has not yet placed a turning move. *kind* is that
-        connector's kind, None where no kind needs checking.
+        connector's kind, None where no kind needs checking. *joiner* is the number of
+        a piece there is still room for at the target, None where none has to join it.
         """
         nonlocal remaining_span, remaining_turn, walk_cut
         if limits is not None:
@@ -2794,7 +2715,7 @@ def solve_steps(
                     steps.append(_Transit(pidx, port, exit_port))
                     keep_going = yield from dfs(
                         out_pose, used, slack_used + joint_gap, pidx, handed,
-                        kinds_of[stub_pid][exit_port] if kinds_matter else None)
+                        kinds_of[stub_pid][exit_port] if kinds_matter else None, joiner)
                     steps.pop()
                     stubs[:] = snapshot
                     if not keep_going:
@@ -2858,10 +2779,7 @@ def solve_steps(
                 continue
             piece = pieces[pid]
             frame = eng.frame(pid, entry, cursor)
-            open_ports = left_open[(pid, entry, exit_port)]
-            if tip_open and not placements:
-                open_ports = open_ports | {entry}
-            base_pts, offset, bounds = placement_samples(pid, frame, open_ports)
+            base_pts, offset, bounds = placement_samples(pid, frame)
             index = len(placements)
             ignore = {prev_index} if prev_index is not None else set()
             # Every free connector can become a later joint, not just the exit
@@ -2874,12 +2792,12 @@ def solve_steps(
                 for port in range(len(piece.ports))
                 if port not in (entry, exit_port) and port not in piece.sealed
             )
+            at_target = any(eng.closes(pose) for pose in free_poses)
             if placements and not (
                 overhang_of[pid] > 0 and overhang_of[placements[anchor_index][0]] > 0
             ):
-                if any(eng.closes(pose) or (
-                    cfg.slop > 0.0 and eng.near_anchor(pose, slack_left) is not None
-                ) for pose in free_poses):
+                if at_target or (cfg.slop > 0.0 and any(
+                        eng.near_anchor(pose, slack_left) is not None for pose in free_poses)):
                     ignore.add(anchor_index)
             for stub_index, _stub_port, stub_pose in stubs:
                 if overhang_of[pid] > 0 and overhang_of[placements[stub_index][0]] > 0:
@@ -2892,6 +2810,18 @@ def solve_steps(
                                underpass=piece.underpass):
                 stats.pruned_collision += 1
                 continue
+            room = None if at_target else joiner  # at the target, it is the joiner itself
+            if room is not None and stats.nodes > _ROOM_NODES:
+                alone = joiners[room][3]
+                if alone.near(bounds, piece.body_radius, _NO_LINKS) and alone.clashes(
+                        [(x + offset[0], y + offset[1], z + offset[2]) for x, y, z in base_pts],
+                        piece.body_radius, _NO_LINKS, underpass=piece.underpass):
+                    room = joiner_left(room, [*((index, pose) for pose in free_poses), *(
+                        (stub_index, pose) for stub_index, _port, pose in stubs)])
+                    if room is None:
+                        field.pop()
+                        stats.pruned_completion += 1
+                        continue
 
             counts[pid] -= 1
             remaining_span -= span_of[pid]
@@ -2908,7 +2838,7 @@ def solve_steps(
 
             keep_going = yield from dfs(next_cursor, used + 1, slack_used, index,
                              handed or chirality[(pid, entry, exit_port)] != 0,
-                             kinds_of[pid][exit_port] if kinds_matter else None)
+                             kinds_of[pid][exit_port] if kinds_matter else None, room)
 
             steps.pop()
             for _ in range(new_stubs):
@@ -2935,6 +2865,8 @@ def solve_steps(
     no_circle = (base is None and not cfg.reversing_loops and not cfg.slop
                  and None not in turns.values()
                  and sum(turn * counts[pid] for pid, turn in turns.items()) < 360)
+    # And no pass runs where no piece of the stock fits at the target.
+    hopeless = no_circle or (must_join and first_joiner is None)
     try:
         # Both modes run IDA*: grow the pieces-needed contour, shortest closures
         # first; each pass finds every closure of up to f_limit pieces. Uninformed
@@ -2949,7 +2881,7 @@ def solve_steps(
             f_limit = total_pieces if cfg.use_all_pieces else max(1, cfg.min_pieces)
         else:
             f_limit = 0 if cfg.min_pieces == 0 else 1
-        while not no_circle:
+        while not hopeless:
             if limits is not None and base is not None:
                 # A raised piece bound still stays within the recursion cap.
                 depth_limit = min(total_pieces, _MAX_SEARCH_DEPTH, limits.max_pieces)
@@ -2960,7 +2892,7 @@ def solve_steps(
                 break
             stats.max_pieces_searched = f_limit
             if not (yield from dfs(eng.start_cursor, 0, 0.0, start_prev, not one_handed,
-                                   start_kind)):
+                                   start_kind, first_joiner)):
                 break
             if limits is None and len(solutions) >= cfg.max_results:
                 break
@@ -2984,7 +2916,7 @@ def solve_steps(
         stats.stop_reason = "node_limit"
     elif limits is None and len(solutions) >= cfg.max_results:
         stats.stop_reason = "result_limit"
-    elif (depth_limit < total_pieces or walk_cut) and not no_circle:
+    elif (depth_limit < total_pieces or walk_cut) and not hopeless:
         stats.stop_reason = "piece_limit"
     else:
         stats.complete = True

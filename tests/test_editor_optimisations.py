@@ -24,12 +24,11 @@ def reference_overlaps(layout):
     for (a, _), (b, _) in layout.links.items():
         neighbours.setdefault(a, set()).add(b)
     fields, result = [], []
-    open_ports = layout.open_ports()
     for i, placement in enumerate(layout):
         # Every cloud of the body against every cloud of each earlier one: its rows,
-        # the discs at its ends that nothing is joined to and a road plate's corner fill.
+        # the discs at its ends or a road plate's corner fill.
         parts = [(list(points), half, bounds_of(list(points)))
-                 for points, half in placement.body_clouds(8.0, open_ports[i])]
+                 for points, half in placement.body_clouds(8.0)]
         arch = placement.piece.underpass
         for j, field in enumerate(fields):
             if j in neighbours.get(i, ()):
@@ -142,9 +141,7 @@ def test_diagnostic_neighbours_and_sample_cache_match(monkeypatch):
     # Warm the shared point-cloud cache, then prove the diagnostic path no longer
     # transforms/reshapes the same routes via the drawing helper.
     for placement in layout:
-        assert placement.body_points(8.0) == tuple(
-            point for line in placement.centrelines(8.0) for point in line
-        )
+        assert placement.body_clouds(8.0) is placement.body_clouds(8.0)
     monkeypatch.setattr(Placement, "centrelines", lambda *_a, **_k: pytest.fail("resampled"))
     assert check_session(Session(history=[layout])) == original
 

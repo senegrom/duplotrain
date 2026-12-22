@@ -16,7 +16,7 @@ from .drive import DriveLimitError, _tongue_choices, drivable_universe, drive
 
 if TYPE_CHECKING:
     from .editor import Session
-    from .layout import Layout
+    from .layout import Layout, Placement
 
 PROJECT_FORMAT = "duplotrain-project/1"
 #: One train run's step budget, in Test train and in every route-analysis run.
@@ -70,6 +70,15 @@ def validate_project(data: object, catalog) -> dict[str, Any]:
     return {"name": name.strip(), "session": session, "preferences": result}
 
 
+def _bodies_overlap(a: Placement, b: Placement) -> bool:
+    """Do the sampled bodies of two placements overlap?"""
+    field = CollisionField(clearance=DEFAULT_CLEARANCE)
+    for pts, half in a.body_clouds(8.0):
+        field.add(0, pts, half, underpass=a.piece.underpass)
+    return any(field.clashes(pts, half, set(), underpass=b.piece.underpass)
+               for pts, half in b.body_clouds(8.0))
+
+
 def check_session(session: Session) -> dict[str, Any]:
     """Report distinct connector, sampled-overlap and stock conditions.
 
@@ -77,8 +86,7 @@ def check_session(session: Session) -> dict[str, Any]:
     incomplete, never a collision-free verdict. Accepted layouts already have
     a 1500-piece bound. Direct neighbours, and pieces whose ends meet exactly,
     touch as a joint does and are exempt; ends that meet but cannot join are a
-    mismatched bridge joint. Past a connector that nothing is joined to or meets,
-    a body reaches as far as a tab (:meth:`PieceType.body_clouds`).
+    mismatched bridge joint.
     """
     layout = session.layout
     opens = [list(end) for end in layout.connectable_ends()]
@@ -86,27 +94,24 @@ def check_session(session: Session) -> dict[str, Any]:
     neighbours: dict[int, set[int]] = {}
     for (a, _), (b, _) in layout.links.items():
         neighbours.setdefault(a, set()).add(b)
-    met: dict[int, set[int]] = {}  # the connectors that meet another without a link
     for a, b in layout.meeting_pairs():
         neighbours.setdefault(a[0], set()).add(b[0])
         neighbours.setdefault(b[0], set()).add(a[0])
-        met.setdefault(a[0], set()).add(a[1])
-        met.setdefault(b[0], set()).add(b[1])
         if not layout._kinds_mate(a, b):
             joints.append({"a": list(a), "b": list(b), "problems": ["mismatched bridge joint"]})
     overlaps = []
     clouds = []
     # Small layouts test every pair. On larger layouts the shared deferred field
     # indexes bounds to shortlist pairs, and the one-piece fields apply the same
-    # narrow-phase predicates in the same pair order.
+    # narrow-phase predicates in the same pair order. Both hold the larger swept
+    # bodies, a single cloud but for a road plate: where two of those meet, the
+    # bodies inside them decide.
     spatial = CollisionField(clearance=DEFAULT_CLEARANCE) if len(layout) >= 128 else None
     complete = True
-    open_ports = layout.open_ports()
     for i, placement in enumerate(layout):
-        # Every cloud of the body is shortlisted for and stored by its own bounds and
-        # radius: a turned road plate's corner fill stands outside the box of its rows.
-        ports = open_ports[i] - met[i] if i in met else open_ports[i]
-        parts = [(pts, half, bounds_of(pts)) for pts, half in placement.body_clouds(8.0, ports)]
+        # Every cloud is shortlisted for and stored by its own bounds and radius: a
+        # turned road plate's corner fill stands outside the box of its rows.
+        parts = [(pts, half, bounds_of(pts)) for pts, half in placement.swept_clouds(8.0)]
         arch = placement.piece.underpass
         candidates = (sorted({j for _pts, half, box in parts
                               for j in spatial.nearby_placements(box, half)})
@@ -115,8 +120,10 @@ def check_session(session: Session) -> dict[str, Any]:
             if j in neighbours.get(i, ()):
                 continue
             cloud = clouds[j]
-            if any(cloud.near(box, half, set()) and cloud.clashes(pts, half, set(), underpass=arch)
-                   for pts, half, box in parts):
+            if any(
+                cloud.near(box, half, set()) and cloud.clashes(pts, half, set(), underpass=arch)
+                for pts, half, box in parts
+            ) and _bodies_overlap(layout.placements[j], placement):
                 overlaps.append([j, i])
                 if len(overlaps) >= 200:
                     complete = False

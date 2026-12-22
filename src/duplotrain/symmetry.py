@@ -7,7 +7,9 @@ routes. Unknown segment implementations conservatively keep distinct frames.
 
 from __future__ import annotations
 
-from .geometry import HEADING_STEPS, Pose, cos_sin
+from functools import lru_cache
+
+from .geometry import HEADING_STEPS, ORIGIN, Pose, cos_sin
 from .pieces import Arc, PieceType, Ramp, Straight
 
 
@@ -66,3 +68,19 @@ def placement_key(piece: PieceType, frame: Pose, mirror: bool = False) -> tuple:
                      for i, port in enumerate(ports))),
         tuple(sorted(paths)), routes,
     )
+
+
+@lru_cache(maxsize=128)
+def distinct_entries(piece: PieceType) -> tuple[int, ...]:
+    """Entry ports giving geometrically distinct placements against a fixed end."""
+    seen: set = set()
+    entries: list[int] = []
+    for entry in range(len(piece.ports)):
+        if entry in piece.sealed:
+            continue
+        signature = placement_key(piece, piece.frame_for(entry, ORIGIN))
+        if signature in seen:
+            continue
+        seen.add(signature)
+        entries.append(entry)
+    return tuple(entries)

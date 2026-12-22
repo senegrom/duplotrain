@@ -116,20 +116,26 @@ def test_level_crossing_reports_its_plate_footprint(catalog):
     assert (round(width), round(height)) == (160, 160)
 
 
+def inner(line, depth=16.0):
+    """The samples of *line* no nearer than *depth* along it to either of its ends."""
+    runs = [0.0]
+    for (x0, y0, _z0), (x1, y1, _z1) in zip(line, line[1:], strict=False):
+        runs.append(runs[-1] + math.hypot(x1 - x0, y1 - y0))
+    return tuple(point for run, point in zip(runs, line, strict=True)
+                 if depth <= run <= runs[-1] - depth)
+
+
 def test_track_is_sampled_along_its_centreline_and_a_road_plate_across_its_width(catalog):
     # Track is its centreline swept by a disc of half its width: every piece but the
-    # level crossing is sampled exactly there, as its drawing is, up to a sealed face
-    # (a buffer's bumper, an off-ramp's foot), which nothing ever joins.
+    # level crossing is sampled where its drawing is, but for 16 mm at each end, where
+    # such a disc would reach farther past the end than the body does.
     for piece in catalog.values():
-        centreline = tuple(point for line in piece.all_centrelines(8.0) for point in line)
+        lines = piece.all_centrelines(8.0)
         if piece.end_overhang:
-            assert piece.id == "level_crossing" and piece.body_points(8.0) != centreline
-        elif piece.sealed:
-            assert piece.id in ("buffer", "offramp")
-            assert piece.body_points(8.0) == centreline[:-2]
-            assert piece.body_radius == piece.width / 2
+            assert piece.id == "level_crossing" and piece.body_points(8.0) != sum(
+                map(tuple, lines), ())
         else:
-            assert piece.body_points(8.0) == centreline
+            assert piece.body_points(8.0) == sum(map(inner, lines), ())
             assert piece.body_radius == piece.width / 2
     # The plate's discs have its overhang for their radius, in nine rows across it:
     # together they end where the plate does, 16 mm past each connector and 80 mm to
@@ -152,9 +158,9 @@ def test_track_is_sampled_along_its_centreline_and_a_road_plate_across_its_width
     # than a piece's paths are allowed to.
     for overhang in (4, 6, 8, 80, 200):
         other = replace(plate, end_overhang=float(overhang))
-        assert other.body_radius == 80 and other.body_points(8.0) == tuple(
-            point for line in other.all_centrelines(8.0) for point in line)
-        assert len(other.body_clouds(8.0)) == 1
+        (centreline,) = other.all_centrelines(8.0)
+        assert other.body_radius == 80 and set(other.body_points(8.0)) <= set(centreline)
+        assert len(other.body_clouds(8.0)) == (2 if overhang < 80 else 1)
     assert replace(plate, end_overhang=10.0).body_radius == 10
     assert replace(plate, width=100.0, end_overhang=7.0).body_radius == 50  # under 8 mm
     narrow = replace(plate, width=144.0, end_overhang=8.0)  # eighteen discs wide
@@ -211,16 +217,13 @@ def test_a_road_plates_corners_are_filled_with_small_discs(catalog):
     assert {z for _x, _y, z in corners} == {0.0}
     assert {(abs(x - 64), abs(y)) for x, y, _z in corners} == {(76, 76), (72, 76), (76, 72)}
     assert (-12.0, -76.0, 0.0) in corners and (136.0, 76.0, 0.0) in corners
-    for piece in catalog.values():
-        if not piece.end_overhang and not piece.sealed:
-            assert piece.body_clouds(8.0) == ((piece.body_points(8.0), piece.width / 2),)
     # An audit takes a placement's body as its clouds of discs, each with its radius.
     chain = build_chain([(catalog["straight"], 0, 1), (plate, 0, 1)])
     straight, crossing = chain.placements
-    assert straight.body_clouds(8.0) == ((straight.body_points(8.0), 32.0),)
-    (rows, radius), (fill, small) = crossing.body_clouds(8.0)
-    assert rows == crossing.body_points(8.0) and (radius, small) == (16, 4)
-    assert fill == tuple((x + 128, y, z) for x, y, z in corners)
+    assert straight.body_clouds(8.0) == catalog["straight"].body_clouds(8.0)
+    assert crossing.body_clouds(8.0) == tuple(
+        (tuple((x + 128, y, z) for x, y, z in points), reach)
+        for points, reach in ((rows, 16), (corners, 4)))
     # Round a bend the fill follows the ends: a quarter turn's far end faces up the page.
     bend = parse_piece({"id": "bend", "width": 96, "end_overhang": 16, "paths": [
         {"segments": [{"type": "arc", "radius": 256, "degrees": 90}]}]})
@@ -291,8 +294,11 @@ def test_track_that_lays_one_road_plate_on_another_corner_overlaps(catalog, betw
     base = build_chain([step[c] for c in "X" + between[:4]])
     audit = _OverlapAudit(base, 120, 8)
     clear = build_chain([step[c] for c in "X" + between[:4] + "XSS"])
+    held = sum(len(placement.swept_clouds(8.0)) for placement in base)
     for layout, verdict in ((clear, False), (chain, True), (clear, False), (chain, True)):
         assert audit.overlaps(layout) is verdict
+        assert len(audit.field._clouds) == held + sum(
+            len(placement.swept_clouds(8.0)) for placement, _links in audit.pushed)
     assert _solution_overlaps(chain, last, 120, 8)  # the second plate alone is new
 
 
@@ -318,128 +324,101 @@ def test_a_narrow_overhanging_body_refuses_nothing_its_centreline_accepted():
         assert not _solution_overlaps(layout, 0, 120, 8)
 
 
-def test_past_an_end_nothing_is_joined_to_a_body_reaches_as_far_as_its_tab(catalog):
-    # A disc of half the width reaches as far past an end as to each side. Past a
-    # joined end that is the neighbour's floor; past any other only the connector's
-    # tab lies there, 16 mm of it. The discs within that much less than their radius
-    # of such an end go, and a row of discs of the tab's reach stands at each of them.
+def test_past_its_ends_a_body_reaches_a_stud_and_no_more(catalog):
+    # A disc of half the width reaches as far past an end as to each side. Past a joined
+    # end that is the neighbour's floor, past any other only the connector's tab lies
+    # there. So the discs nearer to an end than they reach too far go, and a row of discs
+    # of the allowed 16 mm stands at each of them, joined or not.
     from duplotrain.pieces import TAB_REACH
 
-    def ends(piece, ports=frozenset()):
-        # The discs at a piece's ends nothing is joined to, (centres, radius): the cloud
-        # after its first, if it has one.
-        body, *others = piece.body_clouds(8.0, ports)
-        assert body == (piece.body_points(8.0, ports), piece.body_radius) and len(others) < 2
+    def ends(piece):
+        # The discs at a piece's ends, (centres, radius): the cloud after its first.
+        body, *others = piece.body_clouds(8.0)
+        assert body == (piece.body_points(8.0), piece.body_radius) and len(others) < 2
         return others[0] if others else None
 
     straight, curve, switch = catalog["straight"], catalog["curve"], catalog["switch"]
-    centreline = tuple(point for line in straight.all_centrelines(8.0) for point in line)
+    (centreline,) = map(tuple, straight.all_centrelines(8.0))
     assert TAB_REACH == 16
-    assert straight.body_points(8.0) == straight.body_points(8.0, frozenset()) == centreline
-    assert ends(straight) is None
-    far = frozenset({1})
-    assert straight.body_points(8.0, far) == centreline[:15]  # the samples at 120 and 128 mm go
-    assert ends(straight, far) == (
-        tuple((x, y, 0.0) for x in (120.0, 128.0) for y in (-16.0, 0.0, 16.0)), 16.0)
-    both = frozenset({0, 1})
-    assert straight.body_points(8.0, both) == centreline[2:15]
-    assert {x for x, _y, _z in ends(straight, both)[0]} == {0.0, 8.0, 120.0, 128.0}
+    assert straight.body_points(8.0) == centreline[2:15]  # those at 0, 8, 120 and 128 mm go
+    assert ends(straight) == (
+        tuple((x, y, 0.0) for x in (0.0, 8.0, 120.0, 128.0) for y in (-16.0, 0.0, 16.0)), 16.0)
     # Round a bend the rows stand across the track: a curve's eighteen samples lie 7.9 mm
-    # apart, three of them nearer than 16 mm along it to its far end.
-    bend = tuple(point for line in curve.all_centrelines(8.0) for point in line)
-    assert curve.body_points(8.0, far) == bend[:15] and curve.body_points(8.0, both) == bend[3:15]
-    rows, radius = ends(curve, far)
-    assert radius == 16 and len(rows) == 9
+    # apart, three of them nearer than 16 mm along it to either end.
+    (bend,) = map(tuple, curve.all_centrelines(8.0))
+    assert curve.body_points(8.0) == bend[3:15]
+    rows, radius = ends(curve)
+    assert radius == 16 and len(rows) == 2 * 9
     for index, (x, y, _z) in enumerate(rows):
-        cx, cy, _cz = bend[15 + index // 3]
+        cx, cy, _cz = (bend[:3] + bend[15:])[index // 3]
         assert math.hypot(x - cx, y - cy) == pytest.approx((16, 0, 16)[index % 3])
-    assert [round(math.hypot(x, y - 256), 6) for x, y, _z in rows[6:]] == [272, 256, 240]
+    assert [round(math.hypot(x, y - 256), 6) for x, y, _z in rows[-3:]] == [272, 256, 240]
     # A switch's two routes begin at its stem and end at a branch each.
     left, right = (tuple(line) for line in switch.all_centrelines(8.0))
-    assert switch.body_points(8.0, frozenset({1})) == left[:15] + right
-    assert switch.body_points(8.0, frozenset({2})) == left + right[:15]
-    assert switch.body_points(8.0, frozenset({0})) == left[3:] + right[3:]
-    assert len(ends(switch, frozenset({0, 1, 2}))[0]) == 4 * 9
-    # Whichever way round a piece's routes are listed, each names its own path's ends.
-    turned = replace(switch, routes=switch.routes[::-1])
-    assert turned.body_clouds(8.0, frozenset({1})) == switch.body_clouds(8.0, frozenset({1}))
-    # A sealed face is joined to nothing, whoever asks: a buffer's bumper.
+    assert switch.body_points(8.0) == left[3:15] + right[3:15]
+    assert len(ends(switch)[0]) == 4 * 9
+    # A buffer's bumper is an end like any other.
     buffer = catalog["buffer"]
-    line = tuple(buffer.all_centrelines(8.0)[0])
-    assert buffer.body_points(8.0) == line[:7]
-    assert buffer.body_points(8.0, frozenset({0})) == line[2:7]
-    assert ends(buffer) == (
-        tuple((x, y, 0.0) for x in (56.0, 64.0) for y in (-16.0, 0.0, 16.0)), 16.0)
-    # A road plate ends where it does already, and so does a body no wider than two tabs.
+    assert buffer.body_points(8.0) == tuple(buffer.all_centrelines(8.0)[0])[2:7]
+    assert {x for x, _y, _z in ends(buffer)[0]} == {0.0, 8.0, 56.0, 64.0}
+    # A road plate ends where it does already, and so does a body no wider than two studs.
     plate = catalog["level_crossing"]
-    assert plate.body_clouds(8.0, both) == plate.body_clouds(8.0)
+    assert [reach for _points, reach in plate.body_clouds(8.0)] == [16, 4]
     narrow = replace(straight, width=32.0)
-    assert narrow.body_clouds(8.0, both) == ((centreline, 16.0),)
+    assert narrow.body_clouds(8.0) == ((centreline, 16.0),)
     # A body's own overhang counts where it is the longer: track 100 mm wide with a kerb of
-    # 4 mm reaches a tab's 16 mm, one that is 400 mm wide with 20 mm of kerb those 20 mm.
+    # 4 mm reaches 16 mm, one that is 400 mm wide with 20 mm of kerb those 20 mm.
     kerbed = replace(straight, width=100.0, end_overhang=4.0)
-    rows, radius = ends(kerbed, far)
-    assert radius == 16 and kerbed.body_points(8.0, far) == centreline[:12]
+    rows, radius = ends(kerbed)
+    assert radius == 16 and kerbed.body_points(8.0) == inner(centreline, 50 - 16)
     assert sorted({y for _x, y, _z in rows}) == pytest.approx([-34, -20.4, -6.8, 6.8, 20.4, 34])
     broad = replace(straight, width=400.0, end_overhang=20.0)
-    assert broad.body_radius == 200 and ends(broad, far)[1] == 20
-    # Its discs go from where they reach past the end by more than that overhang: of a
+    assert broad.body_radius == 200 and ends(broad)[1] == 20
+    # Its discs go from where they reach past an end by more than that overhang: of a
     # body 500 mm wide and 512 mm long, with 24 mm of kerb, the samples nearer than 226 mm.
     long = replace(parse_piece({"id": "long", "width": 500, "paths": [
         {"segments": [{"type": "straight", "run": 512}]}]}), end_overhang=24.0)
-    rows, radius = ends(long, far)
+    rows, radius = ends(long)
     assert long.body_radius == 250 and radius == 24
-    assert [x for x, _y, _z in long.body_points(8.0, far)] == [8.0 * i for i in range(36)]
-    assert len(rows) == 29 * 20  # rows no farther apart than 24 mm
-    # A path too short to keep a sample with both its ends free keeps the one in its
-    # middle, and keeps it with one of them joined: its body grows with every joint.
+    assert [x for x, _y, _z in long.body_points(8.0)] == [8.0 * i for i in range(29, 36)]
+    assert len(rows) == 2 * 29 * 20  # rows no farther apart than 24 mm
+    # A path too short to keep a sample keeps the one in its middle, and so does a path
+    # its width makes too short: 128 mm of track 200 mm wide.
     stub = parse_piece({"id": "stub", "width": 64, "paths": [
         {"segments": [{"type": "straight", "run": 16}]}]})
-    assert stub.body_points(8.0, both) == ((8.0, 0.0, 0.0),)
-    assert {x for x, _y, _z in ends(stub, both)[0]} == {0.0, 16.0}
-    assert stub.body_points(8.0, far) == ((0.0, 0.0, 0.0), (8.0, 0.0, 0.0))
-    assert {x for x, _y, _z in ends(stub, far)[0]} == {16.0}
-    assert stub.body_points(8.0, frozenset({0})) == ((8.0, 0.0, 0.0), (16.0, 0.0, 0.0))
-    # So does a path its width makes too short: 128 mm of track 200 mm wide.
+    assert stub.body_points(8.0) == ((8.0, 0.0, 0.0),)
+    assert {x for x, _y, _z in ends(stub)[0]} == {0.0, 16.0}
     squat = replace(straight, width=200.0)
-    assert [x for x, _y, _z in squat.body_points(8.0, both)] == [64.0]
-    assert [x for x, _y, _z in squat.body_points(8.0, far)] == [0, 8, 16, 24, 32, 40, 64]
-    # With an end more joined a body holds all it held: every disc of the body with more
-    # ends free lies inside a disc, of the same height, of the one with fewer.
-    cap = replace(parse_piece({"id": "cap", "width": 120, "paths": [
-        {"segments": [{"type": "straight", "run": 48}]}]}), sealed=frozenset({1}))
-    for piece in (*catalog.values(), stub, squat, cap, kerbed, narrow):
-        masks = range(1 << len(piece.ports))
-        bodies = {mask: piece.body_clouds(8.0, frozenset(
-            port for port in range(len(piece.ports)) if mask >> port & 1)) for mask in masks}
-        for more in masks:
-            for fewer in masks:
-                if more & fewer != fewer:
-                    continue
-                for points, small in bodies[more]:
-                    for x, y, z in points:
-                        assert any(
-                            z == oz and math.hypot(x - ox, y - oy) + small <= big + 1e-9
-                            for others, big in bodies[fewer] for ox, oy, oz in others
-                        ), (piece.id, more, fewer)
-    # Nothing is claimed that was not: every disc lies inside one of the same height that
-    # the body has with all its ends joined, whichever ends are not.
-    for piece in catalog.values():
-        joined = [(point, piece.width / 2) for line in piece.all_centrelines(8.0) for point in line]
-        if piece.end_overhang:
-            joined = [(point, piece.body_radius) for point in piece.body_points(8.0)]
-        for mask in range(1 << len(piece.ports)):
-            free = frozenset(port for port in range(len(piece.ports)) if mask >> port & 1)
-            clouds = piece.body_clouds(8.0, free)
-            assert clouds[0] == (piece.body_points(8.0, free), piece.body_radius)
-            assert clouds[0][0], (piece.id, sorted(free))
-            if not piece.end_overhang:  # discs of a tab's reach wherever an end is free
-                assert [small for _points, small in clouds[1:]] == [16.0] * bool(
-                    free | piece.sealed)
-            for points, radius in clouds[:1] if piece.end_overhang else clouds:
-                for x, y, z in points:
-                    assert any(z == oz and math.hypot(x - ox, y - oy) + radius <= big + 1e-9
-                               for (ox, oy, oz), big in joined), (piece.id, sorted(free))
+    assert [x for x, _y, _z in squat.body_points(8.0)] == [64.0]
+
+
+def test_the_swept_body_holds_every_disc_of_the_body(catalog):
+    # An audit tests the larger body first, the centreline's discs of half the width in
+    # one cloud, and takes a layout clear of it for clear: every disc of the body must
+    # lie inside one of its discs, at the same height.
+    straight = catalog["straight"]
+    short = {"type": "straight", "run": 16}
+    odd = [parse_piece({"id": "stub", "width": 64, "paths": [{"segments": [short]}]}),
+           parse_piece({"id": "bent", "width": 96, "paths": [{"segments": [
+               short, {"type": "arc", "radius": 64, "degrees": -90},
+               {"type": "ramp", "run": 40, "rise": 24}]}]}),
+           *(replace(straight, width=w, end_overhang=o)
+             for w, o in ((200.0, 0.0), (100.0, 4.0), (400.0, 20.0), (32.0, 0.0), (160.0, 80.0)))]
+    for piece in (*catalog.values(), *odd):
+        swept = piece.swept_clouds(8.0)
+        if piece.body_radius < piece.width / 2:  # a road plate's rows are its body
+            assert swept == piece.body_clouds(8.0)
+            continue
+        assert swept == ((sum(map(tuple, piece.all_centrelines(8.0)), ()), piece.width / 2),)
+        for points, small in piece.body_clouds(8.0):
+            for x, y, z in points:
+                assert any(z == oz and math.hypot(x - ox, y - oy) + small <= piece.width / 2 + 1e-9
+                           for ox, oy, oz in swept[0][0]), piece.id
+    # A placement's is the piece's, moved with it.
+    placed = Placement(catalog["switch"], Pose.make(x=300, y=-40, z=57, heading=6))
+    ((points, radius),) = placed.swept_clouds(8.0)
+    assert radius == 32 and points == tuple(
+        point for line in placed.centrelines(8.0) for point in line)
 
 
 @pytest.mark.parametrize("pose, overlap", [
@@ -460,7 +439,7 @@ def test_past_an_end_nothing_is_joined_to_a_body_reaches_as_far_as_its_tab(catal
     # Past a corner of the end, on the diagonal: the half disc reached there.
     (Pose.make(x=128 + 40, y=40, heading=3), False),
 ])
-def test_track_may_pass_a_free_end_beyond_the_reach_of_its_tab(catalog, pose, overlap):
+def test_track_may_pass_an_end_beyond_the_reach_of_its_tab(catalog, pose, overlap):
     from duplotrain.solver import _OverlapAudit, _solution_overlaps
 
     straight = catalog["straight"]
@@ -484,7 +463,6 @@ def test_a_buffers_bumper_and_a_free_branch_claim_a_tabs_reach_too(catalog, gap,
     # A buffer's sealed face, 64 mm from its connector.
     capped, _ = Layout().with_piece(catalog["buffer"], ORIGIN)
     capped, _ = capped.with_piece(straight, Pose.make(x=64 + 32 + gap, y=-64, heading=6))
-    assert capped.open_ports() == (frozenset({0}), frozenset({0, 1}))  # its connector, no face
     assert _solution_overlaps(capped, 0, 120, 8) is overlap
     assert check_session(Session(history=[capped]))["overlaps"] == ([[0, 1]] if overlap else [])
     # A switch's left branch, whose end faces 30 degrees up from the stem's line.
@@ -494,93 +472,39 @@ def test_a_buffers_bumper_and_a_free_branch_claim_a_tabs_reach_too(catalog, gap,
     assert _solution_overlaps(branch, 0, 120, 8) is overlap
 
 
-def test_a_joined_end_claims_what_it_did_and_the_audit_over_a_base_knows_which_are(catalog):
-    # Past a joined end the half disc is the neighbour's floor, and stays claimed: with a
-    # narrower neighbour it still reaches beside it. A base's free end that a candidate
-    # joins is such an end, in the audit that holds the base as in the one that does not.
+def test_a_joined_end_claims_what_a_free_one_does(catalog):
+    # Past a joined end lies the neighbour, which claims its own floor: with a narrower one
+    # there, track may lie beside it as near as beside that piece alone, whatever joins it.
     from duplotrain.solver import _OverlapAudit, _solution_overlaps
 
     wide = replace(catalog["straight"], id="wide", width=100.0)
     thin = replace(catalog["straight"], id="thin", width=32.0)
     straight = catalog["straight"]
-    beside = Pose.make(x=164, y=60)  # 36 mm past the wide piece's end, beside the thin one
-    base, _ = Layout().with_piece(wide, ORIGIN)
-    alone, _ = base.with_piece(straight, beside)
-    joined, _ = base.attach(thin, 0, (0, 1))
-    joined, _ = joined.with_piece(straight, beside)
-    assert _solution_overlaps(alone, 0, 120, 8) is False
-    assert _solution_overlaps(joined, 0, 120, 8) is True
-    assert _solution_overlaps(joined, 1, 120, 8) is True
-    audit = _OverlapAudit(base, 120, 8)
-    for layout, verdict in ((alone, False), (joined, True), (alone, False), (joined, True),
-                            (joined, True), (alone, False), (alone, False)):
-        assert audit.overlaps(layout) is verdict
     pieces = {**catalog, "wide": wide, "thin": thin}
-    assert check_session(Session(catalog=pieces, history=[alone]))["overlaps"] == []
-    assert check_session(Session(catalog=pieces, history=[joined]))["overlaps"] == [[0, 2]]
-    # Check layout takes two ends that meet for neighbours, linked or not: such an end
-    # is as good as joined there, where an audit of links sees two pieces overlap.
-    met, _ = base.with_piece(thin, Pose.make(x=128))
-    met, _ = met.with_piece(straight, beside)
-    assert not met.links and met.meeting_pairs() == [((0, 1), (1, 0))]
-    assert check_session(Session(catalog=pieces, history=[met]))["overlaps"] == [[0, 2]]
-    assert _solution_overlaps(met, 0, 120, 8) is True
-    # Whichever of the two that meet comes first, and in a layout large enough for
-    # Check layout to shortlist its pairs by an index.
-    turned = Layout((met.placements[1], met.placements[0], met.placements[2]))
-    assert check_session(Session(catalog=pieces, history=[turned]))["overlaps"] == [[1, 2]]
-    far = tuple(Placement(straight, Pose.make(-900 * i, -5000)) for i in range(1, 128))
-    assert check_session(Session(catalog=pieces, history=[Layout(met.placements + far)]))[
-        "overlaps"] == [[0, 2]]
-    # The piece beside it in the base as well, and only the thin one added: the wide
-    # piece is audited again with the body it then has, though both are the base's.
-    beside_too, _ = base.with_piece(straight, beside)
-    grown, _ = beside_too.attach(thin, 0, (0, 1))
-    assert _solution_overlaps(beside_too, 0, 120, 8) is False
-    assert _solution_overlaps(grown, 2, 120, 8) is _solution_overlaps(grown, 0, 120, 8) is True
-    over_both = _OverlapAudit(beside_too, 120, 8)
-    assert over_both.overlaps(grown) is True and over_both.overlaps(beside_too) is False
-    assert over_both.overlaps(grown) is True
-    # Two of the base's own ends that a layout joins are the base's business, and so is
-    # the overlap their joint brings: over the three that meet, the layout that joins the
-    # two ends and adds a piece to the one beside is audited standalone, over the base as
-    # the layout joins it, and the audit that holds the base keeps what it held.
-    onward, _ = met.attach(straight, 0, (2, 1))
-    joint, _ = met.join((0, 1), (1, 0)).attach(straight, 0, (2, 1))
-    over_met = _OverlapAudit(met, 120, 8)
-    for layout in (onward, joint, onward, joint):
-        assert _solution_overlaps(layout, 3, 120, 8) is False
-        assert over_met.overlaps(layout) is False
-        assert [entry[0] for entry in over_met.pushed] == [2, 3]
-    assert _solution_overlaps(onward, 0, 120, 8) is _solution_overlaps(joint, 0, 120, 8) is True
-    # The same end joined by a candidate whose third piece keeps clear, between two that
-    # do not: the body the base's placement has in each layout is the one that counts.
-    other, _ = base.attach(thin, 0, (0, 1))
-    other, _ = other.with_piece(straight, Pose.make(x=164, y=200))
-    assert audit.overlaps(other) is False and audit.overlaps(joined) is True
-    assert audit.overlaps(other) is False
-    # And with the base's other end joined, its far end reaches as far as a tab again,
-    # whatever the audit still holds of the candidate before.
-    near, _ = base.attach(thin, 1, (0, 0))
-    near, _ = near.with_piece(straight, beside)
-    assert [sorted(ports) for ports in near.open_ports()] == [[1], [0], [0, 1]]
-    assert _solution_overlaps(near, 0, 120, 8) is _solution_overlaps(near, 1, 120, 8) is False
-    for layout, verdict in ((near, False), (joined, True), (near, False), (other, False),
-                            (near, False), (alone, False), (joined, True)):
-        assert audit.overlaps(layout) is verdict
-    # Both ends joined: the base's piece lies in the field once more, not twice.
-    both_ends, _ = near.attach(thin, 0, (0, 1))
-    assert audit.overlaps(both_ends) is _solution_overlaps(both_ends, 1, 120, 8) is True
-    assert [entry[0] for entry in audit.pushed if entry[0] == 0] == [0]
+    base, _ = Layout().with_piece(wide, ORIGIN)
+    audit = _OverlapAudit(base, 120, 8)
+    for beside, overlap in (
+            (Pose.make(x=164, y=60), False),  # 36 mm past the wide piece's end, beside the thin
+            (Pose.make(x=164, y=47), False), (Pose.make(x=164, y=45), True),
+            # Across the track, 15 or 13 mm in front of the wide piece's end, and clear of the thin.
+            (Pose.make(x=128 + 32 + 15, y=40, heading=6), False),
+            (Pose.make(x=128 + 32 + 13, y=40, heading=6), True)):
+        joined, _ = base.attach(thin, 0, (0, 1))
+        joined, _ = joined.with_piece(straight, beside)
+        # Two ends that meet without a link are neighbours to Check layout as joined ones are.
+        met, _ = base.with_piece(thin, Pose.make(x=128))
+        met, _ = met.with_piece(straight, beside)
+        assert not met.links and met.meeting_pairs() == [((0, 1), (1, 0))]
+        verdicts = [_solution_overlaps(joined, 0, 120, 8), _solution_overlaps(joined, 1, 120, 8),
+                    audit.overlaps(joined), audit.overlaps(joined)]
+        verdicts += [bool(check_session(Session(catalog=pieces, history=[layout]))["overlaps"])
+                     for layout in (joined, met)]
+        assert verdicts == [overlap] * 6, beside
+        assert _solution_overlaps(met, 0, 120, 8) is True  # to an audit of links they overlap
 
 
 @pytest.mark.parametrize("width, run", [(64, 16), (200, 128)])
-def test_a_piece_too_short_to_keep_its_discs_is_audited_alike_however_it_is_held(
-        catalog, width, run):
-    # Such a piece keeps the disc at its middle whichever of its ends are free, so that
-    # joining an end only adds to its body. The audit that holds it loose, as its base,
-    # and adds it again once an end is joined then gives the verdict of the audit that
-    # takes the layout as it is, and track that is clear of it joined is clear of it loose.
+def test_a_piece_too_short_to_keep_its_discs_claims_the_same_joined_or_not(catalog, width, run):
     from duplotrain.solver import _OverlapAudit, _solution_overlaps
 
     straight = catalog["straight"]
@@ -594,14 +518,11 @@ def test_a_piece_too_short_to_keep_its_discs_is_audited_alike_however_it_is_held
         loose, _ = base.with_piece(straight, across)
         joined, _ = base.attach(straight, 0, (0, 0))
         joined, _ = joined.with_piece(straight, across)
-        verdicts = []
-        for layout in (loose, joined, loose):
-            verdicts.append(_solution_overlaps(layout, 1, 120, 8))
-            assert _solution_overlaps(layout, 0, 120, 8) is verdicts[-1]
-            assert audit.overlaps(layout) is verdicts[-1]
-            assert _OverlapAudit(base, 120, 8).overlaps(layout) is verdicts[-1]
-        assert verdicts[1] or not verdicts[0]
-        seen.update(verdicts)
+        verdicts = {check(layout) for layout in (loose, joined, loose) for check in (
+            lambda layout: _solution_overlaps(layout, 0, 120, 8),
+            lambda layout: _solution_overlaps(layout, 1, 120, 8), audit.overlaps)}
+        assert len(verdicts) == 1, past
+        seen |= verdicts
     assert seen == {False, True}
 
 

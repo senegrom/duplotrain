@@ -440,67 +440,62 @@ class PieceType:
     def body_radius(self) -> float:
         """Radius of the discs the piece's body is sampled with in overlap checks.
 
-        Track is its centreline swept by a disc of half its width, which reaches as
-        far past each end as to each side. A body that overhangs its connectors by
-        less than that, the level crossing's road plate, would so claim floor
-        beyond its own ends: its discs have the overhang for their radius, unless
+        Track is its centreline swept by a disc of half its width, cut short at its
+        ends (:meth:`body_points`). A body that overhangs its connectors by less than
+        that, the level crossing's road plate, takes smaller discs in rows across it,
+        which end where it does: they have the overhang for their radius, unless
         that is under ``_MIN_BODY_RADIUS`` or the body more than ``_MAX_BODY_WIDTH``
         of them wide.
         """
         return _body_radius(self.width, self.end_overhang)
 
-    def _free_ends(self, open_ports: frozenset[int]) -> tuple[tuple[bool, bool], ...]:
-        """Per path, whether nothing is joined at its start and at its end: at the
-        *open_ports*, and at a sealed face, which nothing ever joins."""
-        free = self.sealed | open_ports
-        if not free:
-            return ()
-        ends = [(False, False)] * len(self.paths)
-        for route in self.routes:
-            ends[route.path_index] = (route.port_a in free, route.port_b in free)
-        return tuple(ends)
-
-    def body_points(
-        self, spacing: float = 8.0, open_ports: frozenset[int] = frozenset()
-    ) -> tuple[tuple[float, float, float], ...]:
+    def body_points(self, spacing: float = 8.0) -> tuple[tuple[float, float, float], ...]:
         """Centres of those discs, in the piece's own frame.
 
-        The sampled centrelines; for a body sampled with its overhang, rows of them
-        across its width, so that the discs end where the body does on every side.
-        Past a joined end the half disc lies on the neighbour's floor. Past an end
-        nothing is joined to, an open connector among *open_ports* or a sealed face,
-        the body reaches ``TAB_REACH``, or its own overhang where that is longer: the
-        centreline's samples whose discs would reach farther, those nearer along the
-        track to that end than the two radii differ, are left out here, and
-        :meth:`body_clouds` has smaller discs there.
-        The sample nearest a path's middle always stays. With more of its ends
-        joined a body holds all it held with fewer.
+        The sampled centrelines, but for the samples near an end: past its ends the
+        body reaches ``TAB_REACH``, or its own overhang where that is longer, and a
+        disc of half the width would reach farther. The samples nearer along the
+        track to an end than the two radii differ are left out here, and
+        :meth:`body_clouds` has smaller discs there; the one nearest a path's middle
+        always stays. A body sampled with its overhang has rows of samples across its
+        width, so that the discs end where the body does on every side.
         """
-        return _body_points(self.paths, self.width, self.end_overhang, spacing,
-                            self._free_ends(open_ports))
+        return _body_points(self.paths, self.width, self.end_overhang, spacing)
 
     def body_clouds(
-        self, spacing: float = 8.0, open_ports: frozenset[int] = frozenset()
+        self, spacing: float = 8.0
     ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
         """Every disc of the body, as clouds of ``(centres, radius)`` in the piece's
-        own frame: :meth:`body_points`, and after them the discs at the ends nothing
-        is joined to or, for a body sampled with its overhang, the fill of its corners.
+        own frame: :meth:`body_points`, and after them the smaller discs at its ends
+        or, for a body sampled with its overhang, the fill of its corners.
 
         At each sample that :meth:`body_points` leaves out stands a row of discs
-        across the track, their radius the reach the body has past that end, no
-        farther apart than it and each inside the disc the sample had.
+        across the track, their radius the reach the body has past its ends, no
+        farther apart than it and each inside the disc the sample would have.
 
         Rows of discs leave each corner of a body sampled with its overhang round
         by 0.41 of their radius, which two such bodies could share. Three discs of
         a quarter of the radius fill it, inside the body: one in the corner and one
         along each edge from it.
 
-        An overlap audit checks every cloud. A search prunes with the first, and
-        of the track it starts from with the discs at open ends as well: what is
-        left, it leaves to its final audit.
+        The body is the piece's own, whatever is joined to it: past a joined end lies
+        the neighbour's. An overlap audit checks every cloud. A search prunes with the
+        first of a piece it lays, over every cloud of the track it starts from; the
+        rest it leaves to its final audit.
         """
-        return _body_clouds(self.paths, self.width, self.end_overhang, spacing,
-                            self._free_ends(open_ports))
+        return _body_clouds(self.paths, self.width, self.end_overhang, spacing)
+
+    def swept_clouds(
+        self, spacing: float = 8.0
+    ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+        """A larger body in fewer clouds: the centreline swept by a disc of half the
+        width, which reaches that far past each end as well.
+
+        Every disc of :meth:`body_clouds` lies inside one of these at its height, so
+        track clear of this body is clear of the piece: an audit asks for the body
+        itself only where this one is met. A body sampled with its overhang is its own.
+        """
+        return _swept_clouds(self.paths, self.width, self.end_overhang, spacing)
 
 
 def _lowest(values: Iterable[Alg]) -> Alg | None:
@@ -555,51 +550,47 @@ def _body_radius(width: float, end_overhang: float) -> float:
     return end_overhang if rows else width / 2
 
 
-#: How far track claims the floor past an end nothing is joined to, mm: one stud, not the
-#: half of its width. A connector's jigsaw tab is 12.8 mm long (LDraw part 6377), and a
-#: buffer's bumper has none, so this errs on the side of refusing.
+#: How far track claims the floor past its ends, mm: one stud, not the half of its width.
+#: A connector's jigsaw tab is 12.8 mm long (LDraw part 6377), and a buffer's bumper has
+#: none, so this errs on the side of refusing.
 TAB_REACH = 16.0
 
 
 @lru_cache(maxsize=256)
 def _cut_samples(
-    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float,
-    free: tuple[tuple[bool, bool], ...],
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
 ) -> tuple[tuple[int, ...], ...]:
-    """Per path, the samples whose discs reach too far past an end nothing is joined to.
+    """Per path, the samples whose discs would reach too far past one of its ends.
 
-    *free* says of each path whether its start and its end are such ends. A disc of
-    the body's radius reaches the allowed ``max(TAB_REACH, end_overhang)`` past an
-    end once its centre lies the difference of the two back along the track. The
-    sample nearest a path's middle always stays, which only a path too short to keep
-    another would lose: every path has a disc for a search to prune with, and a body
-    with an end more joined contains the one with it free.
+    A disc of the body's radius reaches the allowed ``max(TAB_REACH, end_overhang)``
+    past an end once its centre lies the difference of the two back along the track.
+    The sample nearest a path's middle always stays, which only a path too short to
+    keep another would lose: every path has a disc for a search to prune with.
     """
     depth = _body_radius(width, end_overhang) - max(TAB_REACH, end_overhang)
-    if depth <= 0 or not free:
+    if depth <= 0:
         return ((),) * len(paths)
     cuts = []
-    for line, (head, tail) in zip(_sample_paths(paths, spacing), free, strict=True):
+    for line in _sample_paths(paths, spacing):
         along = [0.0]
         for (x0, y0, _z0), (x1, y1, _z1) in zip(line, line[1:], strict=False):
             along.append(along[-1] + math.hypot(x1 - x0, y1 - y0))
         total = along[-1]
         middle = min(range(len(along)), key=lambda index: abs(along[index] - total / 2))
-        cuts.append(tuple(index for index, run in enumerate(along) if index != middle and (
-            head and run < depth or tail and total - run < depth)))
+        cuts.append(tuple(index for index, run in enumerate(along)
+                          if index != middle and min(run, total - run) < depth))
     return tuple(cuts)
 
 
 @lru_cache(maxsize=256)
 def _body_points(
-    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float,
-    free: tuple[tuple[bool, bool], ...] = (),
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
 ) -> tuple[tuple[float, float, float], ...]:
     """See :meth:`PieceType.body_points`; keyed by geometry, as the samples are."""
     radius = _body_radius(width, end_overhang)
     reach = width / 2 - radius  # how far to each side of the centreline the centres go
     if not reach:
-        cuts = _cut_samples(paths, width, end_overhang, spacing, free)
+        cuts = _cut_samples(paths, width, end_overhang, spacing)
         return tuple(point for line, cut in zip(_sample_paths(paths, spacing), cuts, strict=True)
                      for index, point in enumerate(line) if index not in cut)
     # Rows no farther apart than the radius, sampled where the centreline is (and
@@ -619,12 +610,11 @@ def _body_points(
 
 @lru_cache(maxsize=256)
 def _end_points(
-    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float,
-    free: tuple[tuple[bool, bool], ...] = (),
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
 ) -> tuple[tuple[float, float, float], ...]:
-    """The centres of the discs at the ends nothing is joined to, their radius
+    """The centres of the discs at a body's ends, their radius
     ``max(TAB_REACH, end_overhang)``: see :meth:`PieceType.body_clouds`."""
-    cuts = _cut_samples(paths, width, end_overhang, spacing, free)
+    cuts = _cut_samples(paths, width, end_overhang, spacing)
     if not any(cuts):
         return ()
     # As a road plate's rows: no farther apart than their radius, from one side of the
@@ -648,14 +638,13 @@ def _end_points(
 
 @lru_cache(maxsize=256)
 def _body_clouds(
-    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float,
-    free: tuple[tuple[bool, bool], ...] = (),
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
 ) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
     """See :meth:`PieceType.body_clouds`; keyed by geometry, as the samples are."""
     radius = _body_radius(width, end_overhang)
-    rows = (_body_points(paths, width, end_overhang, spacing, free), radius)
+    rows = (_body_points(paths, width, end_overhang, spacing), radius)
     if radius == width / 2:
-        ends = _end_points(paths, width, end_overhang, spacing, free)
+        ends = _end_points(paths, width, end_overhang, spacing)
         return (rows, (ends, max(TAB_REACH, end_overhang))) if ends else (rows,)
     fill = radius / 4
     points = []
@@ -673,6 +662,17 @@ def _body_clouds(
                      corner_y - along_y * back - side * across_y * inward, z)
                     for back, inward in ((fill, fill), (2 * fill, fill), (fill, 2 * fill)))
     return (rows, (tuple(points), fill))
+
+
+@lru_cache(maxsize=256)
+def _swept_clouds(
+    paths: tuple[Path, ...], width: float, end_overhang: float, spacing: float
+) -> tuple[tuple[tuple[tuple[float, float, float], ...], float], ...]:
+    """See :meth:`PieceType.swept_clouds`; keyed by geometry, as the samples are."""
+    if _body_radius(width, end_overhang) < width / 2:
+        return _body_clouds(paths, width, end_overhang, spacing)
+    return ((tuple(point for line in _sample_paths(paths, spacing) for point in line),
+             width / 2),)
 
 
 # --------------------------------------------------------------------------------------

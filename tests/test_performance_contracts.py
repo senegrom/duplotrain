@@ -16,11 +16,12 @@ from duplotrain.gui import Session
 from duplotrain.layout import (
     Layout,
     Placement,
-    _body_points,
+    _body_clouds,
     _heading_trig,
     _local_footprint_bounds,
     _port_pose,
     _rotated_local_pose,
+    _swept_clouds,
 )
 from duplotrain.pieces import _sample_paths
 from duplotrain.solver import (
@@ -95,7 +96,8 @@ def test_all_shared_caches_are_bounded():
     assert _rotated_local_pose.cache_parameters()["maxsize"] == 2048
     assert _heading_trig.cache_parameters()["maxsize"] == 24
     assert _local_footprint_bounds.cache_parameters()["maxsize"] == 2048
-    assert _body_points.cache_parameters()["maxsize"] == 2048
+    assert _body_clouds.cache_parameters()["maxsize"] == 2048
+    assert _swept_clouds.cache_parameters()["maxsize"] == 2048
     assert _cached_canonical_traversals.cache_parameters()["maxsize"] == 128
     assert _cached_port_landings.cache_parameters()["maxsize"] == 128
     assert _cached_mirror_traversals.cache_parameters()["maxsize"] == 128
@@ -254,10 +256,9 @@ def test_solver_bins_collision_samples_only_for_placements_within_reach(monkeypa
     (log,) = [log for log in events.values() if ("defer",) in log]
     kinds = [event[0] for event in log]
     checked, added, deferred, binned = (kinds.count(k) for k in ("check", "add", "defer", "bin"))
-    # The base pieces are added eagerly before the search starts: a cloud of discs
-    # each, and one more for the loose straight's two ends, which nothing joins. The
-    # ends this search closes are joined in every result, and keep their half discs.
-    clouds = len(base) + 1
+    # The base pieces are added eagerly before the search starts, every cloud of them.
+    clouds = sum(len(placement.body_clouds(8.0)) for placement in base)
+    assert clouds == 2 * len(base)
     assert kinds[:2 * clouds] == ["prepare", "add"] * clouds
     added -= clouds
     assert checked > 0 and added > 0 and deferred > added
@@ -323,7 +324,7 @@ def test_cached_sample_clouds_are_bit_identical_and_immutable():
     for placement in layout:
         for spacing in (8.0, 10.0):
             flat = [p for line in placement.centrelines(spacing) for p in line]
-            cloud = placement.body_points(spacing)
+            ((cloud, _radius),) = clouds = placement.swept_clouds(spacing)
             assert isinstance(cloud, tuple) and list(cloud) == flat
             assert all(a == b and str(a) == str(b) for a, b in zip(cloud, flat, strict=True))
-            assert placement.body_points(spacing) is cloud  # cached
+            assert placement.swept_clouds(spacing) is clouds  # cached

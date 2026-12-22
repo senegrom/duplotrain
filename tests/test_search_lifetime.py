@@ -59,7 +59,7 @@ def test_a_closed_bridge_search_releases_every_stage_field(tracked_fields):
     for _ in range(3):
         session = Session(history=[base], unlimited=True)
         job = complete(session)
-        assert len(job.solutions) == 8 and job.nodes == 1878
+        assert len(job.solutions) == 8 and job.nodes == 1948
         job.close()
         assert all(ref() is None for ref in tracked_fields)
     assert tracked_fields

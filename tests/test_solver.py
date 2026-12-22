@@ -95,8 +95,8 @@ def test_switch_joins_the_circle_with_a_dangling_branch(catalog):
 def test_track_may_pass_a_free_branch_beyond_the_reach_of_its_tab(catalog):
     # Twelve curves and two switches close a teardrop whose second switch ends its free
     # branch 29 mm short of a curve's side at the middle of the track, 11 mm at the near
-    # corner of its face: half a width would be claimed there, which the tab of that
-    # branch, 16 mm long, does not reach.
+    # corner of its face: within half a width of it, and beyond the 16 mm that track
+    # claims past its ends.
     from duplotrain.explore import congruence_key
     from duplotrain.solver import _solution_overlaps
 
@@ -112,7 +112,7 @@ def test_track_may_pass_a_free_branch_beyond_the_reach_of_its_tab(catalog):
     for solution in result.solutions:
         assert not _solution_overlaps(solution.layout, 0, 120, 8)
     # With the curve beside that branch taken out again, one curve completes it, from
-    # either side: the free ends of the track a search starts from claim a tab's reach too.
+    # either side.
     base = teardrop.remove(1)
     assert base.connectable_ends() == [(0, 0), (0, 1), (1, 1), (11, 2)]
     for grow, close in (((0, 1), (1, 1)), ((1, 1), (0, 1))):
@@ -126,8 +126,7 @@ def test_a_walk_may_pass_its_target_where_it_can_close_into_a_stub_instead(catal
     # The two switches of that teardrop alone, joined branch to branch. Eleven curves from
     # the first one's other branch come round to its stem, or to the second one's: either
     # way the walk has closed into a stub and its target, the second switch's free branch,
-    # stays open. It claims a tab's reach then, which the walk's first curve clears, and
-    # not the half width of an end that every result joins.
+    # stays open. The walk's first curve passes it, clear of the 16 mm it claims.
     from duplotrain.explore import congruence_key
     from duplotrain.layout import Layout
     from duplotrain.solver import _solution_overlaps
@@ -641,7 +640,7 @@ def test_solution_layouts_equal_their_replayed_constructions(catalog):
 @pytest.mark.parametrize("inventory, loops, teardrops", [
     ({"curve": 12, "switch": 1}, 2, 3),
     # A second switch at the tail's end: the walk may start by either free branch. Twelve
-    # of the teardrops pass a free branch within half a width and beyond its tab's reach.
+    # of the teardrops pass a free branch within half a width, beyond the 16 mm it claims.
     ({"curve": 12, "switch": 2}, 19, 190),
     # A tail long enough to come back to the loop: six of the teardrops pass their own
     # tip so, the end their walk began at.

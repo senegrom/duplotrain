@@ -38,9 +38,8 @@ Caches are bounded and keyed by geometry, never by session: 128 piece
 traversals, 128 local centreline samples, 4,096 port transforms, 4,096 exact
 poses of lattice frames (equal frames give one object, so the placements
 assembled from them hit the sample and primitive caches by identity instead of
-comparing twelve coefficients), 2,048 sample clouds per piece, frame, spacing
-and open connectors, and the translation-invariant footprint of a piece at each of its 24
-headings. No validation result, revision check,
+comparing twelve coefficients), 2,048 bodies per piece, frame and spacing, and
+the translation-invariant footprint of a piece at each of its 24 headings. No validation result, revision check,
 collision decision or mutable session response is cached. The recursive DFS
 clears its own closure reference when a search ends, so a finished collision
 workspace is released at once rather than at the next cyclic collection.
@@ -97,6 +96,9 @@ budgets once and reuses them for every candidate move. A child pose is
 converted to floats once and scored against the anchor and every open stub in
 one engine call, the transit bound of each junction port set is memoised, and
 an impossible child is rejected before any table query or collision sample.
+After its first 1,000 nodes a completion remembers one stock piece that still fits at its
+target and looks for another only when a placement touches it; a walk that leaves none
+is given up ([why](search-correctness.md#a-completion-keeps-room-for-a-piece-at-its-target)).
 
 ## Collision checks
 
@@ -112,12 +114,11 @@ for boxes spanning more than 64 cells. One overlap auditor per search
 samples and bins the base once, recognises the base's own placement objects
 by identity, and keeps in its field the placements a candidate shares with the
 previous one, so consecutive solutions of a depth-first search, which share
-most of their placements, each audit only their own tail. A base placement
-whose open end a candidate joins enters that field once more, with the half
-disc it then has there, and stays for the candidates that join the same ends.
-A search prunes a piece it lays with one cloud whatever stays open on it; the
-small discs at an end left open, a junction's stub or a teardrop's tip, are a
-second cloud for the audit alone. The sampled model, its spacing,
+most of their placements, each audit only their own tail. It tests the larger
+bodies of `PieceType.swept_clouds` first, one cloud a piece where a body has two,
+and asks for the bodies themselves only where those meet. A search prunes a piece
+it lays with one cloud too; the small discs at its ends are a second one, for the
+audit alone. The sampled model, its spacing,
 clearance and underpass rules are the same everywhere; every shortcut only
 skips pairs the point test would reject.
 
@@ -177,11 +178,11 @@ reference searches without tables.
 | Search | Nodes | Time |
 | --- | ---: | ---: |
 | Completion benchmark suite, 30 cases | | 0.78 s |
-| Reported bridge gap, finite stock, forward / reverse | 1,742 / 718 | 139 / 95 ms |
-| Reported bridge gap, unlimited stock, forward / reverse | 1,878 / 854 | |
+| Reported bridge gap, finite stock, forward / reverse | 1,788 / 764 | 139 / 95 ms |
+| Reported bridge gap, unlimited stock, forward / reverse | 1,948 / 924 | |
 | Ordinary plain-track gap (oracle, then a short search) | 138 | 24 ms |
 | All loops of 12 curves and 6 straights | 3,373 | 0.13 s |
-| The 100 shortest reversing loops of 12 curves, 4 straights and 2 switches | 4,219 | 0.25 s |
+| The 100 shortest reversing loops of 12 curves, 4 straights and 2 switches | 3,751 | 0.25 s |
 | The 100 shortest loops of at most 14 pieces from 16 curves, 8 straights, 2 switches and a crossing | 2,948 | 0.17 s |
 | The 25 shortest loops of the steam train, bridge and track pack sets | 2,694 | 0.16 s |
 | 17-piece loop search with one switch, every piece required | 11,488 | 0.22 s |
