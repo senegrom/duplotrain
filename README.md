@@ -145,9 +145,10 @@ otherwise take every place. A box without the switch or the straight is told tha
 teardrops were looked for.
 
 `--set` knows the 2018 wave (10874 Steam Train, 10875 Cargo Train, 10872 Bridge &
-Tracks, 10882 Track pack) and the 2024 sets (10425 Tunnel, 10426 Bridge expansion)
-with per-set piece counts from the published inventories — repeat a flag to own a
-set twice. Sets also contribute their **action stones** (below).
+Tracks, 10882 Track pack) and the 2025 sets (10425 Tunnel, 10426 Bridge expansion,
+10427 Interactive Adventure Train, 10428 Big Interactive Community Train) with per-set
+piece counts from the published inventories — repeat a flag to own a set twice. Sets
+also contribute their **action stones** (below).
 
 `duplotrain check` audits the geometry of every recorded joint, not just whether the
 connectors have link records: it exits 1 for empty or open layouts, non-exact joints

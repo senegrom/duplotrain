@@ -171,7 +171,7 @@ DEFAULT_CATALOG_SPECS: list[dict[str, Any]] = [
         "port_names": ["a", "floor"],
         "sealed_ports": [1],
         "notes": (
-            "'RAIL RAMP, 6 MODULE' from set 10425 (2024): a 96 mm wedge that lets the "
+            "'RAIL RAMP, 6 MODULE' from set 10425 (2025): a 96 mm wedge that lets the "
             "train drive off the rails onto the floor. Modelled like a buffer -- the "
             "floor side is sealed and a run ending there stops (the train has left "
             "the railway). Run length inferred from the 6-module name."

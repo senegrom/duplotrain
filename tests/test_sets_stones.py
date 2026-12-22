@@ -35,6 +35,15 @@ def test_cargo_train_has_its_buffers():
     assert sum(pieces.values()) == 24  # the track pieces the set is sold with
 
 
+def test_the_sets_of_2025_hold_the_track_of_their_inventories():
+    # Brickset 10427-1 and 10428-1: every rail-with-plate counts as a straight.
+    assert inventory_for_sets(["10427"]) == ({"curve": 12, "straight": 2}, {})
+    assert inventory_for_sets(["10428"]) == (
+        {"curve": 15, "straight": 4, "switch": 1, "offramp": 1}, {})
+    assert {s.code for s in SETS.values() if s.year == 2025} == {
+        "10425", "10426", "10427", "10428"}
+
+
 def test_unknown_set_rejected():
     with pytest.raises(ValueError, match="unknown set"):
         inventory_for_sets(["9999"])

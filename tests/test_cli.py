@@ -209,7 +209,7 @@ def test_cli_continues_json_export_without_matplotlib(monkeypatch, tmp_path):
 def test_sets_command_lists_known_sets(runner):
     result = runner.invoke(main, ["sets"])
     assert result.exit_code == 0
-    for code in ("10874", "10875", "10872", "10882"):
+    for code in ("10874", "10875", "10872", "10882", "10425", "10426", "10427", "10428"):
         assert code in result.output
     assert "38507" in result.output  # a set's notes: the stop stone's part number
 
