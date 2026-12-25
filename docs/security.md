@@ -18,7 +18,7 @@ processes already running on the local machine.
 Ambiguous/chunked framing, oversized or truncated bodies, malformed JSON and
 JSON nested more than 64 levels deep are rejected before dispatch; the browser
 engine applies the same depth limit before parsing, since its WebAssembly stack
-overflows long before Python's recursion limit.
+overflows long before Python's recursion limit would.
 Every response, the server's own error pages included, prohibits framing and
 MIME sniffing. A rejected request must leave the entire session unchanged;
 `tests/test_http_security.py` verifies this using real local sockets.
@@ -57,8 +57,8 @@ time: a server that does not get to accept for some seconds, on a loaded
 machine, then answers late. A caller the listener does not keep is refused by
 Windows after two seconds, and a page loaded then lacks a script it needs.
 
-The static Pyodide application uses the shared in-process dispatcher instead of
-this HTTP listener, with the same engine rules.
+The static application has no listener at all: its engine runs in a worker of the
+page, with the same rules for every request.
 
 ## Reproducible dependency downloads
 
@@ -70,21 +70,15 @@ dependencies weekly. The Lean workflow downloads the versioned
 elan Linux release archive, checks its reviewed SHA-256 before extracting or
 executing it, and uses the `lean-toolchain` version and the axiom audit.
 
-The static builder verifies the Pyodide release archive against the reviewed
-`PYODIDE_SHA256` map in `webapp/build.py` before touching the deployment output.
-It checks cached archives on every build and regenerates loose runtime files
-from verified bytes. Downloads and extraction are size-bounded, and downloads
-have a timeout.
+The static builder downloads nothing: the web app's engine is the committed file
+`engine/duplotrain.wasm`. `engine/duplotrain.json` names the compiler's version and
+the SHA-256 of the sources and of the file, and `tests/test_engine.py` fails when
+they do not belong together, or when the file answers one of the compared requests
+differently from the Python package. The module has no imports: it can reach neither the network
+nor the page.
 
-A checksum failure stops the build; it is never silently accepted. Remove the
-reported archive from `webapp/vendor/` and retry to recover from corruption.
-Before upgrading Pyodide, review the upstream release and add its asset digest
-to `PYODIDE_SHA256`, then run the build and Chromium/WebKit tests. Do not generate
-an expected checksum from an untrusted download during the build itself.
-
-`tests/test_build_security.py` checks tampered downloads/caches, unsafe archive
-members, unknown versions, and the workflow hardening invariants without network
-access. CI builds and tests the actual pinned runtime
+`tests/test_build_security.py` checks the page's policy and the workflow hardening
+invariants without network access. CI builds and tests the actual bundle
 ([editor.md](editor.md#checks-and-deployment)).
 
 ## Editor consistency and recoverable saves

@@ -193,9 +193,10 @@ finished, not dangling.
 
 ## The designer GUI
 
-**Browser build:** the editor can run fully client-side using the identical Python
-engine under Pyodide. `webapp/build.py` produces the static bundle; nothing leaves
-the browser. The bundle is published at <https://senegrom.github.io/duplotrain/>
+**Browser build:** the editor can run fully client-side. Its engine is one WebAssembly
+file, written in the language Blood and held to the Python package's answers byte for
+byte ([engine/README.md](engine/README.md)). `webapp/build.py` produces the static
+bundle; nothing leaves the browser. The bundle is published at <https://senegrom.github.io/duplotrain/>
 from each push or manual run on `main` that passes every check
 ([docs/editor.md](docs/editor.md#checks-and-deployment)); that build passes
 `--pages`, which also embeds the content security policy as a `<meta>` tag because
@@ -484,10 +485,10 @@ workflow checks proof changes independently):
 
 ```sh
 python -m pip install -e '.[dev]'
-ruff check src webapp tests benchmarks
+ruff check src webapp tests benchmarks scripts
 python -m pytest -m 'not browser'
 node --test tests/web/*.test.cjs
-# Browser integration, including the real Pyodide worker:
+# Browser integration, including the real engine worker:
 python -m pip install -e '.[browser]'
 python -m playwright install chromium webkit
 python webapp/build.py --pages

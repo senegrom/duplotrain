@@ -196,8 +196,8 @@ def test_failed_restore_preserves_entire_session():
     assert (session.snapshot(), session.revision, session.candidates) == before
 
 
-def test_pyodide_adapter_uses_same_validation_and_recovery():
-    path = Path(__file__).parents[1] / "webapp" / "adapter.py"
+def test_the_adapter_uses_the_same_validation_and_recovery():
+    path = Path(__file__).parents[1] / "tests" / "engine" / "adapter.py"
     spec = importlib.util.spec_from_file_location("recovery_adapter", path)
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)

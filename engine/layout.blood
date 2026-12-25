@@ -1,0 +1,292 @@
+/// Placed pieces and the joints between them.
+namespace duplo
+
+/// Why something was not done, in the words the editor shows.
+pub struct Refused { text: str }
+
+/// One connector of a layout: the number of the piece, and its port.
+@derive(Copy, Eq, Ord, Hash)
+pub struct End { piece: u64, port: u64 }
+
+pub fn End.show(e: End) -> str { "(${e.piece}, ${e.port})" }
+
+/// `kind` says which piece of the box it is.
+pub struct Placed { kind: u64, at: Pose }
+
+/// An action stone on a piece: in its middle, or at the face of one port.
+@derive(Copy, Eq)
+pub struct Clip { piece: u64, stone: u64, port: Option<u64> }
+
+/// The stones by their number, in the order of the box.
+pub const STONES: [str; 5] = ["stone_stop", "stone_direction", "stone_refuel", "stone_lights", "stone_horn"]
+pub const STOP_STONE: u64 = 0
+pub const DIRECTION_STONE: u64 = 1
+
+const MOST_PORTS: u64 = 4
+
+pub struct Layout {
+    placed: Vec<Placed>
+    joints: Vec<Option<End>>  // for every piece one entry for each of four ports, in both directions
+    stones: Vec<Clip>
+}
+
+pub fn Layout.empty() -> Layout { Layout { placed: [], joints: [], stones: [] } }
+
+pub fn Layout.len(l: Layout) -> u64 { l.placed.len() }
+
+/// What a layout needs to know about the pieces. There is one of these for the whole program.
+pub struct Pieces { list: Vec<Piece> }
+
+pub fn Pieces.new() -> Pieces { Pieces { list: box_of_pieces() } }
+
+pub fn Pieces.find(all: Pieces, id: str) -> Option<u64> {
+    for i in 0..REAL_PIECES { if all.list[i].id == id { return .Some(i) } }
+    .None
+}
+
+// ---- looking ----
+
+pub fn Layout.joined(l: Layout, e: End) -> Option<End> { l.joints[e.piece * MOST_PORTS + e.port] }
+
+pub fn Layout.pose_of(l: Layout, all: Pieces, e: End) -> Pose {
+    let p = l.placed[e.piece]
+    p.at.then_spot(all.list[p.kind].ports[e.port].at)
+}
+
+fn Layout.port(l: Layout, all: Pieces, e: End) -> (Kind, bool, bool) {
+    let piece = all.list[l.placed[e.piece].kind]
+    (piece.ports[e.port].kind, piece.ports[e.port].sealed, piece.overhang > 0.0)
+}
+
+/// The open ends that something could join, in order.
+pub fn Layout.open_ends(l: Layout, all: Pieces) -> Vec<End> {
+    let out: Vec<End> = []
+    for i in 0..l.placed.len() {
+        let ports = all.list[l.placed[i].kind].ports.len()
+        for port in 0..ports {
+            let e = End { piece: i, port }
+            if l.joined(e).is_none() && !all.list[l.placed[i].kind].ports[port].sealed { out.push(e) }
+        }
+    }
+    out
+}
+
+/// Open ends that lie at the same place and face each other, whether their connectors go together or not. Two road plates
+/// are left out: they would overlap.
+pub fn Layout.meeting_pairs(l: Layout, all: Pieces) -> Vec<(End, End)> {
+    let ends = l.open_ends(all)
+    let poses: Vec<Pose> = [l.pose_of(all, e) for e in ends]
+    let at: Map<Pose, Vec<u64>> = Map.new()
+    for i in 0..ends.len() {
+        at.push_entry(poses[i].clone(), i)
+    }
+    let out: Vec<(End, End)> = []
+    for i in 0..ends.len() {
+        let .Some(others) = at.lookup(poses[i].reversed()) else { continue }
+        for j in others { if i < j && !l.plates_clash(all, ends[i], ends[j]) { out.push((ends[i], ends[j])) } }
+    }
+    out
+}
+
+/// Those of them whose connectors go together.
+pub fn Layout.joinable_pairs(l: Layout, all: Pieces) -> Vec<(End, End)> {
+    let out: Vec<(End, End)> = []
+    for (a, b) in l.meeting_pairs(all) { if l.kinds_mate(all, a, b) { out.push((a, b)) } }
+    out
+}
+
+pub fn Layout.kinds_mate(l: Layout, all: Pieces, a: End, b: End) -> bool { l.port(all, a).0.mates(l.port(all, b).0) }
+
+pub fn Layout.plates_clash(l: Layout, all: Pieces, a: End, b: End) -> bool { l.port(all, a).2 && l.port(all, b).2 }
+
+/// No loose ends anywhere. Whether the joints fit exactly is another question: see `joint_issues`.
+pub fn Layout.is_closed(l: Layout, all: Pieces) -> bool { l.placed.len() > 0 && l.open_ends(all).len() == 0 }
+
+/// The joints in order, each once.
+pub fn Layout.links(l: Layout) -> Vec<(End, End)> {
+    let out: Vec<(End, End)> = []
+    for i in 0..l.joints.len() {
+        let a = End { piece: i / MOST_PORTS, port: i % MOST_PORTS }
+        if l.joints[i] is .Some(b) && a < b { out.push((a, b)) }
+    }
+    out
+}
+
+/// What is wrong with a joint, if something is.
+pub struct Issue { a: End, b: End, gap: f64, height: f64, turn: i64, problems: Vec<str> }
+
+/// What is wrong with the joint of these two ends, if something is.
+pub fn Layout.issue(l: Layout, all: Pieces, a: End, b: End) -> Option<Issue> {
+    let p = l.pose_of(all, a)
+    let q = l.pose_of(all, b)
+    let turn = floor_rem(p.heading() - q.heading() - 12, HEADINGS)
+    turn = std.num.min(turn, HEADINGS - turn)
+    let (kind_a, sealed_a, plate_a) = l.port(all, a)
+    let (kind_b, sealed_b, plate_b) = l.port(all, b)
+    let problems: Vec<str> = []
+    if !p.same_xy(q) { problems.push("planar gap") }
+    if !p.same_height(q) { problems.push("elevation mismatch") }
+    if turn != 0 { problems.push("heading mismatch") }
+    if sealed_a || sealed_b { problems.push("sealed face") }
+    if plate_a && plate_b { problems.push("overlapping connector plates") }
+    if !kind_a.mates(kind_b) { problems.push("mismatched bridge joint") }
+    if problems.len() == 0 { return .None }
+    let (x, y, _) = p.apart(q)
+    let (_, _, up) = q.apart(p)
+    .Some(Issue { a, b, gap: hypot(x, y), height: up.abs(), turn: turn * 15, problems: move problems })
+}
+
+/// Whether the ends of the joint only lie apart: the play of real track takes that up.
+pub fn Issue.is_play(i: Issue) -> bool { i.problems.len() == 1 && i.problems[0] == "planar gap" }
+
+pub fn Layout.joint_issues(l: Layout, all: Pieces) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    for (a, b) in l.links() { if l.issue(all, a, b) is .Some(i) { out.push(i) } }
+    out
+}
+
+/// How many there are of each piece, in the order in which they first appear.
+pub fn Layout.counts(l: Layout) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for p in l.placed {
+        let at = out.find_index { c => c.0 == p.kind }
+        if at is .Some(i) { out[i].1 += 1 } else { out.push((p.kind, 1)) }
+    }
+    out
+}
+
+/// The rectangle around all track.
+pub fn Layout.bounds(l: Layout, prints: Footprints) -> Rect {
+    if l.placed.len() == 0 { return Rect { left: 0.0, low: 0.0, right: 0.0, high: 0.0 } }
+    let inf = std.f64.INFINITY
+    let box = Rect { left: inf, low: inf, right: -inf, high: -inf }
+    for p in l.placed {
+        let (x, y, _) = p.at.xyz()
+        let r = prints.of(p.kind, p.at.heading())
+        box.grow(x + r.left, y + r.low)
+        box.grow(x + r.right, y + r.high)
+    }
+    box
+}
+
+/// The height the layout stands on: its lowest track. An open foot of a bridge's arch rests on a ramp, so there the floor lies
+/// as deep as the ramp reaches.
+pub fn Layout.floor(l: Layout, all: Pieces) -> Alg {
+    let low: Option<Alg> = .None
+    for i in 0..l.placed.len() {
+        let p = l.placed[i]
+        let piece = all.list[p.kind]
+        let deepest = piece.lowest()
+        for port in 0..piece.ports.len() {
+            if piece.ports[port].kind == .ArchFoot && l.joined(End { piece: i, port }).is_none() { deepest = std.num.min(deepest, piece.ports[port].at.z - 1152) }
+        }
+        let z = p.at.height().add(Alg.fraction(part(deepest, 20)))
+        let lower = if low is .Some(known) { z.sub(known).sign() < 0 } else { true }
+        if lower { low = .Some(z) }
+    }
+    low ?? Alg.whole(0)
+}
+
+/// The footprint of every piece at every heading, worked out once.
+pub struct Footprints { list: Vec<Rect> }
+
+pub fn Footprints.new(all: Pieces) -> Footprints {
+    let list: Vec<Rect> = []
+    for k in 0..REAL_PIECES { for h in 0..HEADINGS { list.push(all.list[k].footprint(h)) } }
+    Footprints { list }
+}
+
+@inline
+pub fn Footprints.of(f: Footprints, kind: u64, heading: i64) -> Rect { f.list[kind * 24 + heading.to_u64()] }
+
+// ---- building ----
+
+/// Adds a piece that touches nothing yet, and tells its number.
+pub fn Layout.put(mut l: Layout, kind: u64, move at: Pose) -> u64 {
+    l.placed.push(Placed { kind, at })
+    for _ in 0..MOST_PORTS { l.joints.push(.None) }
+    l.placed.len() - 1
+}
+
+fn Layout.connect(mut l: Layout, a: End, b: End) {
+    l.joints[a.piece * MOST_PORTS + a.port] = .Some(b)
+    l.joints[b.piece * MOST_PORTS + b.port] = .Some(a)
+}
+
+const BRIDGE_JOINT: str = "a ramp's top takes only an arch's foot, and an arch's foot only a ramp's top"
+
+/// Joins port `entry` of a new piece to the open end `at`, and tells its number.
+pub fn Layout.attach(mut l: Layout, all: Pieces, kind: u64, entry: u64, at: End) -> u64 fails { Refused } {
+    let piece = all.list[kind]
+    let host = all.list[l.placed[at.piece].kind]
+    if l.joined(at) is .Some(other) { fail Refused { text: "end ${at.show()} is already connected to ${other.show()}" } }
+    if host.ports[at.port].sealed { fail Refused { text: "end ${at.show()} is a sealed buffer face; nothing can mate there" } }
+    if piece.ports[entry].sealed { fail Refused { text: "port $entry of ${piece.id} is sealed and cannot mate" } }
+    if host.overhang > 0.0 && piece.overhang > 0.0 { fail Refused { text: "${host.id} and ${piece.id} both overhang their connectors; their plates would overlap, so they cannot join directly" } }
+    if !host.ports[at.port].kind.mates(piece.ports[entry].kind) { fail Refused { text: "${host.id} and ${piece.id} cannot join there: $BRIDGE_JOINT" } }
+    let frame = l.pose_of(all, at).frame_at(piece.ports[entry].at)
+    let index = l.put(kind, move frame)
+    l.connect(at, End { piece: index, port: entry })
+    index
+}
+
+/// Joins two open ends. With `forced` they need not lie at the same place: the play of real track takes that up.
+pub fn Layout.join(mut l: Layout, all: Pieces, a: End, b: End, forced: bool) fails { Refused } {
+    if a == b { fail Refused { text: "a connector cannot join to itself" } }
+    for e in [a, b] {
+        if l.joined(e).is_some() { fail Refused { text: "end ${e.show()} is already connected" } }
+        if l.port(all, e).1 { fail Refused { text: "end ${e.show()} is a sealed buffer face; it cannot mate" } }
+    }
+    let first = all.list[l.placed[a.piece].kind]
+    let second = all.list[l.placed[b.piece].kind]
+    if l.plates_clash(all, a, b) { fail Refused { text: "${first.id} and ${second.id} both overhang their connectors; their plates would overlap, so they cannot join directly" } }
+    if !l.kinds_mate(all, a, b) { fail Refused { text: "${first.id} and ${second.id} cannot join there: $BRIDGE_JOINT" } }
+    let p = l.pose_of(all, a)
+    let q = l.pose_of(all, b)
+    if !forced && !p.meets(q) { fail Refused { text: "ends do not meet: ${p.show()} vs ${q.show()} (gap ${three_places(p.distance(q))} mm)" } }
+    l.connect(a, b)
+}
+
+/// Takes a piece off the floor, with its stones. Its neighbours become open ends, and later pieces move down by one number.
+pub fn Layout.remove(l: Layout, index: u64) -> Layout {
+    let out = Layout.empty()
+    for i in 0..l.placed.len() { if i != index { let _ = out.put(l.placed[i].kind, l.placed[i].at.clone()) } }
+    let down = Shift { gone: index }
+    for (a, b) in l.links() {
+        if a.piece != index && b.piece != index { out.connect(End { piece: down.of(a.piece), ..a }, End { piece: down.of(b.piece), ..b }) }
+    }
+    for c in l.stones { if c.piece != index { out.stones.push(Clip { piece: down.of(c.piece), ..c }) } }
+    out
+}
+
+@derive(Copy)
+struct Shift { gone: u64 }
+
+fn Shift.of(s: Shift, i: u64) -> u64 { if i > s.gone { i - 1 } else { i } }
+
+// ---- stones ----
+
+/// A stone must be one of the box, and only straights carry them.
+pub fn check_stone(all: Pieces, kind: u64, stone: str) -> u64 fails { Refused } {
+    let .Some(number) = find_stone(stone) else { fail Refused { text: "unknown action stone ${quoted(stone)}" } }
+    if kind != STRAIGHT { fail Refused { text: "action stones clip onto straights, not ${quoted(all.list[kind].id)}" } }
+    number
+}
+
+pub fn find_stone(id: str) -> Option<u64> {
+    for i in 0..STONES.len() { if STONES[i] == id { return .Some(i) } }
+    .None
+}
+
+/// Takes away the stone that was put there last. False if there is none.
+pub fn Layout.unclip(mut l: Layout, c: Clip) -> bool {
+    let i = l.stones.len()
+    while i > 0 {
+        i -= 1
+        if l.stones[i] == c {
+            let _ = l.stones.try_remove(i)
+            return true
+        }
+    }
+    false
+}

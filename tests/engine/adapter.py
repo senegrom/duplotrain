@@ -1,4 +1,7 @@
-"""Expose the same editor API in Pyodide as the local HTTP server."""
+"""The editor API as one function over JSON text, as the web app's engine offers it.
+
+This is the Python side of the comparison: engine/session.blood answers the same way.
+"""
 
 import json
 
@@ -19,7 +22,9 @@ def dispatch(path: str, body_json: str | None) -> str:
         result = dispatch_session(session, path, body)
         return json.dumps(result, separators=(",", ":"))
     except RevisionConflictError as exc:
-        return json.dumps({"__error": str(exc), "code": "stale_revision",
-                           "state": session.state()}, separators=(",", ":"))
+        return json.dumps(
+            {"__error": str(exc), "code": "stale_revision", "state": session.state()},
+            separators=(",", ":"),
+        )
     except (ValueError, KeyError, TypeError, IndexError, OverflowError, RecursionError) as exc:
         return json.dumps({"__error": str(exc)}, separators=(",", ":"))

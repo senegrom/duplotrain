@@ -306,7 +306,7 @@ def default_catalog() -> dict[str, PieceType]:
 
     The returned mapping is always caller-owned; only the immutable piece objects
     behind it are shared, so a Session or solve does not re-parse the built-in
-    JSON, which costs noticeable startup time in the Pyodide worker.
+    JSON, which costs noticeable startup time.
     """
     return dict(_default_catalog_items())
 

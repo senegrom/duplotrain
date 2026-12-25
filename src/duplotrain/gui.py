@@ -1,8 +1,7 @@
 """Local HTTP host for the shared track editor.
 
 ``duplotrain gui`` serves the packaged HTML, JavaScript and icons on loopback.
-It re-exports ``Session`` and ``dispatch_session`` for desktop callers; the
-browser worker imports :mod:`duplotrain.editor`.
+It re-exports ``Session`` and ``dispatch_session`` for desktop callers.
 """
 
 from __future__ import annotations

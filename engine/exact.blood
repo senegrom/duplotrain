@@ -1,0 +1,108 @@
+/// Exact numbers for track geometry: `a + b*sqrt2 + c*sqrt3 + d*sqrt6`, where a, b, c and d are fractions.
+///
+/// Every heading of track is a multiple of 15 degrees, so every place is made of such numbers. Each of them can be
+/// written in one way only: two places are the same exactly when their fractions are.
+namespace duplo
+
+@derive(Eq, Hash)
+pub struct Alg {
+    a: rational.Rational
+    b: rational.Rational
+    c: rational.Rational
+    d: rational.Rational
+}
+
+const ROOT2: f64 = 1.4142135623730951
+const ROOT3: f64 = 1.7320508075688772
+const ROOT6: f64 = 2.449489742783178
+
+pub fn Alg.whole(n: i64) -> Alg { Alg.fraction(rational.Rational.from_i64(n)) }
+
+pub fn Alg.fraction(move a: rational.Rational) -> Alg {
+    Alg { a, b: rational.Rational.zero(), c: rational.Rational.zero(), d: rational.Rational.zero() }
+}
+
+/// The four parts as quarters: the sines and cosines of the track's headings need no finer ones.
+pub fn Alg.quarters(a: i64, b: i64, c: i64, d: i64) -> Alg {
+    Alg { a: part(a, 4), b: part(b, 4), c: part(c, 4), d: part(d, 4) }
+}
+
+/// `num / den` for a `den` that is not 0.
+pub fn part(num: i64, den: i64) -> rational.Rational {
+    try { rational.Rational.from_ratio(num, den)? } catch { std.DivByZero {} => rational.Rational.zero() }
+}
+
+pub fn Alg.is_zero(x: Alg) -> bool { x.a.is_zero() && x.c.is_zero() && x.b.is_zero() && x.d.is_zero() }
+
+pub fn Alg.is_rational(x: Alg) -> bool { x.c.is_zero() && x.b.is_zero() && x.d.is_zero() }
+
+pub fn Alg.add(x: Alg, y: Alg) -> Alg { Alg { a: x.a.add(y.a), b: x.b.add(y.b), c: x.c.add(y.c), d: x.d.add(y.d) } }
+
+pub fn Alg.sub(x: Alg, y: Alg) -> Alg { Alg { a: x.a.sub(y.a), b: x.b.sub(y.b), c: x.c.sub(y.c), d: x.d.sub(y.d) } }
+
+pub fn Alg.neg(x: Alg) -> Alg { Alg { a: x.a.neg(), b: x.b.neg(), c: x.c.neg(), d: x.d.neg() } }
+
+pub fn Alg.times(x: Alg, n: i64) -> Alg { Alg { a: x.a.mul_i64(n), b: x.b.mul_i64(n), c: x.c.mul_i64(n), d: x.d.mul_i64(n) } }
+
+/// sqrt2*sqrt3 = sqrt6, sqrt2*sqrt6 = 2*sqrt3 and sqrt3*sqrt6 = 3*sqrt2.
+pub fn Alg.mul(x: Alg, y: Alg) -> Alg {
+    // Track on multiples of 30 degrees has no part with sqrt2 or sqrt6.
+    if x.b.is_zero() && x.d.is_zero() && y.b.is_zero() && y.d.is_zero() {
+        return Alg {
+            a: x.a.mul(y.a).add(x.c.mul(y.c).mul_i64(3)), b: rational.Rational.zero()
+            c: x.a.mul(y.c).add(x.c.mul(y.a)), d: rational.Rational.zero()
+        }
+    }
+    Alg {
+        a: x.a.mul(y.a).add(x.b.mul(y.b).mul_i64(2)).add(x.c.mul(y.c).mul_i64(3)).add(x.d.mul(y.d).mul_i64(6))
+        b: x.a.mul(y.b).add(x.b.mul(y.a)).add(x.c.mul(y.d).add(x.d.mul(y.c)).mul_i64(3))
+        c: x.a.mul(y.c).add(x.c.mul(y.a)).add(x.b.mul(y.d).add(x.d.mul(y.b)).mul_i64(2))
+        d: x.a.mul(y.d).add(x.d.mul(y.a)).add(x.b.mul(y.c)).add(x.c.mul(y.b))
+    }
+}
+
+/// -1, 0 or 1. With X = a + b*sqrt2 and Y = c + d*sqrt2 the number is X + sqrt3*Y; if the two pull in different directions,
+/// X*X - 3*Y*Y tells which one is larger, and the same way works for X and Y themselves.
+pub fn Alg.sign(x: Alg) -> i64 {
+    let first = sign_with_root2(x.a, x.b)
+    let second = sign_with_root2(x.c, x.d)
+    if second == 0 || first == second { return first }
+    if first == 0 { return second }
+    let whole = x.a.mul(x.a).add(x.b.mul(x.b).mul_i64(2)).sub(x.c.mul(x.c).mul_i64(3)).sub(x.d.mul(x.d).mul_i64(6))
+    let root = x.a.mul(x.b).mul_i64(2).sub(x.c.mul(x.d).mul_i64(6))
+    first * sign_with_root2(whole, root)
+}
+
+/// The sign of p + q*sqrt2.
+fn sign_with_root2(p: rational.Rational, q: rational.Rational) -> i64 {
+    let first = p.signum()
+    let second = q.signum()
+    if second == 0 || first == second { return first }
+    if first == 0 { return second }
+    first * p.mul(p).sub(q.mul(q).mul_i64(2)).signum()
+}
+
+/// The float the original gets: every part is rounded once, then they are added up from left to right.
+pub fn Alg.to_f64(x: Alg) -> f64 {
+    x.a.to_f64() + x.b.to_f64() * ROOT2 + x.c.to_f64() * ROOT3 + x.d.to_f64() * ROOT6
+}
+
+/// So many twentieths, rounded up.
+pub fn Alg.twentieths_up(x: Alg) -> i64 {
+    let all = x.times(20)
+    let n = all.to_f64().ceil().to_i64()
+    while all.sub(Alg.whole(n)).sign() > 0 { n += 1 }
+    while all.sub(Alg.whole(n - 1)).sign() <= 0 { n -= 1 }
+    n
+}
+
+/// Which of two numbers comes first in a list sorted by their parts. This is not their order by size.
+pub fn Alg.cmp_parts(x: Alg, y: Alg) -> Ordering {
+    let by_a = x.a.cmp(y.a)
+    if by_a != .Equal { return by_a }
+    let by_b = x.b.cmp(y.b)
+    if by_b != .Equal { return by_b }
+    let by_c = x.c.cmp(y.c)
+    if by_c != .Equal { return by_c }
+    x.d.cmp(y.d)
+}

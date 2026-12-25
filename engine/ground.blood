@@ -1,0 +1,300 @@
+/// The places that a search works with. There are two kinds: `Spot` for all that can be built in the editor, and `Place` for
+/// imported layouts that lie at odd angles or between the points of the grid. Each calculates as its engine in the original
+/// does, down to the last bit of the floats, because these decide the order in which moves are tried.
+namespace duplo
+
+/// A height in twentieths of a millimetre, rounded up, and exactly.
+pub struct Depth { units: i64, exact: Alg }
+
+pub trait Nav {
+    /// The place where `step` leads from here.
+    fn laid(p: Self, step: Spot) -> Self from {}
+    fn turned_round(p: Self) -> Self from {}
+    fn copied(p: Self) -> Self from {}
+    /// Where `p` comes to lie when all is moved so that `target` lies on `anchor`.
+    fn onto(p: Self, target: Self, anchor: Self) -> Self from {}
+    /// Where it lies on the floor as seen from `anchor`, and how much higher, if that is on the grid. All places from which moves
+    /// lead to an anchor are on the grid as seen from there, wherever it lies itself.
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot>
+    fn rise_from(p: Self, anchor: Self) -> Option<i64>
+    /// How far apart two places are, seen from above.
+    fn far(p: Self, q: Self) -> f64
+    /// By how many steps of 15 degrees their headings differ.
+    fn turn_to(p: Self, q: Self) -> i64
+    fn level_with(p: Self, q: Self) -> bool
+    fn seen_from_above(p: Self) -> (f64, f64)
+    /// What the difference in height counts when moves are compared.
+    fn climb_to(p: Self, q: Self) -> f64
+    fn sinks_below(p: Self, floor: Depth) -> bool
+    /// The heading in steps of 15 degrees.
+    fn course(p: Self) -> i64
+    fn shift(p: Self) -> Point
+    /// Which of the 36 turned sets of discs of a piece belongs to its heading: see `Kit.discs`.
+    fn facing(p: Self) -> u64
+    fn pose(p: Self) -> Pose from {}
+    /// The place with its uncertainty, in 1e-9 mm.
+    fn frame(p: Self) -> Frame
+}
+
+/// Bounds on several numbers that say where places lie.
+pub trait Extent {
+    fn plus(a: Self, b: Self) -> Self from {}
+    /// The narrowest bounds that hold both.
+    fn around(a: Self, b: Self) -> Self from {}
+    /// Whether `b` could lie within `a` if it may move by `slack` in 1e-9 mm. Heights never move.
+    fn admits(a: Self, b: Self, slack: i64) -> bool
+}
+
+/// The numbers for one place: `near` for a search with play.
+pub trait Chart<S> { fn extent(p: Self, near: bool) -> S from {} }
+
+/// A place seen from above, in 1e-9 mm.
+@derive(Copy, Eq, Ord)
+pub struct Frame { x0: i64, x1: i64, y0: i64, y1: i64 }
+
+// ---- on the grid ----
+
+/// Nothing if a place lies off the grid or too far out for its arithmetic.
+pub fn grid_place(p: Pose) -> Option<Spot> {
+    let .Grid(s) = p else { return .None }
+    let far: i64 = 1073741824
+    if s.a <= -far || s.a >= far || s.b <= -far || s.b >= far || s.c <= -far || s.c >= far || s.d <= -far || s.d >= far { return .None }
+    .Some(s)
+}
+
+impl Nav for Spot {
+    fn laid(p: Self, step: Spot) -> Self { p.then(step) }
+    fn turned_round(p: Self) -> Self { p.reversed() }
+    fn copied(p: Self) -> Self { p }
+    fn onto(p: Self, target: Self, anchor: Self) -> Self {
+        let turn = floor_rem(anchor.h - target.h, 12)
+        let r = Spot { a: p.a - target.a, b: p.b - target.b, c: p.c - target.c, d: p.d - target.d, z: 0, h: 0 }.turned(turn)
+        Spot { a: anchor.a + r.a, b: anchor.b + r.b, c: anchor.c + r.c, d: anchor.d + r.d, z: anchor.z + p.z - target.z, h: (p.h + turn) % 12 }
+    }
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
+        let r = Spot { a: p.a - anchor.a, b: p.b - anchor.b, c: p.c - anchor.c, d: p.d - anchor.d, z: 0, h: 0 }.turned(-anchor.h)
+        .Some(Spot { h: floor_rem(p.h - anchor.h, 12), ..r })
+    }
+    fn rise_from(p: Self, anchor: Self) -> Option<i64> { .Some(p.z - anchor.z) }
+    fn far(p: Self, q: Self) -> f64 {
+        let (px, py) = p.search_xy()
+        let (qx, qy) = q.search_xy()
+        hypot(px - qx, py - qy)
+    }
+    fn turn_to(p: Self, q: Self) -> i64 {
+        let g = floor_rem(p.h - q.h, 12)
+        2 * std.num.min(g, 12 - g)
+    }
+    fn level_with(p: Self, q: Self) -> bool { p.z == q.z }
+    fn seen_from_above(p: Self) -> (f64, f64) { p.search_xy() }
+    fn climb_to(p: Self, q: Self) -> f64 { 0.125 * (p.z - q.z).abs().to_f64() }
+    fn sinks_below(p: Self, floor: Depth) -> bool { p.z < floor.units }
+    fn course(p: Self) -> i64 { 2 * p.h }
+    fn shift(p: Self) -> Point {
+        let (x, y) = p.search_xy()
+        Point { x, y, z: p.z.to_f64() / 20.0 }
+    }
+    fn facing(p: Self) -> u64 { p.h.to_u64() }
+    fn pose(p: Self) -> Pose { .Grid(p) }
+    fn frame(p: Self) -> Frame {
+        let s = wide_span(p)
+        Frame { x0: s.low[0], x1: s.high[0], y0: s.low[1], y1: s.high[1] }
+    }
+}
+
+/// Bounds on nine numbers of a pose on the grid. Without play these are the pose's own numbers and four sums of them that say
+/// where it lies; with play they are distances in 1e-9 mm, always rounded outwards, and the height.
+@derive(Copy, Eq, Hash)
+pub struct Span { low: [i64; 9], high: [i64; 9] }
+
+impl Chart<Span> for Spot { fn extent(p: Self, near: bool) -> Span { if near { wide_span(p) } else { exact_span(p) } } }
+
+fn exact_span(p: Spot) -> Span {
+    let x = 30 * p.a + 26 * p.b + 15 * p.c
+    let y = 15 * p.b + 26 * p.c + 30 * p.d
+    let numbers = [p.a, p.b, p.c, p.d, p.z, x, y, x + y, x - y]
+    Span { low: numbers, high: numbers }
+}
+
+fn wide_span(p: Spot) -> Span {
+    let (x0, x1) = enclosed(2 * p.a + p.c, p.b)
+    let (y0, y1) = enclosed(2 * p.d + p.b, p.c)
+    Span {
+        low: [x0, y0, x0 + y0, x0 - y1, 2 * x0 + y0, 2 * x0 - y1, x0 + 2 * y0, x0 - 2 * y1, p.z]
+        high: [x1, y1, x1 + y1, x1 - y0, 2 * x1 + y1, 2 * x1 - y0, x1 + 2 * y1, x1 - 2 * y0, p.z]
+    }
+}
+
+/// Bounds on (r + k*sqrt3) / 40 in units of 1e-9: sqrt3 lies between 1.732050807 and 1.732050808.
+fn enclosed(r: i64, k: i64) -> (i64, i64) {
+    let less: i64 = if k >= 0 { 1732050807 } else { 1732050808 }
+    let more: i64 = if k >= 0 { 1732050808 } else { 1732050807 }
+    let low = r * 25_000_000 + k * (less / 40) + floor_div_i64(k * (less % 40), 40)
+    let high = r * 25_000_000 + k * (more / 40) - floor_div_i64(-k * (more % 40), 40)
+    let guard = (low.abs() + high.abs()) / 1099511627776 + 2
+    (low - guard, high + guard)
+}
+
+/// `a / b` rounded down, `b` above 0.
+@inline
+pub fn floor_div_i64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((-a + b - 1) / b) } }
+
+/// How long the eight directions are in which distances are bounded, times 1e9 and rounded up.
+const NORMS: [i64; 8] = [1000000001, 1000000001, 1414213563, 1414213563, 2236067978, 2236067978, 2236067978, 2236067978]
+
+/// How much play widens the bound in one of these directions.
+fn widened(slack: i64, i: u64) -> i64 { slack / 1_000_000_000 * NORMS[i] + (slack % 1_000_000_000 * NORMS[i] + 999_999_999) / 1_000_000_000 }
+
+impl Extent for Span {
+    fn plus(a: Self, b: Self) -> Self {
+        let out = a
+        for i in 0..9u64 {
+            out.low[i] = a.low[i] + b.low[i]
+            out.high[i] = a.high[i] + b.high[i]
+        }
+        out
+    }
+    fn around(a: Self, b: Self) -> Self {
+        let out = a
+        for i in 0..9u64 {
+            out.low[i] = std.num.min(a.low[i], b.low[i])
+            out.high[i] = std.num.max(a.high[i], b.high[i])
+        }
+        out
+    }
+    fn admits(a: Self, b: Self, slack: i64) -> bool {
+        for i in 0..9u64 {
+            let pad = if slack > 0 && i < 8 { widened(slack, i) } else { 0 }
+            if a.low[i] - pad > b.high[i] || b.low[i] > a.high[i] + pad { return false }
+        }
+        true
+    }
+}
+
+// ---- anywhere ----
+
+pub fn any_place(p: Pose) -> Option<Place> { .Some(p.exact()) }
+
+impl Nav for Place {
+    fn laid(p: Self, step: Spot) -> Self { p.then(step.exact()) }
+    fn turned_round(p: Self) -> Self { p.reversed() }
+    fn copied(p: Self) -> Self { p.clone() }
+    fn onto(p: Self, target: Self, anchor: Self) -> Self {
+        let turn = anchor.heading - target.heading
+        let (x, y) = turned(p.x.sub(target.x), p.y.sub(target.y), turn)
+        Place { x: anchor.x.add(x), y: anchor.y.add(y), z: anchor.z.add(p.z).sub(target.z), heading: floor_rem(p.heading + turn, HEADINGS) }
+    }
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
+        let (x, y) = turned(p.x.sub(anchor.x), p.y.sub(anchor.y), -anchor.heading)
+        Place { x, y, z: Alg.whole(0), heading: floor_rem(p.heading - anchor.heading, HEADINGS) }.on_lattice()
+    }
+    fn rise_from(p: Self, anchor: Self) -> Option<i64> {
+        let z = p.z.sub(anchor.z)
+        if z.is_rational() { whole(z.a.mul_i64(20)) } else { .None }
+    }
+    fn far(p: Self, q: Self) -> f64 { hypot(q.x.sub(p.x).to_f64(), q.y.sub(p.y).to_f64()) }
+    fn turn_to(p: Self, q: Self) -> i64 {
+        let g = floor_rem(p.heading - q.heading, HEADINGS)
+        std.num.min(g, HEADINGS - g)
+    }
+    fn level_with(p: Self, q: Self) -> bool { p.z == q.z }
+    fn seen_from_above(p: Self) -> (f64, f64) { (p.x.to_f64(), p.y.to_f64()) }
+    fn climb_to(p: Self, q: Self) -> f64 { 2.5 * (p.z.to_f64() - q.z.to_f64()).abs() }
+    fn sinks_below(p: Self, floor: Depth) -> bool { p.z.sub(floor.exact).sign() < 0 }
+    fn course(p: Self) -> i64 { p.heading }
+    fn shift(p: Self) -> Point { Point { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64() } }
+    fn facing(p: Self) -> u64 { 12 + p.heading.to_u64() }
+    fn pose(p: Self) -> Pose { Pose.of(p.clone()) }
+    fn frame(p: Self) -> Frame {
+        let (x0, x1) = p.x.enclosed()
+        let (y0, y1) = p.y.enclosed()
+        Frame { x0: rounded_i64(x0), x1: rounded_i64(x1), y0: rounded_i64(y0), y1: rounded_i64(y1) }
+    }
+}
+
+/// A whole fraction as a number. All places that a file may name lie within these bounds.
+fn rounded_i64(x: rational.Rational) -> i64 { x.floor_bigint().to_i64_checked() ?? if x.is_neg() { std.i64.MIN / 2 } else { std.i64.MAX / 2 } }
+
+/// Whole numbers between which this lies, in 1e-9.
+fn Alg.enclosed(x: Alg) -> (rational.Rational, rational.Rational) {
+    let low = x.a.mul_i64(1_000_000_000)
+    let high = low.clone()
+    let i: u64 = 0
+    for part in [x.b.clone(), x.c.clone(), x.d.clone()] {
+        let less = [1414213562i64, 1732050807, 2449489742][i]
+        let up = !part.is_neg()
+        low = low.add(part.mul_i64(if up { less } else { less + 1 }))
+        high = high.add(part.mul_i64(if up { less + 1 } else { less }))
+        i += 1
+    }
+    low = low.floor()
+    high = high.ceil()
+    let guard = low.abs().add(high.abs()).mul(part(1, 1099511627776)).floor().add_i64(2)
+    (low.sub(guard), high.add(guard))
+}
+
+/// The same bounds as `Span` for exact numbers: without play the twelve fractions that a place consists of and four sums of
+/// them, with play eight distances and the four fractions of the height.
+@derive(Eq)
+pub struct WideSpan { low: Vec<rational.Rational>, high: Vec<rational.Rational> }
+
+/// The directions in which distances are bounded.
+const AXES: [(i64, i64); 8] = [(1, 0), (0, 1), (1, 1), (1, -1), (2, 1), (2, -1), (1, 2), (1, -2)]
+
+impl Chart<WideSpan> for Place {
+    fn extent(p: Self, near: bool) -> WideSpan {
+        if !near {
+            let x = weighed(p.x)
+            let y = weighed(p.y)
+            let numbers: Vec<rational.Rational> = []
+            for part in [p.x.clone(), p.y.clone(), p.z.clone()] { for q in [part.a.clone(), part.b.clone(), part.c.clone(), part.d.clone()] { numbers.push(q.clone()) } }
+            numbers.push(x.clone())
+            numbers.push(y.clone())
+            numbers.push(x.add(y))
+            numbers.push(x.sub(y))
+            return WideSpan { low: numbers.clone(), high: numbers }
+        }
+        let (x0, x1) = p.x.enclosed()
+        let (y0, y1) = p.y.enclosed()
+        let low: Vec<rational.Rational> = []
+        let high: Vec<rational.Rational> = []
+        for (a, b) in AXES {
+            low.push(x0.mul_i64(a).add(if b >= 0 { y0.mul_i64(b) } else { y1.mul_i64(b) }))
+            high.push(x1.mul_i64(a).add(if b >= 0 { y1.mul_i64(b) } else { y0.mul_i64(b) }))
+        }
+        for q in [p.z.a.clone(), p.z.b.clone(), p.z.c.clone(), p.z.d.clone()] {
+            low.push(q.clone())
+            high.push(q.clone())
+        }
+        WideSpan { low, high }
+    }
+}
+
+/// A fraction that grows about as the number does.
+fn weighed(x: Alg) -> rational.Rational { x.a.mul_i64(60).add(x.b.mul_i64(85)).add(x.c.mul_i64(104)).add(x.d.mul_i64(147)) }
+
+impl Extent for WideSpan {
+    fn plus(a: Self, b: Self) -> Self {
+        let out = WideSpan { low: [], high: [] }
+        for i in 0..a.low.len() {
+            out.low.push(a.low[i].add(b.low[i]))
+            out.high.push(a.high[i].add(b.high[i]))
+        }
+        out
+    }
+    fn around(a: Self, b: Self) -> Self {
+        let out = WideSpan { low: [], high: [] }
+        for i in 0..a.low.len() {
+            out.low.push(a.low[i].min(b.low[i]))
+            out.high.push(a.high[i].max(b.high[i]))
+        }
+        out
+    }
+    fn admits(a: Self, b: Self, slack: i64) -> bool {
+        for i in 0..a.low.len() {
+            let pad = if slack > 0 && i < 8 { widened(slack, i) } else { 0 }
+            if a.low[i].sub_i64(pad).gt(b.high[i]) || b.low[i].gt(a.high[i].add_i64(pad)) { return false }
+        }
+        true
+    }
+}

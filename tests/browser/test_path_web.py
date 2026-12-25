@@ -27,7 +27,7 @@ pytestmark = pytest.mark.browser
 
 
 def exercise_interactive_features(page):
-    """Run identically under local HTTP and the production-CSP Pyodide host."""
+    """Run identically under local HTTP and in the built app under its production CSP."""
     from playwright.sync_api import expect
 
     fixtures = Path(__file__).parents[1] / "fixtures"
@@ -316,8 +316,8 @@ def _builds(dist, count):
         for asset in assets:
             path = asset["url"].split("?", 1)[0]
             data = (dist / path).read_bytes()
-            # Only application text carries the stamp; runtime and archive bytes stay.
-            if "/" not in path and Path(path).suffix in {".js", ".html", ".css", ".py",
+            # Only application text carries the stamp; the engine's bytes stay.
+            if "/" not in path and Path(path).suffix in {".js", ".html", ".css",
                                                          ".webmanifest"}:
                 data = data.replace(original.encode(), build.encode())
             url = asset["url"].replace(original, build)

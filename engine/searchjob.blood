@@ -1,0 +1,383 @@
+/// One search that the editor has asked for, with what it has found so far.
+namespace duplo
+
+pub struct SearchJob {
+    id: str
+    revision: i64
+    base: Layout
+    stock: Vec<(u64, i64)>
+    room_left: i64  // bytes that a completion may add to a saved session
+    options: Options
+    depth: i64
+    effort: i64 = 1
+    target: u64  // so many results are wanted before the next pause
+    all_gaps: bool
+    offers: Vec<Offer> = []
+    keys: Vec<str> = []
+    reason: Option<str> = .None  // why nothing, or not everything, is offered
+    unsaveable: bool = false
+    touched: f64
+    status: str = "running"
+    stage: str = "templates"
+    complete: bool = false
+    pool: Vec<PairSearch> = []  // one of these two, or none where no search is needed
+    plans: Vec<AllGaps> = []
+}
+
+const NODES_FOR_ALL: i64 = 335000
+
+/// What a search needs from the session.
+pub struct Setting { revision: i64, layout: Layout, stock: Vec<(u64, i64)>, room_left: i64 }
+
+pub fn SearchJob.new(kit: Kit, with: Setting, body: Json, id: str, now: f64) -> SearchJob fails { Refused } {
+    let all = kit.all
+    let options = Options.read(all, body.get("options"))?
+    let stock: Vec<(u64, i64)> = []
+    for (kind, n) in with.stock { stock.push((kind, if options.exclude.contains(kind) { 0 } else { n })) }
+    let depth = whole_in(body.get("max_pieces"), 26, 1, 128, "max_pieces")?
+    let target = whole_in(body.get("max_results"), 8, 1, 50, "max_results")?.to_u64()
+    let slop = 0.0
+    if body.get("slop") is .Some(j) {
+        let .Some(x) = j.number()? else { fail Refused { text: "slop must be finite and non-negative" } }
+        if x < 0.0 || x > 1000000000.0 { fail Refused { text: "slop must be finite and non-negative" } }
+        slop = x
+    }
+    let reversing = flag_in(body.get("reversing"), "reversing and all_gaps must be booleans")?
+    let all_gaps = flag_in(body.get("all_gaps"), "reversing and all_gaps must be booleans")?
+    let base = with.layout.clone()
+    let opens = base.open_ends(all)
+    let grow = End { piece: 0, port: 0 }
+    let close = grow
+    if all_gaps {
+        if slop != 0.0 || reversing { fail Refused { text: "Close all gaps currently requires exact, non-reversing joins" } }
+        if opens.len() < 2 || opens.len() > 10 { fail Refused { text: "Close all gaps requires 2–10 open ends" } }
+    } else {
+        if is_missing(body.get("grow")) && is_missing(body.get("close")) {
+            if opens.len() != 2 { fail Refused { text: "pick two open ends, or use Close all gaps" } }
+            grow = opens[1]
+            close = opens[0]
+        } else {
+            grow = read_end(body.get("grow"), "grow")?
+            close = read_end(body.get("close"), "close")?
+        }
+        if grow == close || !opens.contains(grow) || !opens.contains(close) { fail Refused { text: "pick two distinct open ends" } }
+    }
+    for i in base.joint_issues(all) { if !i.is_play() { fail Refused { text: "Fix incompatible existing joints before starting this search" } } }
+    if all_gaps {
+        for (a, b) in base.meeting_pairs(all) {
+            if !base.kinds_mate(all, a, b) { fail Refused { text: "Pieces #${a.piece + 1} and #${b.piece + 1} meet but cannot join ($BRIDGE_JOINT); move one before closing all gaps" } }
+        }
+        let joined = base.clone()
+        for (a, b) in base.joinable_pairs(all) { let _ = try joined.join(all, a, b, false) }
+        if joined.bodies_overlap(all, kit.shapes, 0) { fail Refused { text: "The existing track overlaps itself; Check layout lists the pieces. Fix it before closing all gaps" } }
+    }
+    if !base.fits(kit, 0, options) { fail Refused { text: "Existing track crosses the room/keep-out limits; no pieces were moved" } }
+    let job = SearchJob { id: id.clone(), revision: with.revision, base: base.clone(), stock: stock.clone(), room_left: with.room_left, options: options.clone(), depth, target, all_gaps, touched: now }
+    if all_gaps {
+        if joint_gap_reason(kit, base, opens, stock) is .Some(reason) { job.give_up(reason, "joint check") } else {
+            job.stage = "close all: ${opens.len()} open ends left"
+            job.plan_all(0)
+        }
+        return job
+    }
+    if base.pose_of(all, grow).meets(base.pose_of(all, close)) {
+        let closed = base.clone()
+        closed.join(all, grow, close, false)?
+        job.accept(kit, Offer { layout: closed, gap: 0.0, direct: true, exact: true })
+        job.status = "direct_join"
+        job.stage = "direct join"
+        return job
+    }
+    if !reversing {
+        if joint_gap_reason(kit, base, [grow, close], stock) is .Some(reason) {
+            job.give_up(reason, "joint check")
+            return job
+        }
+        if height_gap_reason(kit, base, grow, close, stock) is .Some(reason) {
+            job.give_up(reason, "height check")
+            return job
+        }
+    }
+    let pool = PairSearch.new(kit, base, stock, grow, close, depth, 1, slop, reversing, options)
+    if reversing { job.stage = pool.cursors[0].stage.clone() }
+    job.pool.push(pool)
+    job
+}
+
+pub fn is_missing(value: Option<view Json>) -> bool { if value is .Some(j) { j is .Null } else { true } }
+
+pub fn flag_in(value: Option<view Json>, text: str) -> bool fails { Refused } {
+    let .Some(j) = value else { return false }
+    let .Bool(on) = j else { fail Refused { text: text.clone() } }
+    on
+}
+
+fn SearchJob.give_up(mut j: SearchJob, reason: str, stage: str) {
+    j.reason = .Some(reason.clone())
+    j.status = "exhausted"
+    j.complete = true
+    j.stage = stage.clone()
+}
+
+fn SearchJob.plan_all(mut j: SearchJob, nodes: i64) {
+    let first = Plan { base: j.base.clone(), stock: j.stock.clone(), slots: j.depth }
+    j.plans.clear()
+    j.plans.push(AllGaps { plans: [first], effort: j.effort, options: j.options.clone(), nodes, cap: nodes + NODES_FOR_ALL * j.effort })
+}
+
+pub fn SearchJob.nodes(j: SearchJob) -> i64 { if j.plans.len() > 0 { j.plans[0].nodes } else if j.pool.len() > 0 { j.pool[0].nodes() } else { 0 } }
+
+/// Keeps a completion, unless the same track has been found before or could not be saved.
+fn SearchJob.accept(mut j: SearchJob, kit: Kit, move offer: Offer) {
+    let key = offer.layout.added_key(kit.all, j.base)
+    if j.keys.contains(key) { return }
+    if !j.saveable(kit, offer.layout) {
+        j.unsaveable = true
+        j.reason = .Some("Some closures would make the session too large to save (1,500 pieces or 2 MB); they are not offered.")
+        return
+    }
+    j.keys.push(key)
+    j.offers.push(offer)
+}
+
+fn SearchJob.saveable(j: SearchJob, kit: Kit, layout: Layout) -> bool {
+    if layout.len() > MOST_PLACED { return false }
+    let new = Layout.empty()
+    for i in j.base.len()..layout.len() { let _ = new.put(layout.placed[i].kind, layout.placed[i].at.clone()) }
+    let file = new.to_json(kit.all)
+    let good = try {
+        let _ = read_layout(file)?
+        true
+    } catch { Refused { .. } => false }
+    if !good || layout.links().len() > MOST_JOINTS { return false }
+    // What it adds to the text of the session.
+    let o = Out.new()
+    o.spaced = true
+    o.open('[')
+    if file.get("placements") is .Some(placed) { o.json(placed) }
+    o.open('[')
+    for (a, b) in layout.links() { if a.piece >= j.base.len() || j.base.joined(a).is_none() { o.joint(a, b) } }
+    o.close(']')
+    o.close(']')
+    if o.bytes.len().to_i64() <= j.room_left { return true }
+    // Close to the limit the whole text decides.
+    let grown = Out.new()
+    grown.spaced = true
+    grown.layout(kit.all, layout)
+    let before = Out.new()
+    before.spaced = true
+    before.layout(kit.all, j.base)
+    grown.bytes.len().to_i64() - before.bytes.len().to_i64() <= j.room_left
+}
+
+pub fn SearchJob.tick(mut j: SearchJob, kit: Kit, turns: u64) {
+    if j.status != "running" { return }
+    for _ in 0..turns {
+        if j.all_gaps {
+            match j.plans[0].step(kit) {
+                .Over => { j.status = "bounded_complete" }
+                .Going(stage) => { j.stage = stage.clone() }
+                .Closed(offer) => {
+                    j.accept(kit, offer.clone())
+                    if j.offers.len() >= j.target { j.status = "results_ready" }
+                }
+                .Limited => {
+                    j.status = "limited"
+                    j.complete = false
+                }
+            }
+        } else {
+            match j.pool[0].step(kit) {
+                .Going(stage) => { j.stage = stage.clone() }
+                .Closed(offer, stage) => {
+                    j.stage = stage.clone()
+                    j.accept(kit, offer.clone())
+                    if j.offers.len() >= j.target { j.status = "results_ready" }
+                }
+                .Limited => {
+                    j.status = "limited"
+                    j.complete = false
+                }
+                .Exhausted => {
+                    j.status = "exhausted"
+                    j.complete = !j.unsaveable
+                }
+            }
+        }
+        if j.status != "running" { break }
+    }
+    if j.status != "running" && j.pool.len() > 0 && !j.unsaveable {
+        j.reason = .None
+        if (j.pool[0].cursors.any { c => c.cut }) { j.reason = .Some("Some walks pass through more existing junctions than a search can follow; closures along them were not searched.") }
+    }
+}
+
+pub fn SearchJob.more(mut j: SearchJob, harder_now: bool) {
+    if !harder_now && (j.status == "limited" || j.status == "bounded_complete" || j.status == "exhausted") { return }
+    if j.pool.len() == 0 && (!j.all_gaps || j.complete) { return }
+    if j.offers.len() >= MOST_RESULTS {
+        j.status = "result_cap"
+        return
+    }
+    if harder_now {
+        let (depth, effort) = harder(j.depth, j.effort)
+        j.depth = depth
+        j.effort = effort
+        if j.pool.len() > 0 { j.pool[0].search_harder() } else {
+            let nodes = j.plans[0].nodes
+            j.plan_all(nodes)
+        }
+        j.complete = false
+    }
+    j.target = std.num.min(MOST_RESULTS, std.num.max(j.target * 2, j.offers.len() + 8))
+    j.status = "running"
+}
+
+/// A page of the results, with how the search stands.
+pub fn SearchJob.answer(mut j: SearchJob, kit: Kit, body: Json, mut o: Out) fails { Refused } {
+    if body.get("sort") is .Some(s) { j.options.sort = find_sort(s) ?? 0 }
+    let page = whole_in(body.get("page"), 0, 0, 6, "page")?
+    o.open('{')
+    o.key("job_id")
+    o.text(j.id)
+    o.key("revision")
+    o.whole(j.revision)
+    o.key("status")
+    o.text(j.status)
+    o.key("stage")
+    o.text(j.stage)
+    o.key("searched")
+    o.whole(j.nodes())
+    o.key("found")
+    o.index(j.offers.len())
+    o.key("page")
+    o.whole(page)
+    o.key("sort")
+    o.text(SORTS[j.options.sort])
+    o.key("candidates")
+    o.offers(kit, j.offers, j.options.sort, page.to_u64(), j.base, j.stock, j.revision)
+    o.key("complete")
+    o.flag(j.complete)
+    o.key("reason")
+    o.words(j.reason)
+    o.key("options")
+    o.open('{')
+    o.key("room")
+    o.room(j.options.room)
+    o.key("keep_out")
+    o.open('[')
+    for r in j.options.keep_out { o.room(.Some(r)) }
+    o.close(']')
+    o.close('}')
+    o.key("max_pieces")
+    o.whole(j.depth)
+    let few = j.offers.len() < MOST_RESULTS
+    let (depth, effort) = harder(j.depth, j.effort)
+    let unfinished = if j.all_gaps { !j.complete } else if j.pool.len() > 0 { j.pool[0].cursors.any { c => !c.exhausted && !c.cut } } else { false }
+    o.key("can_harden")
+    o.flag(few && (depth != j.depth || effort != j.effort) && unfinished)
+    o.key("resumable")
+    o.flag(few && j.status != "exhausted" && j.status != "bounded_complete" && j.status != "direct_join" && j.status != "limited")
+    o.close('}')
+}
+
+pub fn Out.room(mut o: Out, r: Option<[f64; 4]>) {
+    let .Some(box) = r else {
+        o.null()
+        return
+    }
+    o.open('[')
+    for x in box { o.float(x) }
+    o.close(']')
+}
+
+/// One page of eight offers.
+pub fn Out.offers(mut o: Out, kit: Kit, offers: Vec<Offer>, sort: u64, page: u64, base: Layout, stock: Vec<(u64, i64)>, revision: i64) {
+    o.open('[')
+    let order = ranked(offers, kit, sort, base.len(), stock)
+    for i in std.num.min(page * 8, order.len())..std.num.min(page * 8 + 8, order.len()) { o.offer(kit, order[i], offers[order[i]], base, revision) }
+    o.close(']')
+}
+
+fn Out.offer(mut o: Out, kit: Kit, index: u64, offer: Offer, base: Layout, revision: i64) {
+    o.open('{')
+    o.key("index")
+    o.index(index)
+    o.key("revision")
+    o.whole(revision)
+    o.key("exact")
+    o.flag(offer.exact)
+    o.key("gap")
+    if offer.direct { o.whole(0) } else { o.float(rounded(offer.gap, 2)) }
+    o.key("kind")
+    o.text(if offer.reversing { "reversing" } else { "loop" })
+    o.key("added")
+    o.open('{')
+    let added = offer.layout.added(base.len())
+    for (kind, _) in offer.layout.counts() {
+        if added[kind] > 0 {
+            o.key(kit.all.list[kind].id)
+            o.whole(added[kind])
+        }
+    }
+    o.close('}')
+    o.key("open_stubs")
+    o.index(offer.layout.open_ends(kit.all).len())
+    o.key("size_cm")
+    o.size(kit, offer.layout)
+    o.key("preview")
+    o.open('{')
+    o.key("format")
+    o.text("duplotrain-preview/1")
+    o.key("base_revision")
+    o.whole(revision)
+    o.key("base_count")
+    o.index(base.len())
+    o.key("placements")
+    o.open('[')
+    for i in base.len()..offer.layout.len() {
+        o.open('{')
+        let _ = o.drawing(kit, offer.layout.placed[i])
+        o.close('}')
+    }
+    o.close(']')
+    o.close('}')
+    o.close('}')
+}
+
+// ---- why nothing can be found ----
+
+/// Why no completion can join one of these ends, if a bridge's end is among them that nothing left goes with.
+pub fn joint_gap_reason(kit: Kit, base: Layout, ends: Vec<End>, stock: Vec<(u64, i64)>) -> Option<str> {
+    let all = kit.all
+    let offered: Vec<Kind> = []
+    for (kind, _) in placeable(kit, stock, base, base.open_ends(all)) { for p in all.list[kind].ports { offered.push(p.kind) } }
+    let meeting = base.meeting_pairs(all)
+    for e in ends {
+        let kind = all.list[base.placed[e.piece].kind].ports[e.port].kind
+        if kind == .Track { continue }
+        let fits = offered.any { k => kind.mates(k) }
+        for (a, b) in meeting {
+            if a == e && base.kinds_mate(all, e, b) || b == e && base.kinds_mate(all, e, a) { fits = true }
+        }
+        if !fits { return .Some("impossible: no piece left can join that end ($BRIDGE_JOINT)") }
+    }
+    .None
+}
+
+/// Why no ordinary completion can join two ends at different heights, if the pieces left cannot climb that far.
+pub fn height_gap_reason(kit: Kit, base: Layout, grow: End, close: End, stock: Vec<(u64, i64)>) -> Option<str> {
+    let (_, _, p) = base.pose_of(kit.all, grow).xyz()
+    let (_, _, q) = base.pose_of(kit.all, close).xyz()
+    let height = (p - q).abs()
+    if height <= 0.000000001 { return .None }
+    let lift = Sum.new()
+    for (kind, n) in placeable(kit, stock, base, base.open_ends(kit.all)) {
+        let most: i64 = 0
+        for m in kit.moves[kind] { most = std.num.max(most, m.step.z.abs()) }
+        lift.add(most.to_f64() / 20.0 * n.to_f64())
+    }
+    let climb = lift.get()
+    if height <= climb + 0.000001 { return .None }
+    .Some("impossible: those ends differ by ${no_places(height)} mm in height and the remaining pieces can climb at most ${no_places(climb)} mm — the track up there can never come back down")
+}

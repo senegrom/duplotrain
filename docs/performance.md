@@ -198,5 +198,5 @@ query reaches), cache bounds, bit-identical sample clouds and cache isolation.
 Differential tests compare complete ordered solutions against the reference
 search with tables disabled, and check that the tables never add nodes, on both
 engines, with slippage and with reversing closures, and the browser suite closes,
-previews and applies gaps through the real Pyodide worker under the production
+previews and applies gaps through the real engine worker under the production
 content security policy.

@@ -1,0 +1,6 @@
+Package {
+    name: "duplo"
+    version: "0.1.0"
+    deps: [Dep { name: "rational", source: .Blood }]
+    ffi: Ffi { symbols: ["open_session", "dispatch", "read_reply"] }
+}

@@ -1,4 +1,4 @@
-"""Editor state and JSON API shared by the local host and Pyodide worker.
+"""Editor state and JSON API of the local host, and the reference for the web app's engine.
 
 Full exact layouts and candidates live here. Presentation payloads are disposable;
 HTTP framing, host validation and desktop launch belong to :mod:`duplotrain.gui`.
@@ -969,7 +969,7 @@ MUTATING_ROUTES = frozenset({
 
 
 def dispatch_session(session: Session, path: str, body: object) -> dict[str, Any]:
-    """Shared HTTP/Pyodide API. Call with the session lock on threaded hosts."""
+    """The API of every host. Call with the session lock on threaded ones."""
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
     if path == "/api/state":

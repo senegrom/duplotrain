@@ -339,7 +339,7 @@ lookahead-disabled searches on both engines, including 3-4-5 mm offset endpoints
 coefficients. Independent perturbed tails exercise the longer physical bounds.
 Additional cases cover 15° geometry, incomplete preprocessing, finite huge slop,
 cache limits and audited benchmark results. Browser coverage previews and applies
-a forced closure through the real Pyodide worker under the production CSP.
+a forced closure through the real engine worker under the production CSP.
 
 ## Reused geometric proofs are independent of search state
 
@@ -417,7 +417,7 @@ positions, counts, serialization round trips and undo.
 
 These contracts are exercised by `tests/test_drive.py`,
 `tests/test_stone_encounters.py`, `tests/test_stone_positions.py` and
-`tests/web/stone-selection.test.cjs`, including the HTTP and Pyodide dispatcher.
+`tests/web/stone-selection.test.cjs`, including the HTTP host and the dispatcher.
 
 ## Track claims a stud of floor past its ends
 

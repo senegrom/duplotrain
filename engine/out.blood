@@ -1,0 +1,90 @@
+/// Writes JSON as Python does: no blanks, or one after each comma and colon.
+namespace duplo
+
+pub struct Out {
+    bytes: std.bytes.Bytes
+    first: bool = true  // the next value is the first of its list, or belongs to a key
+    spaced: bool = false
+}
+
+pub fn Out.new() -> Out { Out { bytes: std.bytes.Bytes.new() } }
+
+fn Out.gap(mut o: Out) {
+    if !o.first { o.bytes.push_str(if o.spaced { ", " } else { "," }) }
+    o.first = false
+}
+
+/// Opens a list or an object with its bracket.
+pub fn Out.open(mut o: Out, bracket: u8) {
+    o.gap()
+    o.bytes.push_byte(bracket)
+    o.first = true
+}
+
+pub fn Out.close(mut o: Out, bracket: u8) {
+    o.bytes.push_byte(bracket)
+    o.first = false
+}
+
+pub fn Out.key(mut o: Out, key: str) {
+    o.gap()
+    write_text(mut o.bytes, key)
+    o.bytes.push_str(if o.spaced { ": " } else { ":" })
+    o.first = true
+}
+
+pub fn Out.text(mut o: Out, s: str) {
+    o.gap()
+    write_text(mut o.bytes, s)
+}
+
+pub fn Out.whole(mut o: Out, n: i64) {
+    o.gap()
+    o.bytes.push_i64(n)
+}
+
+pub fn Out.index(mut o: Out, n: u64) { o.whole(n.to_i64()) }
+
+pub fn Out.float(mut o: Out, x: f64) {
+    o.gap()
+    write_float(mut o.bytes, x)
+}
+
+pub fn Out.flag(mut o: Out, on: bool) { o.raw(if on { "true" } else { "false" }) }
+
+pub fn Out.null(mut o: Out) { o.raw("null") }
+
+/// Something that is JSON already.
+pub fn Out.raw(mut o: Out, json: str) {
+    o.gap()
+    o.bytes.push_str(json)
+}
+
+pub fn Out.json(mut o: Out, j: Json) {
+    o.gap()
+    j.write(mut o.bytes, o.spaced)
+}
+
+/// A string, or null.
+pub fn Out.words(mut o: Out, s: Option<str>) { if s is .Some(t) { o.text(t) } else { o.null() } }
+
+/// A connector as [piece, port].
+pub fn Out.end(mut o: Out, e: End) {
+    o.open('[')
+    o.index(e.piece)
+    o.index(e.port)
+    o.close(']')
+}
+
+pub fn Out.indices(mut o: Out, list: Vec<u64>) {
+    o.open('[')
+    for n in list { o.index(n) }
+    o.close(']')
+}
+
+/// The numbers of the entries that are set.
+pub fn Out.marked(mut o: Out, flags: Vec<bool>) {
+    o.open('[')
+    for i in 0..flags.len() { if flags[i] { o.index(i) } }
+    o.close(']')
+}

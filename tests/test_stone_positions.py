@@ -116,7 +116,7 @@ def test_http_removal_preserves_selected_position(position):
 
 
 @pytest.mark.parametrize("position", [None, 0, 1])
-def test_pyodide_adapter_preserves_selected_position(position):
+def test_the_adapter_preserves_the_selected_position(position):
     adapter = load_adapter(positioned_session())
     body = json.dumps(request(adapter.session, position))
     state = json.loads(adapter.dispatch("/api/stone", body))

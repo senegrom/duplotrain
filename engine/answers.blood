@@ -1,0 +1,911 @@
+/// What the editor's page is told: the layout as a drawing, what is owned, what can be placed, checks and train runs.
+namespace duplo
+
+// ---- the exact layout, as it is saved ----
+
+/// n / den in lowest terms, as Python writes a fraction.
+fn fraction_text(n: i64, den: i64) -> str {
+    let a = n.abs()
+    let b = den
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    if a == den { "${n / a}" } else { "${n / a}/${den / a}" }
+}
+
+fn Out.four(mut o: Out, a: str, b: str, c: str, d: str) {
+    o.open('[')
+    o.text(a)
+    o.text(b)
+    o.text(c)
+    o.text(d)
+    o.close(']')
+}
+
+fn Out.exact(mut o: Out, x: Alg) { o.four(x.a.to_str(), x.b.to_str(), x.c.to_str(), x.d.to_str()) }
+
+pub fn Out.joint(mut o: Out, a: End, b: End) {
+    o.open('[')
+    o.index(a.piece)
+    o.index(a.port)
+    o.index(b.piece)
+    o.index(b.port)
+    o.close(']')
+}
+
+pub fn Out.layout(mut o: Out, all: Pieces, l: Layout) {
+    o.open('{')
+    o.key("format")
+    o.text("duplotrain-layout/1")
+    o.key("placements")
+    o.open('[')
+    for p in l.placed {
+        o.open('{')
+        o.key("piece")
+        o.text(all.list[p.kind].id)
+        o.key("frame")
+        o.open('{')
+        if p.at is .Grid(s) {
+            o.key("x")
+            o.four(fraction_text(2 * s.a + s.c, 40), "0", fraction_text(s.b, 40), "0")
+            o.key("y")
+            o.four(fraction_text(2 * s.d + s.b, 40), "0", fraction_text(s.c, 40), "0")
+            o.key("z")
+            o.four(fraction_text(s.z, 20), "0", "0", "0")
+        } else {
+            let at = p.at.exact()
+            o.key("x")
+            o.exact(at.x)
+            o.key("y")
+            o.exact(at.y)
+            o.key("z")
+            o.exact(at.z)
+        }
+        o.key("heading")
+        o.whole(p.at.heading())
+        o.close('}')
+        o.close('}')
+    }
+    o.close(']')
+    o.key("links")
+    o.open('[')
+    for (a, b) in l.links() { o.joint(a, b) }
+    o.close(']')
+    o.key("accessories")
+    o.open('[')
+    for c in l.stones {
+        o.open('[')
+        o.index(c.piece)
+        o.text(STONES[c.stone])
+        if c.port is .Some(port) { o.index(port) }
+        o.close(']')
+    }
+    o.close(']')
+    o.close('}')
+}
+
+fn Out.counts(mut o: Out, all: Pieces, list: Vec<(u64, i64)>, of_stones: bool) {
+    o.open('{')
+    for (key, n) in list {
+        o.key(if of_stones { STONES[key].clone() } else { all.list[key].id.clone() })
+        o.whole(n)
+    }
+    o.close('}')
+}
+
+/// Everything that a session needs to come back.
+fn Out.snapshot(mut o: Out, all: Pieces, l: Layout, inventory: Vec<(u64, i64)>, stones: Vec<(u64, i64)>, unlimited: bool) {
+    o.open('{')
+    o.key("format")
+    o.text("duplotrain-session/1")
+    o.key("layout")
+    o.layout(all, l)
+    o.key("inventory")
+    o.counts(all, inventory, false)
+    o.key("stones")
+    o.counts(all, stones, true)
+    o.key("unlimited")
+    o.flag(unlimited)
+    o.close('}')
+}
+
+/// How long the saved session is, with blanks.
+pub fn saved_bytes(all: Pieces, l: Layout, inventory: Vec<(u64, i64)>, stones: Vec<(u64, i64)>, unlimited: bool) -> i64 {
+    let o = Out.new()
+    o.spaced = true
+    o.snapshot(all, l, inventory, stones, unlimited)
+    o.bytes.len().to_i64()
+}
+
+// ---- the drawing ----
+
+/// A number with two decimals at most.
+fn Out.short(mut o: Out, x: f64) { o.float(rounded(x, 2)) }
+
+/// How a piece is drawn, as part of an object. The answer is the middle of its first line.
+pub fn Out.drawing(mut o: Out, kit: Kit, p: Placed) -> (f64, f64) {
+    let piece = kit.all.list[p.kind]
+    let (cos, sin) = direction(p.at.heading())
+    let (x, y, z) = p.at.xyz()
+    let middle = (0.0, 0.0)
+    o.key("width")
+    o.float(piece.width)
+    o.key("lines")
+    o.open('[')
+    for k in 0..kit.drawn[p.kind].len() {
+        o.open('[')
+        let n = kit.drawn[p.kind][k].len()
+        for i in 0..n {
+            let q = kit.drawn[p.kind][k][i]
+            let at_x = x + cos * q.x - sin * q.y
+            let at_y = y + sin * q.x + cos * q.y
+            if k == 0 && i == n / 2 { middle = (at_x, at_y) }
+            o.open('[')
+            o.short(at_x)
+            o.short(at_y)
+            o.short(z + q.z)
+            o.close(']')
+        }
+        o.close(']')
+    }
+    o.close(']')
+    if piece.overhang > 0.0 {
+        o.key("overhang")
+        o.float(piece.overhang)
+    }
+    middle
+}
+
+/// What the page has to know about unusual pieces.
+fn Out.traits(mut o: Out, piece: Piece) {
+    if piece.overhang > 0.0 {
+        o.key("plate")
+        o.flag(true)
+    }
+    if !piece.is_drivable() {
+        o.key("drivable")
+        o.flag(false)
+    }
+}
+
+pub fn Kind.name(k: Kind) -> str { match k { .Track => "track", .RampTop => "ramp_top", .ArchFoot => "arch_foot" } }
+
+/// Width and depth in centimetres.
+pub fn Out.size(mut o: Out, kit: Kit, l: Layout) {
+    let b = l.bounds(kit.prints)
+    o.open('[')
+    o.float(rounded((b.right - b.left) / 10.0, 1))
+    o.float(rounded((b.high - b.low) / 10.0, 1))
+    o.close(']')
+}
+
+fn Out.issue(mut o: Out, i: Issue) {
+    o.open('{')
+    o.key("a")
+    o.end(i.a)
+    o.key("b")
+    o.end(i.b)
+    o.key("gap_mm")
+    o.float(i.gap)
+    o.key("height_mm")
+    o.float(i.height)
+    o.key("heading_error_deg")
+    o.whole(i.turn)
+    o.key("problems")
+    o.open('[')
+    for p in i.problems { o.text(p) }
+    o.close(']')
+    o.close('}')
+}
+
+fn Out.drawn_layout(mut o: Out, kit: Kit, l: Layout) {
+    o.open('{')
+    o.key("placements")
+    o.open('[')
+    for i in 0..l.len() {
+        let p = l.placed[i]
+        let piece = kit.all.list[p.kind]
+        o.open('{')
+        o.key("name")
+        o.text(piece.name)
+        let middle = o.drawing(kit, p)
+        o.key("ports")
+        o.open('[')
+        for port in 0..piece.ports.len() {
+            let e = End { piece: i, port }
+            let at = l.pose_of(kit.all, e)
+            let (x, y, _) = at.xyz()
+            o.open('{')
+            o.key("x")
+            o.short(x)
+            o.key("y")
+            o.short(y)
+            o.key("deg")
+            o.whole(at.heading() * 15)
+            o.key("open")
+            o.flag(l.joined(e).is_none())
+            o.key("sealed")
+            o.flag(piece.ports[port].sealed)
+            o.key("port")
+            o.index(port)
+            o.key("name")
+            o.text(piece.ports[port].name)
+            if piece.ports[port].kind != .Track {
+                o.key("kind")
+                o.text(piece.ports[port].kind.name())
+            }
+            o.close('}')
+        }
+        o.close(']')
+        o.traits(piece)
+        o.key("mid")
+        o.open('[')
+        o.short(middle.0)
+        o.short(middle.1)
+        o.close(']')
+        o.key("stone_ok")
+        o.flag(p.kind == STRAIGHT)
+        o.key("stone_marks")
+        o.open('[')
+        for c in l.stones {
+            if c.piece != i { continue }
+            o.open('{')
+            o.key("id")
+            o.text(STONES[c.stone])
+            o.key("at")
+            if c.port is .Some(port) { o.index(port) } else { o.null() }
+            o.close('}')
+        }
+        o.close(']')
+        o.close('}')
+    }
+    o.close(']')
+    let closed = l.is_closed(kit.all)
+    let issues = l.joint_issues(kit.all)
+    o.key("closed")
+    o.flag(closed)
+    o.key("exactly_closed")
+    o.flag(closed && issues.len() == 0)
+    o.key("joint_issues")
+    o.open('[')
+    for i in issues { o.issue(i) }
+    o.close(']')
+    o.key("size_cm")
+    o.size(kit, l)
+    o.close('}')
+}
+
+// ---- what never changes ----
+
+/// The pieces with the ways to place each.
+pub fn palette_json(kit: Kit) -> str {
+    let o = Out.new()
+    o.open('[')
+    for kind in 0..REAL_PIECES {
+        let piece = kit.all.list[kind]
+        o.open('{')
+        o.key("id")
+        o.text(piece.id)
+        o.key("name")
+        o.text(piece.name)
+        o.key("category")
+        o.text(piece.category)
+        o.key("junction")
+        o.flag(piece.is_junction())
+        o.key("provisional")
+        o.flag(piece.provisional)
+        o.key("variants")
+        o.open('[')
+        for m in kit.moves[kind] {
+            let turn = if m.step.h >= 6 { m.step.h - 12 } else { m.step.h }
+            let rise = m.step.z.to_f64() / 20.0
+            let label = "ahead"
+            if piece.is_junction() { label = "${piece.ports[m.entry].name}→${piece.ports[m.exit].name}" } else if turn > 0 { label = "turn left" } else if turn < 0 { label = "turn right" } else if rise > 0.5 { label = "↑ climb ${no_places(rise)}mm" } else if rise < -0.5 { label = "↓ descend ${no_places(-rise)}mm" }
+            o.way(piece, m.entry, m.exit, label)
+        }
+        if kit.moves[kind].len() == 0 { o.way(piece, 0, 0, "cap the end") }  // the end of a line, put there by hand
+        o.close(']')
+        o.traits(piece)
+        o.close('}')
+    }
+    o.close(']')
+    text_of(o.bytes)
+}
+
+fn Out.way(mut o: Out, piece: Piece, entry: u64, exit: u64, label: str) {
+    o.open('{')
+    o.key("entry")
+    o.index(entry)
+    o.key("exit")
+    o.index(exit)
+    o.key("label")
+    o.text(label)
+    let kind = piece.ports[entry].kind
+    if kind != .Track {
+        // The kinds of open ends that it goes with.
+        o.key("takes")
+        o.open('[')
+        for k in [Kind.Track, Kind.RampTop, Kind.ArchFoot] { if k.mates(kind) { o.text(k.name()) } }
+        o.close(']')
+    }
+    o.close('}')
+}
+
+pub fn sets_json(kit: Kit, sets: Vec<TrainSet>) -> str {
+    let o = Out.new()
+    o.open('[')
+    for s in sets {
+        o.open('{')
+        o.key("code")
+        o.text(s.code)
+        o.key("name")
+        o.text(s.name)
+        o.key("year")
+        o.whole(s.year)
+        o.key("pieces")
+        o.counts(kit.all, s.pieces, false)
+        o.key("stones")
+        o.counts(kit.all, s.stones, true)
+        o.close('}')
+    }
+    o.close(']')
+    text_of(o.bytes)
+}
+
+/// Name, colour, LEGO's number of the part, and what it does.
+const STONE_NOTES: [(str, str, str, str); 5] = [
+    ("Stop stone", "#c4281c", "38507", "stops the train")
+    ("Direction-change stone", "#237841", "38506", "reverses the train's direction of travel")
+    ("Refuel stone", "#0055bf", "38505", "pauses with a refuelling sound, then continues")
+    ("Lights stone", "#f4f4f4", "38508", "toggles the headlights")
+    ("Horn stone", "#f2cd37", "38509", "sounds the horn")
+]
+
+// ---- the state ----
+
+/// The whole state. A project that has just been opened is told with it.
+pub fn Out.state(mut o: Out, s: Session, project: Option<Project>) {
+    o.open('{')
+    o.state_fields(s)
+    if s.offers.len() > 0 && s.offers_revision == s.revision {
+        let nothing: Json = .Table([])
+        let page = Out.new()
+        let told = try {
+            page.published(s, nothing)?
+            true
+        } catch { Refused { .. } => false }
+        if told {
+            o.key("search_job")
+            o.raw(text_of(page.bytes))
+        }
+    }
+    if project is .Some(p) {
+        o.key("project")
+        o.open('{')
+        o.key("name")
+        o.text(p.name)
+        o.key("preferences")
+        o.raw(p.preferences)
+        o.close('}')
+    }
+    o.close('}')
+}
+
+/// The same with a page of a search that has published its results.
+pub fn Out.state_with(mut o: Out, s: Session, page: str) {
+    o.open('{')
+    o.state_fields(s)
+    o.key("search_job")
+    o.raw(page)
+    o.close('}')
+}
+
+fn Out.state_fields(mut o: Out, s: Session) {
+    let all = s.kit.all
+    let l = s.layout()
+    o.key("layout")
+    o.drawn_layout(s.kit, l)
+    o.key("open_ends")
+    o.open('[')
+    for e in l.open_ends(all) { o.end(e) }
+    o.close(']')
+    o.key("matable")
+    o.open('[')
+    for (a, b) in l.joinable_pairs(all) {
+        o.open('[')
+        o.end(a)
+        o.end(b)
+        o.close(']')
+    }
+    o.close(']')
+    o.key("train_switches")
+    o.open('[')
+    for w in Drive.new(all, l).switches {
+        let choices = w.choices.clone()
+        choices.sort()
+        o.open('{')
+        o.key("placement")
+        o.index(w.piece)
+        o.key("default")
+        o.index(choices[0])
+        o.key("options")
+        o.open('[')
+        for port in choices {
+            o.open('{')
+            o.key("port")
+            o.index(port)
+            o.key("name")
+            o.text(all.list[l.placed[w.piece].kind].ports[port].name)
+            o.close('}')
+        }
+        o.close(']')
+        o.close('}')
+    }
+    o.close(']')
+    o.key("inventory")
+    o.open('{')
+    o.key("owned")
+    let owned: Vec<(u64, i64)> = [(k, left_of(s.inventory, k)) for k in 0..REAL_PIECES]
+    o.counts(all, owned, false)
+    o.key("remaining")
+    o.counts(all, s.remaining(), false)
+    o.key("unlimited")
+    o.flag(s.unlimited)
+    o.close('}')
+    o.key("stones")
+    o.open('{')
+    o.key("catalog")
+    o.open('{')
+    for i in 0..STONES.len() {
+        o.key(STONES[i])
+        o.open('{')
+        o.key("name")
+        o.text(STONE_NOTES[i].0)
+        o.key("color")
+        o.text(STONE_NOTES[i].1)
+        o.key("design")
+        o.text(STONE_NOTES[i].2)
+        o.key("effect")
+        o.text(STONE_NOTES[i].3)
+        o.close('}')
+    }
+    o.close('}')
+    o.key("owned")
+    let stones: Vec<(u64, i64)> = [(k, left_of(s.stones, k)) for k in 0..STONES.len()]
+    o.counts(all, stones, true)
+    o.key("remaining")
+    let left = s.stones_left()
+    let rest: Vec<(u64, i64)> = [(k, left[k]) for k in 0..STONES.len()]
+    o.counts(all, rest, true)
+    o.close('}')
+    o.key("sets")
+    o.raw(s.boxes)
+    o.key("palette")
+    o.raw(s.palette)
+    let last = s.edits.len() - 1
+    o.key("can_undo")
+    o.flag(last > 0)
+    o.key("can_redo")
+    o.flag(s.future.len() > 0)
+    o.key("undo_label")
+    if last > 0 { o.text(s.edits[last].label) } else { o.null() }
+    o.key("redo_label")
+    if s.future.len() > 0 { o.text(s.future[s.future.len() - 1].1.label) } else { o.null() }
+    o.key("revision")
+    o.whole(s.revision)
+    o.key("instance")
+    o.text(s.instance)
+    o.key("snapshot")
+    o.snapshot(all, l, s.inventory, s.stones, s.unlimited)
+}
+
+/// A page of what a search has published: it stays when the search is gone.
+pub fn Out.published(mut o: Out, s: Session, body: Json) fails { Refused } {
+    let sort = if body.get("sort") is .Some(j) { find_sort(j) ?? 0 } else { 0 }
+    let page = whole_in(body.get("page"), 0, 0, 6, "page")?
+    o.open('{')
+    o.key("revision")
+    o.whole(s.revision)
+    o.key("status")
+    o.text("published")
+    o.key("found")
+    o.index(s.offers.len())
+    o.key("page")
+    o.whole(page)
+    o.key("sort")
+    o.text(SORTS[sort])
+    o.key("candidates")
+    o.offers(s.kit, s.offers, sort, page.to_u64(), s.layout(), s.remaining(), s.offers_revision)
+    o.close('}')
+}
+
+// ---- checks ----
+
+/// What is wrong with the layout: open ends, joints, pieces that overlap, and pieces that are not owned.
+pub fn Out.check(mut o: Out, s: Session) {
+    let kit = s.kit
+    let l = s.layout()
+    o.open('{')
+    o.key("revision")
+    o.whole(s.revision)
+    o.key("open_ends")
+    o.open('[')
+    for e in l.open_ends(kit.all) { o.end(e) }
+    o.close(']')
+    o.key("joint_issues")
+    o.open('[')
+    let faults: u64 = 0
+    for i in l.joint_issues(kit.all) {
+        o.issue(i)
+        faults += 1
+    }
+    let touching: Vec<Vec<u64>> = [l.neighbours(i) for i in 0..l.len()]
+    for (a, b) in l.meeting_pairs(kit.all) {
+        touching[a.piece].push(b.piece)
+        touching[b.piece].push(a.piece)
+        if l.kinds_mate(kit.all, a, b) { continue }
+        faults += 1
+        o.open('{')
+        o.key("a")
+        o.end(a)
+        o.key("b")
+        o.end(b)
+        o.key("problems")
+        o.open('[')
+        o.text("mismatched bridge joint")
+        o.close(']')
+        o.close('}')
+    }
+    o.close(']')
+    o.key("connector_closed")
+    o.flag(l.is_closed(kit.all) && faults == 0)
+    o.key("overlaps")
+    o.open('[')
+    // The larger bodies are asked as well: where two pieces just touch, the last bit decides, and both have to agree.
+    let bodies: Vec<Vec<Body>> = [l.placed[i].clouds(kit.all, i, kit.shapes.body[l.placed[i].kind]) for i in 0..l.len()]
+    let swept: Vec<Vec<Body>> = [l.placed[i].clouds(kit.all, i, kit.shapes.swept[l.placed[i].kind]) for i in 0..l.len()]
+    let found: u64 = 0
+    for i in 0..l.len() {
+        for j in 0..i {
+            if found == 200 || touching[i].contains(j) || !any_meet(swept[j], swept[i]) || !any_meet(bodies[j], bodies[i]) { continue }
+            o.open('[')
+            o.index(j)
+            o.index(i)
+            o.close(']')
+            found += 1
+        }
+    }
+    o.close(']')
+    o.key("overlap_check_complete")
+    o.flag(found < 200)
+    o.key("missing")
+    o.open('[')
+    for (kind, used) in l.counts() {
+        let where: Vec<u64> = []
+        for i in 0..l.len() { if l.placed[i].kind == kind { where.push(i) } }
+        o.missing(kit.all.list[kind].name, used.to_i64(), left_of(s.inventory, kind), where)
+    }
+    let seen: Vec<u64> = []
+    for c in l.stones { if !seen.contains(c.stone) { seen.push(c.stone) } }
+    for stone in seen {
+        let used: i64 = 0
+        let where: Vec<u64> = []
+        for c in l.stones {
+            if c.stone != stone { continue }
+            used += 1
+            if !where.contains(c.piece) { where.push(c.piece) }
+        }
+        where.sort()
+        o.missing(STONE_NOTES[stone].0, used, left_of(s.stones, stone), where)
+    }
+    o.close(']')
+    o.key("sandbox")
+    o.flag(s.unlimited)
+    o.key("provisional")
+    let provisional: Vec<u64> = []
+    for i in 0..l.len() { if kit.all.list[l.placed[i].kind].provisional { provisional.push(i) } }
+    o.indices(provisional)
+    o.key("model_note")
+    o.text("Sampled model check (8 mm); not a physical-clearance guarantee.")
+    o.close('}')
+}
+
+fn any_meet(one: Vec<Body>, other: Vec<Body>) -> bool {
+    for a in one { for b in other { if a.meets(b) { return true } } }
+    false
+}
+
+/// A line about a piece or stone of which more are used than owned.
+fn Out.missing(mut o: Out, name: str, used: i64, owned: i64, where: Vec<u64>) {
+    if used <= owned { return }
+    o.open('{')
+    o.key("name")
+    o.text(name)
+    o.key("used")
+    o.whole(used)
+    o.key("owned")
+    o.whole(owned)
+    o.key("missing")
+    o.whole(used - owned)
+    o.key("placements")
+    o.indices(where)
+    o.close('}')
+}
+
+// ---- a train ----
+
+/// Where the tongues point at first: what the user has chosen, or the default.
+fn tongues_in(d: Drive, value: Option<view Json>) -> Vec<u64> fails { Refused } {
+    let out = d.default_tongues()
+    let .Some(j) = value else { return out }
+    if j is .Null { return out }
+    let .Table(entries) = j else { fail Refused { text: "initial switch choices must be an object" } }
+    for e in entries {
+        let n: u64 = 0
+        let good = e.key.len() > 0 && e.key.len() <= 5
+        if good {
+            for i in 0..e.key.len() {
+                let c = e.key.byte(i)
+                if c < '0' || c > '9' {
+                    good = false
+                    break
+                }
+                n = n * 10 + (c - '0').to_u64()
+            }
+        }
+        if !good || "$n" != e.key { fail Refused { text: "invalid switch placement" } }
+        let at = d.switches.find_index { w => w.piece == n }
+        let .Some(i) = at else { fail Refused { text: "pick a valid switch placement once" } }
+        let port = e.value.whole() ?? -1
+        if port < 0 || !d.switches[i].choices.contains(port.to_u64()) { fail Refused { text: "pick a valid switch exit port" } }
+        out[i] = port.to_u64()
+    }
+    out
+}
+
+/// Drives one train and tells all it does.
+pub fn Out.train(mut o: Out, s: Session, body: Json) fails { Refused } {
+    let all = s.kit.all
+    let l = s.layout()
+    let start = read_end(body.get("start"), "start")?
+    if start.piece >= l.len() { fail Refused { text: "pick a valid train starting piece" } }
+    let piece = all.list[l.placed[start.piece].kind]
+    if start.port >= piece.ports.len() { fail Refused { text: "pick an unsealed entry port for the train" } }
+    if piece.ports[start.port].sealed { fail Refused { text: "pick an unsealed entry port for the train" } }
+    let d = Drive.new(all, l)
+    if !d.drivable[start.piece] { fail Refused { text: "choose an inward port of drivable track" } }
+    let tongues = tongues_in(d, body.get("switch_states"))?
+    if l.joint_issues(all).len() > 0 { fail Refused { text: "Test train needs track whose joints fit exactly; Check layout lists the others" } }
+    let drivable: u64 = 0
+    for can in d.drivable { if can { drivable += 1 } }
+    o.open('{')
+    o.key("revision")
+    o.whole(s.revision)
+    o.key("start")
+    o.end(start)
+    o.key("drivable_count")
+    o.index(drivable)
+    o.key("terminal")
+    let .Some(run) = d.run(all, start, tongues, MOST_PASSES) else {
+        o.null()
+        o.key("outcome")
+        o.text("limit")
+        o.key("steps")
+        o.raw("[]")
+        o.key("limit")
+        o.index(MOST_PASSES)
+        o.key("complete")
+        o.flag(false)
+        o.key("visited_drivable")
+        o.raw("[]")
+        o.key("unvisited")
+        o.null()
+        o.key("cycle_pieces")
+        o.raw("[]")
+        o.key("cycle_start")
+        o.null()
+        o.key("period")
+        o.null()
+        o.close('}')
+        return
+    }
+    if run.ending is .Some(e) {
+        o.open('{')
+        o.key("placement")
+        o.index(e.piece)
+        o.key("entry")
+        o.index(e.from)
+        o.key("at_port")
+        if e.at is .Some(port) { o.index(port) } else { o.null() }
+        o.key("reason")
+        o.text(e.reason)
+        o.close('}')
+    } else { o.null() }
+    o.key("outcome")
+    o.text(run.outcome.name())
+    o.key("complete")
+    o.flag(true)
+    o.key("steps")
+    o.open('[')
+    for p in run.passes {
+        o.open('[')
+        o.index(p.piece)
+        o.index(p.from)
+        o.index(p.to)
+        o.close(']')
+    }
+    o.close(']')
+    let round: Vec<bool> = Vec.filled(l.len(), false)
+    o.key("cycle_start")
+    if run.cycle is .Some(first) {
+        for i in first..run.passes.len() { round[run.passes[i].piece] = true }
+        o.index(first)
+        o.key("period")
+        o.index(run.passes.len() - first)
+    } else {
+        o.null()
+        o.key("period")
+        o.null()
+    }
+    o.key("reversals")
+    o.index(run.reversals)
+    let seen = run.visited(l.len())
+    let visited: Vec<bool> = []
+    let rest: Vec<bool> = []
+    for i in 0..l.len() {
+        visited.push(seen[i] && d.drivable[i])
+        rest.push(!seen[i] && d.drivable[i])
+    }
+    o.key("visited_drivable")
+    o.marked(visited)
+    o.key("unvisited")
+    o.marked(rest)
+    o.key("cycle_pieces")
+    o.marked(round)
+    o.close('}')
+}
+
+// ---- projects ----
+
+/// The name and the settings of a project file. `preferences` is JSON.
+pub struct Project { name: str, preferences: str }
+
+fn number_in(value: Option<view Json>, low: f64, high: f64, text: str) -> f64 fails { Refused } {
+    if value is .Some(j) {
+        let x = match j { .Whole(n) => n.to_f64(), .Float(x) => x, _ => std.f64.NAN }
+        if x >= low && x <= high { return x }
+    }
+    fail Refused { text: text.clone() }
+}
+
+pub fn Project.read(all: Pieces, data: Option<view Json>) -> Project fails { Refused } {
+    let known = if data is .Some(j) { if j.get("format") is .Some(f) { f.is_text("duplotrain-project/1") } else { false } } else { false }
+    if !known { fail Refused { text: "unrecognised project format" } }
+    let .Some(j) = data else { fail Refused { text: "unrecognised project format" } }
+    let name = ""
+    if j.get("name") is .Some(n) { if n is .Text(s) { name = stripped(s) } }
+    if name.len() == 0 || python_chars(name).len() > 80 { fail Refused { text: "project name must contain 1–80 characters" } }
+    let saved = if j.get("session") is .Some(s) { if s.get("format") is .Some(f) { f.is_text("duplotrain-session/1") } else { false } } else { false }
+    if !saved { fail Refused { text: "project must contain a session" } }
+    let o = Out.new()
+    o.open('{')
+    if j.get("preferences") is .Some(prefs) {
+        if prefs is .Table(_) {} else { fail Refused { text: "project preferences must be an object" } }
+        if prefs.get("view") is .Some(view_at) {
+            if view_at is .Table(_) {} else { fail Refused { text: "project view must be an object" } }
+            let x = number_in(view_at.get("x"), -10000000000.0, 10000000000.0, "view x must be a finite number from -10000000000.0 to 10000000000.0")?
+            let y = number_in(view_at.get("y"), -10000000000.0, 10000000000.0, "view y must be a finite number from -10000000000.0 to 10000000000.0")?
+            let scale = number_in(view_at.get("scale"), 0.000001, 4.0, "view scale must be a finite number from 1e-06 to 4")?
+            o.key("view")
+            o.open('{')
+            o.key("x")
+            o.float(x)
+            o.key("y")
+            o.float(y)
+            o.key("scale")
+            o.float(scale)
+            o.close('}')
+        }
+        if prefs.get("search") is .Some(search) {
+            if search is .Table(_) {} else { fail Refused { text: "project search settings must be an object" } }
+            let reversing = false
+            let told = false
+            if search.get("reversing") is .Some(r) {
+                if r is .Bool(on) {
+                    reversing = on
+                    told = true
+                }
+            }
+            if !told { fail Refused { text: "reversing must be a boolean" } }
+            let most = whole_in(search.get("max_pieces"), -1, 1, 128, "max_pieces")?
+            if most < 0 { fail Refused { text: "max_pieces must be an integer from 1 to 128" } }
+            let slop = number_in(search.get("slop"), 0.0, 1000000000.0, "slop must be a finite number from 0 to 1000000000.0")?
+            o.key("search")
+            o.open('{')
+            o.key("max_pieces")
+            o.whole(most)
+            o.key("reversing")
+            o.flag(reversing)
+            o.key("slop")
+            o.float(slop)
+            if search.get("options") is .Some(options) {
+                let read = Options.read(all, .Some(options))?
+                let names: Vec<str> = [all.list[k].id.clone() for k in read.exclude]
+                names.sort()
+                o.key("options")
+                o.open('{')
+                o.key("sort")
+                o.text(SORTS[read.sort])
+                o.key("exclude")
+                o.open('[')
+                for n in names { o.text(n) }
+                o.close(']')
+                o.key("room")
+                o.room(read.room)
+                o.key("keep_out")
+                o.open('[')
+                for r in read.keep_out { o.room(.Some(r)) }
+                o.close(']')
+                o.close('}')
+            }
+            o.close('}')
+        }
+    }
+    o.close('}')
+    Project { name, preferences: text_of(o.bytes) }
+}
+
+// ---- values as Python words them ----
+
+/// Python's `repr`.
+pub fn Json.show(j: Json) -> str {
+    match j {
+        .Null => "None"
+        .Bool(on) => if on { "True" } else { "False" }
+        .Whole(n) => "$n"
+        .Huge(n) => n.to_str()
+        .Float(x) => if x.is_nan() { "nan" } else if x.is_finite() { float_text(x) } else if x > 0.0 { "inf" } else { "-inf" }
+        .Text(s) => quoted(s)
+        .List(items) => {
+            let out = "["
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                out.push(items[i].show())
+            }
+            out.push("]")
+            out
+        }
+        .Table(entries) => {
+            let out = "{"
+            for i in 0..entries.len() {
+                if i > 0 { out.push(", ") }
+                out.push(quoted(entries[i].key))
+                out.push(": ")
+                out.push(entries[i].value.show())
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+/// Python's `str`: a text as it is, anything else like `repr`.
+pub fn Json.as_text(j: Json) -> str { if j is .Text(s) { s.clone() } else { j.show() } }
+
+/// Without blanks at its ends, of all the kinds that Python knows.
+pub fn stripped(s: str) -> str {
+    let chars = python_chars(s)
+    let from: u64 = 0
+    let to = chars.len()
+    while from < to && is_blank(chars[from]) { from += 1 }
+    while to > from && is_blank(chars[to - 1]) { to -= 1 }
+    let out = std.bytes.Bytes.new()
+    for i in from..to { push_char(mut out, chars[i]) }
+    text_of(out)
+}
+
+fn is_blank(c: u32) -> bool {
+    c >= 9 && c <= 13 || c >= 28 && c <= 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}

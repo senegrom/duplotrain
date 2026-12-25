@@ -1,0 +1,550 @@
+/// The editor's state: the layout, what is owned, how it came to that, and the search that is under way.
+namespace duplo
+
+pub struct Edit { inventory: Vec<(u64, i64)>, stones: Vec<(u64, i64)>, unlimited: bool, label: str }
+
+pub struct Session {
+    kit: Kit
+    sets: Vec<TrainSet>
+    palette: str  // these two as JSON: they never change
+    boxes: str
+    inventory: Vec<(u64, i64)>  // in the order in which the pieces came in
+    stones: Vec<(u64, i64)>
+    unlimited: bool = false
+    history: Vec<Layout>  // the last one is the layout now
+    edits: Vec<Edit>
+    future: Vec<(Layout, Edit)> = []
+    offers: Vec<Offer> = []  // what a search has published
+    offers_revision: i64 = -1
+    revision: i64 = 0
+    instance: str
+    search: Vec<SearchJob> = []  // at most one of these two jobs
+    routes: Vec<RouteJob> = []
+    now: f64 = 0.0  // milliseconds, told with every request
+    jobs: u64 = 0  // that have begun so far
+    turns: u64 = 32  // steps of a search with every request
+}
+
+const MOST_BYTES: i64 = 2097152
+const MOST_SAVED: i64 = 2096128
+const MOST_UNDO: u64 = 200
+const PLENTY: i64 = 999
+
+pub fn Session.new(instance: str) -> Session {
+    let kit = Kit.new()
+    let sets = train_sets()
+    let inventory: Vec<(u64, i64)> = [(STRAIGHT, 8), (CURVE, 24), (SWITCH, 2), (CROSSING, 1), (LEVEL_CROSSING, 2), (BUFFER, 2), (SLOPE, 2), (RAMP, 2), (SPAN, 2)]
+    let stones: Vec<(u64, i64)> = [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
+    let first = Edit { inventory: inventory.clone(), stones: stones.clone(), unlimited: false, label: "layout change" }
+    let palette = palette_json(kit)
+    let boxes = sets_json(kit, sets)
+    Session { kit, sets, palette, boxes, inventory, stones, history: [Layout.empty()], edits: [first], instance: instance.clone() }
+}
+
+fn Session.layout(s: Session) -> view Layout { s.history[s.history.len() - 1] }
+
+/// What is left of each piece, in the order of the box.
+pub fn Session.remaining(s: Session) -> Vec<(u64, i64)> {
+    let out: Vec<(u64, i64)> = []
+    let used = s.layout().added(0)
+    for kind in 0..REAL_PIECES { out.push((kind, if s.unlimited { PLENTY } else { std.num.max(0i64, left_of(s.inventory, kind) - used[kind]) })) }
+    out
+}
+
+fn Session.stones_left(s: Session) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for stone in 0..STONES.len() {
+        let n = left_of(s.stones, stone)
+        for c in s.layout().stones { if c.stone == stone { n -= 1 } }
+        out.push(if s.unlimited { PLENTY } else { std.num.max(0i64, n) })
+    }
+    out
+}
+
+/// A name for a job that begins: nobody else has the same instance.
+fn Session.next_id(mut s: Session) -> str {
+    s.jobs += 1
+    let out = std.bytes.Bytes.new()
+    out.push_str(s.instance)
+    push_hex(mut out, "", s.jobs.to_u32(), 16)
+    text_of(out)
+}
+
+// ---- changes ----
+
+/// Forgets what was found for the layout as it was.
+fn Session.move_on(mut s: Session) {
+    s.revision += 1
+    s.offers.clear()
+    s.offers_revision = -1
+    s.search.clear()
+    s.routes.clear()
+}
+
+/// Makes a change that can be undone, if the result can be saved.
+fn Session.commit(mut s: Session, move layout: Layout, move inventory: Vec<(u64, i64)>, move stones: Vec<(u64, i64)>, unlimited: bool, label: str) fails { Refused } {
+    let _ = read_layout(layout.to_json(s.kit.all))?
+    if saved_bytes(s.kit.all, layout, inventory, stones, unlimited) > MOST_SAVED { fail Refused { text: "session is too large to save; remove pieces before adding more" } }
+    let edit = Edit { inventory: inventory.clone(), stones: stones.clone(), unlimited, label: label.clone() }
+    s.history.push(layout)
+    s.edits.push(edit)
+    s.inventory = inventory
+    s.stones = stones
+    s.unlimited = unlimited
+    if s.history.len() > MOST_UNDO {
+        let _ = s.history.try_remove(0)
+        let _ = s.edits.try_remove(0)
+    }
+    s.future.clear()
+    s.move_on()
+}
+
+fn Session.push(mut s: Session, move layout: Layout, label: str) fails { Refused } {
+    let inventory = s.inventory.clone()
+    let stones = s.stones.clone()
+    let unlimited = s.unlimited
+    s.commit(move layout, move inventory, move stones, unlimited, label)?
+}
+
+fn Session.take_over(mut s: Session, e: Edit) {
+    s.inventory = e.inventory.clone()
+    s.stones = e.stones.clone()
+    s.unlimited = e.unlimited
+}
+
+fn Session.undo(mut s: Session) {
+    if s.history.len() < 2 { return }
+    if s.history.try_pop() is .Some(layout) { if s.edits.try_pop() is .Some(edit) { s.future.push((layout.clone(), edit.clone())) } }
+    let last = s.edits[s.edits.len() - 1].clone()
+    s.take_over(last)
+    s.move_on()
+}
+
+fn Session.redo(mut s: Session) {
+    let .Some(next) = s.future.try_pop() else { return }
+    let (layout, edit) = next
+    s.take_over(edit)
+    s.history.push(layout)
+    s.edits.push(edit)
+    s.move_on()
+}
+
+/// A number from 0 on in a request.
+fn index_in(value: Json, name: str) -> u64 fails { Refused } {
+    match value {
+        .Whole(n) => { if n >= 0 { return n.to_u64() } }
+        .Huge(n) => { if !n.is_neg() { return std.u64.MAX } }  // larger than any there is
+        _ => {}
+    }
+    fail Refused { text: "$name must be a non-negative integer" }
+}
+
+/// A connector in a request: [piece, port].
+pub fn read_end(value: Option<view Json>, name: str) -> End fails { Refused } {
+    let .Some(j) = value else { fail Refused { text: "$name must be a [placement, port] integer pair" } }
+    end_in(j, name)?
+}
+
+fn end_in(value: Json, name: str) -> End fails { Refused } {
+    let text = "$name must be a [placement, port] integer pair"
+    let .List(items) = value else { fail Refused { text } }
+    if items.len() != 2 { fail Refused { text } }
+    End { piece: index_in(items[0], "$name placement")?, port: index_in(items[1], "$name port")? }
+}
+
+/// A field that has to be there. Python names the missing one in quotes.
+fn needed(body: Json, key: str) -> view Json fails { Refused } {
+    let .Some(j) = body.get(key) else { fail Refused { text: "'$key'" } }
+    j
+}
+
+fn Session.attach(mut s: Session, body: Json) fails { Refused } {
+    let piece = needed(body, "piece")?.clone()
+    let entry = needed(body, "entry")?.clone()
+    let kind: u64 = 0
+    match piece {
+        .Text(id) => {
+            let .Some(k) = s.kit.all.find(id) else { fail Refused { text: "unknown piece ${quoted(id)}" } }
+            kind = k
+        }
+        .List(_) => fail Refused { text: "cannot use 'list' as a dict key (unhashable type: 'list')" }
+        .Table(_) => fail Refused { text: "cannot use 'dict' as a dict key (unhashable type: 'dict')" }
+        _ => fail Refused { text: "unknown piece ${piece.show()}" }
+    }
+    let id = s.kit.all.list[kind].id.clone()
+    if left_of(s.remaining(), kind) <= 0 { fail Refused { text: "no ${quoted(id)} left in the box (edit the inventory)" } }
+    let ports = s.kit.all.list[kind].ports.len()
+    let port = entry.whole() ?? -1
+    if port < 0 || port >= ports.to_i64() { fail Refused { text: "pick a valid, unsealed entry port" } }
+    if s.kit.all.list[kind].ports[port.to_u64()].sealed { fail Refused { text: "pick a valid, unsealed entry port" } }
+    let layout = s.layout().to_owned()
+    if is_missing(body.get("at")) {
+        if layout.len() > 0 { fail Refused { text: "pick an open end to attach to" } }
+        let _ = layout.put(kind, Pose.origin().frame_at(s.kit.all.list[kind].ports[port.to_u64()].at))
+    } else {
+        let at = read_end(body.get("at"), "at")?
+        if !layout.open_ends(s.kit.all).contains(at) { fail Refused { text: "pick an open, unsealed end to attach to" } }
+        let _ = layout.attach(s.kit.all, kind, port.to_u64(), at)?
+    }
+    s.push(move layout, "attach piece")?
+}
+
+fn Session.join(mut s: Session, body: Json) fails { Refused } {
+    let one = needed(body, "a")?.clone()
+    let other = needed(body, "b")?.clone()
+    let a = end_in(one, "a")?
+    let b = end_in(other, "b")?
+    let layout = s.layout().to_owned()
+    let opens = layout.open_ends(s.kit.all)
+    if a == b || !opens.contains(a) || !opens.contains(b) { fail Refused { text: "pick two distinct open ends to join" } }
+    layout.join(s.kit.all, a, b, false)?
+    s.push(move layout, "join ends")?
+}
+
+fn Session.remove(mut s: Session, body: Json) fails { Refused } {
+    let value = needed(body, "placement")?.clone()
+    let index = index_in(value, "placement")?
+    if index >= s.layout().len() { fail Refused { text: "no placement ${value.show()}" } }
+    let layout = s.layout().remove(index)
+    s.push(move layout, "remove piece")?
+}
+
+/// A count of pieces: a whole number, or the digits that were typed.
+fn count_in(value: Json) -> i64 fails { Refused } {
+    let n = value.whole() ?? -1
+    if value is .Text(s) {
+        if s.len() > 0 && s.len() <= 5 {
+            n = 0
+            for i in 0..s.len() {
+                let c = s.byte(i)
+                if c < '0' || c > '9' {
+                    n = -1
+                    break
+                }
+                n = n * 10 + (c - '0').to_i64()
+            }
+        }
+    }
+    if n < 0 || n > MOST_OWNED { fail Refused { text: "counts must be whole numbers from 0 to $MOST_OWNED" } }
+    n
+}
+
+fn set_count(mut list: Vec<(u64, i64)>, key: u64, n: i64) {
+    let at = list.find_index { e => e.0 == key }
+    if at is .Some(i) { list[i].1 = n } else { list.push((key, n)) }
+}
+
+/// Whether two lists of counts say the same. A count of 0 says nothing.
+fn same_counts(one: Vec<(u64, i64)>, other: Vec<(u64, i64)>) -> bool {
+    for (key, n) in one { if left_of(other, key) != n { return false } }
+    for (key, n) in other { if left_of(one, key) != n { return false } }
+    true
+}
+
+fn Session.set_counts(mut s: Session, move inventory: Vec<(u64, i64)>, move stones: Vec<(u64, i64)>) fails { Refused } {
+    if same_counts(inventory, s.inventory) && same_counts(stones, s.stones) { return }
+    let layout = s.layout().to_owned()
+    let unlimited = s.unlimited
+    s.commit(move layout, move inventory, move stones, unlimited, "inventory change")?
+}
+
+fn Session.count(mut s: Session, body: Json) fails { Refused } {
+    let inventory = s.inventory.clone()
+    let stones = s.stones.clone()
+    if body.get("counts") is .Some(counts) {
+        let .Table(entries) = counts else { fail Refused { text: "counts must be a JSON object" } }
+        for e in entries {
+            if s.kit.all.find(e.key) is .Some(kind) { set_count(mut inventory, kind, count_in(e.value)?) } else {
+                let .Some(stone) = find_stone(e.key) else { fail Refused { text: "unknown piece ${quoted(e.key)}" } }
+                set_count(mut stones, stone, count_in(e.value)?)
+            }
+        }
+    }
+    s.set_counts(move inventory, move stones)?
+}
+
+fn Session.add_set(mut s: Session, body: Json) fails { Refused } {
+    let code = stripped(needed(body, "code")?.as_text())
+    let found = s.sets.find_index { b => b.code == code }
+    let .Some(i) = found else {
+        let codes: Vec<str> = [b.code.clone() for b in s.sets]
+        codes.sort()
+        let known = ""
+        for c in codes { known.push(if known.len() > 0 { ", $c" } else { c }) }
+        fail Refused { text: "unknown set ${quoted(code)}; known sets: $known" }
+    }
+    let inventory = s.inventory.clone()
+    let stones = s.stones.clone()
+    for (kind, n) in s.sets[i].pieces {
+        let all = left_of(inventory, kind) + n
+        if all > MOST_OWNED { fail Refused { text: "counts must be whole numbers from 0 to $MOST_OWNED" } }
+        set_count(mut inventory, kind, all)
+    }
+    for (stone, n) in s.sets[i].stones {
+        let all = left_of(stones, stone) + n
+        if all > MOST_OWNED { fail Refused { text: "counts must be whole numbers from 0 to $MOST_OWNED" } }
+        set_count(mut stones, stone, all)
+    }
+    s.set_counts(move inventory, move stones)?
+}
+
+fn Session.set_unlimited(mut s: Session, body: Json) fails { Refused } {
+    let on: Option<bool> = if body.get("on") is .Some(j) { if j is .Bool(b) { .Some(b) } else { .None } } else { .None }
+    let .Some(yes) = on else { fail Refused { text: "unlimited must be a boolean" } }
+    if yes == s.unlimited { return }
+    let layout = s.layout().to_owned()
+    let inventory = s.inventory.clone()
+    let stones = s.stones.clone()
+    s.commit(move layout, move inventory, move stones, yes, "sandbox change")?
+}
+
+fn Session.toggle_stone(mut s: Session, body: Json) fails { Refused } {
+    let place = needed(body, "placement")?.clone()
+    let id = needed(body, "id")?.as_text()
+    let .Some(stone) = find_stone(id) else { fail Refused { text: "unknown action stone ${quoted(id)}" } }
+    let piece = index_in(place, "placement")?
+    if piece >= s.layout().len() { fail Refused { text: "no placement ${place.show()}" } }
+    let kind = s.layout().placed[piece].kind
+    let port: Option<u64> = .None
+    if body.get("at_port") is .Some(j) {
+        if j is .Null {} else {
+            let n = j.whole() ?? -1
+            if n < 0 || n >= s.kit.all.list[kind].ports.len().to_i64() { fail Refused { text: "pick a valid stone position" } }
+            port = .Some(n.to_u64())
+        }
+    }
+    let only_away = flag_in(body.get("remove"), "remove must be a boolean")?
+    let layout = s.layout().to_owned()
+    let clip = Clip { piece, stone, port }
+    if layout.unclip(clip) {
+        s.push(move layout, "remove stone")?
+        return
+    }
+    if only_away { fail Refused { text: "no such stone at the selected position" } }
+    let _ = check_stone(s.kit.all, kind, id)?
+    if s.stones_left()[stone] <= 0 { fail Refused { text: "no ${quoted(id)} left (edit the inventory)" } }
+    layout.stones.push(clip)
+    s.push(move layout, "place stone")?
+}
+
+fn Session.apply(mut s: Session, body: Json) fails { Refused } {
+    let value = needed(body, "index")?.clone()
+    if s.offers_revision != s.revision { fail Refused { text: "candidate is stale (solve again)" } }
+    let index = index_in(value, "index")?
+    if index >= s.offers.len() { fail Refused { text: "no such candidate (solve again)" } }
+    let layout = s.offers[index].layout.clone()
+    let used = s.layout().added(0)
+    let now = layout.added(0)
+    for (kind, n) in s.remaining() { if now[kind] - used[kind] > n { fail Refused { text: "candidate exceeds the current inventory (solve again)" } } }
+    s.push(move layout, "apply completion")?
+}
+
+/// Counts by name, as they are saved.
+fn counts_in(all: Pieces, value: Option<view Json>, of_stones: bool) -> Vec<(u64, i64)> fails { Refused } {
+    let .Some(j) = value else { fail Refused { text: "counts must be a JSON object" } }
+    let .Table(entries) = j else { fail Refused { text: "counts must be a JSON object" } }
+    let out: Vec<(u64, i64)> = []
+    for e in entries {
+        let known = if of_stones { find_stone(e.key) } else { all.find(e.key) }
+        let .Some(key) = known else { fail Refused { text: "unknown piece ${quoted(e.key)}" } }
+        out.push((key, count_in(e.value)?))
+    }
+    out
+}
+
+/// Takes over a saved session. A project that is opened can be undone; a session that is recovered begins anew.
+fn Session.restore(mut s: Session, data: Option<view Json>, anew: bool) fails { Refused } {
+    let known = if data is .Some(j) { if j.get("format") is .Some(f) { f.is_text("duplotrain-session/1") } else { false } } else { false }
+    if !known { fail Refused { text: "unrecognised session format" } }
+    let .Some(j) = data else { return }
+    let inventory = counts_in(s.kit.all, j.get("inventory"), false)?
+    let stones = counts_in(s.kit.all, j.get("stones"), true)?
+    let on: Option<bool> = if j.get("unlimited") is .Some(u) { if u is .Bool(b) { .Some(b) } else { .None } } else { .None }
+    let .Some(unlimited) = on else { fail Refused { text: "unlimited must be a boolean" } }
+    let nothing: Json = .Null
+    let layout = if j.get("layout") is .Some(l) { Layout.from_json(s.kit.all, l)? } else { Layout.from_json(s.kit.all, nothing)? }
+    s.commit(move layout, move inventory, move stones, unlimited, "project restore")?
+    if anew {
+        let last = s.history[s.history.len() - 1].clone()
+        let edit = s.edits[s.edits.len() - 1].clone()
+        s.history = [last]
+        s.edits = [edit]
+    }
+}
+
+// ---- requests ----
+
+/// Another tab has changed the session.
+struct Conflict {}
+
+/// Answers a request, as text. `path` says what is wanted, `body` is JSON.
+pub fn Session.dispatch(mut s: Session, path: str, body: str) -> std.bytes.Bytes {
+    let o = Out.new()
+    try { s.serve(path, body, mut o)? } catch {
+        Refused { text } => {
+            o = Out.new()
+            o.open('{')
+            o.key("__error")
+            o.text(text)
+            o.close('}')
+        }
+        Conflict { .. } => {
+            o = Out.new()
+            o.open('{')
+            o.key("__error")
+            o.text("The session changed in another tab, or this page is out of date. Your action was not applied. Review the refreshed layout and try again.")
+            o.key("code")
+            o.text("stale_revision")
+            o.key("state")
+            o.state(s, .None)
+            o.close('}')
+        }
+    }
+    o.bytes
+}
+
+fn Session.serve(mut s: Session, path: str, text: str, mut o: Out) fails { Refused, Conflict } {
+    let body: Json = .Table([])
+    if text.len() > 0 {
+        if text.len().to_i64() > MOST_BYTES { fail Refused { text: "request body larger than 2 MB" } }
+        check_depth(text)?
+        body = Json.read(text)?
+    }
+    if body is .Table(_) {} else { fail Refused { text: "request body must be a JSON object" } }
+    if path == "/api/state" {
+        o.state(s, .None)
+        return
+    }
+    let searching = path.starts_with("/api/search/")
+    let trying = path.starts_with("/api/routes/")
+    if !is_route(path) { fail Refused { text: "no route $path" } }
+    let seen = if body.get("revision") is .Some(r) { r.whole() ?? -1 } else { -1 }
+    let same = if body.get("instance") is .Some(i) { i.is_text(s.instance) } else { true }
+    if seen != s.revision || !same { fail Conflict {} }
+    if searching {
+        s.serve_search(path["/api/search/".len()..], body, mut o)?
+        return
+    }
+    if trying {
+        s.serve_routes(path["/api/routes/".len()..], body, mut o)?
+        return
+    }
+    match path {
+        "/api/attach" => s.attach(body)?
+        "/api/join" => s.join(body)?
+        "/api/undo" => s.undo()
+        "/api/redo" => s.redo()
+        "/api/remove" => s.remove(body)?
+        "/api/clear" => { if s.layout().len() > 0 { s.push(Layout.empty(), "clear layout")? } }
+        "/api/inventory" => s.count(body)?
+        "/api/unlimited" => s.set_unlimited(body)?
+        "/api/add_set" => s.add_set(body)?
+        "/api/stone" => s.toggle_stone(body)?
+        "/api/apply" => s.apply(body)?
+        "/api/import" => {
+            let nothing: Json = .Null
+            let layout = if body.get("data") is .Some(d) { Layout.from_json(s.kit.all, d)? } else { Layout.from_json(s.kit.all, nothing)? }
+            s.push(move layout, "import layout")?
+        }
+        "/api/restore" => s.restore(body.get("data"), true)?
+        "/api/project/open" => {
+            let project = Project.read(s.kit.all, body.get("data"))?
+            if body.get("data") is .Some(d) { s.restore(d.get("session"), false)? }
+            o.state(s, .Some(project))
+            return
+        }
+        "/api/check" => {
+            o.check(s)
+            return
+        }
+        "/api/drive" => {
+            o.train(s, body)?
+            return
+        }
+        _ => {}
+    }
+    o.state(s, .None)
+}
+
+fn is_route(path: str) -> bool {
+    match path {
+        "/api/attach" | "/api/join" | "/api/undo" | "/api/remove" | "/api/clear" | "/api/inventory" | "/api/unlimited" | "/api/add_set" | "/api/stone" | "/api/apply" => true
+        "/api/import" | "/api/restore" | "/api/redo" | "/api/project/open" | "/api/check" | "/api/drive" => true
+        "/api/search/start" | "/api/search/tick" | "/api/search/page" | "/api/search/continue" | "/api/search/pause" | "/api/search/resume" | "/api/search/publish" => true
+        "/api/routes/start" | "/api/routes/tick" | "/api/routes/pause" | "/api/routes/resume" => true
+        _ => false
+    }
+}
+
+fn Session.serve_search(mut s: Session, action: str, body: Json, mut o: Out) fails { Refused } {
+    let _ = whole_in(body.get("page"), 0, 0, 6, "page")?
+    if body.get("sort") is .Some(sort) { if find_sort(sort).is_none() { fail Refused { text: "unknown candidate sort order" } } }
+    let harder_now = flag_in(body.get("harder"), "harder must be a boolean")?
+    if action == "start" {
+        let left = MOST_SAVED - saved_bytes(s.kit.all, s.layout(), s.inventory, s.stones, s.unlimited)
+        let with = Setting { revision: s.revision, layout: s.layout().to_owned(), stock: s.remaining(), room_left: left }
+        let id = s.next_id()
+        let job = SearchJob.new(s.kit, with, body, id, s.now)?
+        s.search.clear()
+        s.routes.clear()
+        s.search.push(job)
+        s.offers.clear()
+        s.offers_revision = -1
+        s.search[0].answer(s.kit, body, mut o)?
+        return
+    }
+    let published = action == "page" && s.offers_revision == s.revision
+    let active = s.search.len() > 0 && s.search[0].revision == s.revision && (if body.get("job_id") is .Some(id) { id.is_text(s.search[0].id) } else { false })
+    if !active {
+        if published {
+            o.published(s, body)?
+            return
+        }
+        fail Refused { text: "This search is no longer active; start a new search" }
+    }
+    if s.now - s.search[0].touched > MOST_IDLE {
+        s.search.clear()
+        if published {
+            o.published(s, body)?
+            return
+        }
+        fail Refused { text: "Search expired after 20 minutes of inactivity; start again" }
+    }
+    s.search[0].touched = s.now
+    if action == "tick" { s.search[0].tick(s.kit, s.turns) } else if action == "pause" { if s.search[0].status == "running" { s.search[0].status = "paused" } } else if action == "resume" {
+        if s.search[0].status == "paused" { s.search[0].status = "running" }
+    } else if action == "continue" { s.search[0].more(harder_now) } else if action == "publish" {
+        let offers = s.search[0].offers.clone()
+        s.revision += 1
+        s.offers = offers
+        s.offers_revision = s.revision
+        s.search[0].revision = s.revision
+        if s.search[0].status == "running" { s.search[0].status = "paused" }
+        let page = Out.new()
+        s.search[0].answer(s.kit, body, mut page)?
+        o.state_with(s, text_of(page.bytes))
+        return
+    }
+    s.search[0].answer(s.kit, body, mut o)?
+}
+
+fn Session.serve_routes(mut s: Session, action: str, body: Json, mut o: Out) fails { Refused } {
+    if action == "start" {
+        let id = s.next_id()
+        let job = RouteJob.new(s.kit, s.layout(), s.revision, body, id, s.now)?
+        s.search.clear()
+        s.routes.clear()
+        s.routes.push(job)
+        s.routes[0].answer(mut o)
+        return
+    }
+    let active = s.routes.len() > 0 && s.routes[0].revision == s.revision && (if body.get("job_id") is .Some(id) { id.is_text(s.routes[0].id) } else { false })
+    if !active { fail Refused { text: "This train analysis is no longer active" } }
+    if s.now - s.routes[0].touched > MOST_IDLE {
+        s.routes.clear()
+        fail Refused { text: "Train analysis expired; start again" }
+    }
+    s.routes[0].touched = s.now
+    if action == "tick" { s.routes[0].tick(s.kit, s.turns) } else if action == "pause" { if s.routes[0].status == "running" { s.routes[0].status = "paused" } } else if action == "resume" { if s.routes[0].status == "paused" { s.routes[0].status = "running" } }
+    s.routes[0].answer(mut o)
+}
