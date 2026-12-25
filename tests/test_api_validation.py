@@ -24,12 +24,12 @@ def session_with_candidates():
     return session
 
 
-@pytest.fixture(params=["direct", "http", "pyodide"])
+@pytest.fixture(params=["direct", "http", "adapter"])
 def endpoint(request):
     session = session_with_candidates()
     with ExitStack() as stack:
         server = stack.enter_context(running_server(session)) if request.param == "http" else None
-        adapter = load_adapter(session) if request.param == "pyodide" else None
+        adapter = load_adapter(session) if request.param == "adapter" else None
 
         def reject(path, body):
             before = unchanged(session)
@@ -38,7 +38,7 @@ def endpoint(request):
             if request.param == "direct":
                 with pytest.raises(ValueError):
                     dispatch_session(session, path, body)
-            elif request.param == "pyodide":
+            elif request.param == "adapter":
                 result = json.loads(adapter.dispatch(path, json.dumps(body)))
                 assert "__error" in result and result.get("code") != "stale_revision"
             else:

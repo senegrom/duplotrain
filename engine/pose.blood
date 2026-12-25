@@ -1,0 +1,231 @@
+/// Where the end of a piece lies and which way it faces.
+namespace duplo
+
+/// A pose on the lattice of 30 degree track, in twentieths of a millimetre: with w = a turn by 30 degrees the point is
+/// a + b*w + c*w*w + d*w*w*w. Turning by 30 degrees only swaps and adds these numbers. `h` counts 30 degree steps, 0 to 11.
+/// All track laid in the editor lies on this lattice.
+@derive(Copy, Eq, Hash)
+pub struct Spot { a: i64, b: i64, c: i64, d: i64, z: i64, h: i64 }
+
+/// Any other pose, as an imported layout may have it. `heading` counts steps of 15 degrees, 0 to 23.
+@derive(Eq, Hash)
+pub struct Place { x: Alg, y: Alg, z: Alg, heading: i64 }
+
+/// `Free` is only used for what does not lie on the lattice, so equal poses are equal values. It is rare, and kept apart so that
+/// a pose stays small.
+@derive(Eq, Hash)
+pub enum Pose {
+    Grid(Spot)
+    Free(Box<Place>)
+}
+
+/// The rest of a division that rounds down, so it is never negative for a positive `b`.
+@inline
+pub fn floor_rem(a: i64, b: i64) -> i64 {
+    let rest = a % b
+    if rest < 0 { rest + b } else { rest }
+}
+
+// ---- on the lattice ----
+
+pub const ORIGIN: Spot = Spot { a: 0, b: 0, c: 0, d: 0, z: 0, h: 0 }
+
+/// The step (a, b, c, d) of `s` turned by `steps` times 30 degrees; height and heading stay.
+@inline
+pub fn Spot.turned(s: Spot, steps: i64) -> Spot {
+    let Spot { a, b, c, d, .. } = s
+    let (p, q, r, t) = match floor_rem(steps, 12) {
+        0 => (a, b, c, d)
+        1 => (-d, a, b + d, c)
+        2 => (-c, -d, a + c, b + d)
+        3 => (-b - d, -c, b, a + c)
+        4 => (-a - c, -b - d, a, b)
+        5 => (-b, -a - c, -d, a)
+        6 => (-a, -b, -c, -d)
+        7 => (d, -a, -b - d, -c)
+        8 => (c, d, -a - c, -b - d)
+        9 => (b + d, c, -b, -a - c)
+        10 => (a + c, b + d, -a, -b)
+        _ => (b, a + c, d, -a)
+    }
+    Spot { a: p, b: q, c: r, d: t, z: s.z, h: s.h }
+}
+
+/// The pose `q`, given as seen from `p`, seen from where `p` is.
+@inline
+pub fn Spot.then(p: Spot, q: Spot) -> Spot {
+    let r = q.turned(p.h)
+    Spot { a: p.a + r.a, b: p.b + r.b, c: p.c + r.c, d: p.d + r.d, z: p.z + q.z, h: (p.h + q.h) % 12 }
+}
+
+@inline
+pub fn Spot.reversed(p: Spot) -> Spot { Spot { h: (p.h + 6) % 12, ..p } }
+
+/// The pose that `p` is seen from as the origin: `p.then(p.inverse())` is the origin.
+pub fn Spot.inverse(p: Spot) -> Spot {
+    let back = Spot { a: -p.a, b: -p.b, c: -p.c, d: -p.d, z: -p.z, h: 0 }.turned(-p.h)
+    Spot { h: floor_rem(-p.h, 12), ..back }
+}
+
+/// Whether two ends fit together exactly: the same place, and facing each other.
+@inline
+pub fn Spot.meets(p: Spot, q: Spot) -> bool {
+    p.a == q.a && p.b == q.b && p.c == q.c && p.d == q.d && p.z == q.z && (p.h + 6) % 12 == q.h
+}
+
+/// The place in millimetres as the exact numbers come out as floats. The search has its own formula: `Spot.search_xy`.
+pub fn Spot.xyz(p: Spot) -> (f64, f64, f64) {
+    ((2 * p.a + p.c).to_f64() / 40.0 + p.b.to_f64() / 40.0 * ROOT3, (2 * p.d + p.b).to_f64() / 40.0 + p.c.to_f64() / 40.0 * ROOT3, p.z.to_f64() / 20.0)
+}
+
+/// The place as a search works with it. It can differ from `xyz` in the last bit.
+@inline
+pub fn Spot.search_xy(p: Spot) -> (f64, f64) {
+    ((p.a.to_f64() + (p.b.to_f64() * ROOT3 + p.c.to_f64()) / 2.0) / 20.0, (p.d.to_f64() + (p.c.to_f64() * ROOT3 + p.b.to_f64()) / 2.0) / 20.0)
+}
+
+pub fn Spot.exact(p: Spot) -> Place {
+    Place { x: with_root3(2 * p.a + p.c, p.b), y: with_root3(2 * p.d + p.b, p.c), z: Alg.fraction(part(p.z, 20)), heading: 2 * p.h }
+}
+
+/// (p + q*sqrt3) / 40.
+fn with_root3(p: i64, q: i64) -> Alg {
+    Alg { a: part(p, 40), b: rational.Rational.zero(), c: part(q, 40), d: rational.Rational.zero() }
+}
+
+// ---- off the lattice ----
+
+pub const HEADINGS: i64 = 24
+
+/// The lattice pose at this place, if there is one.
+pub fn Place.on_lattice(p: Place) -> Option<Spot> {
+    if p.heading % 2 != 0 || !p.x.b.is_zero() || !p.x.d.is_zero() || !p.y.b.is_zero() || !p.y.d.is_zero() || !p.z.is_rational() { return .None }
+    let .Some(a) = whole(p.x.a.sub(p.y.c).mul_i64(20)) else { return .None }
+    let .Some(b) = whole(p.x.c.mul_i64(40)) else { return .None }
+    let .Some(c) = whole(p.y.c.mul_i64(40)) else { return .None }
+    let .Some(d) = whole(p.y.a.sub(p.x.c).mul_i64(20)) else { return .None }
+    let .Some(z) = whole(p.z.a.mul_i64(20)) else { return .None }
+    .Some(Spot { a, b, c, d, z, h: p.heading / 2 })
+}
+
+fn whole(x: rational.Rational) -> Option<i64> {
+    if !x.is_int() { return .None }
+    (try x.num().to_i64_checked()).ok()
+}
+
+/// The cosine of `steps` times 15 degrees.
+pub fn cosine(steps: i64) -> Alg {
+    match floor_rem(steps, HEADINGS) {
+        0 => Alg.whole(1)
+        1 | 23 => Alg.quarters(0, 1, 0, 1)
+        2 | 22 => Alg.quarters(0, 0, 2, 0)
+        3 | 21 => Alg.quarters(0, 2, 0, 0)
+        4 | 20 => Alg.quarters(2, 0, 0, 0)
+        5 | 19 => Alg.quarters(0, -1, 0, 1)
+        6 | 18 => Alg.whole(0)
+        7 | 17 => Alg.quarters(0, 1, 0, -1)
+        8 | 16 => Alg.quarters(-2, 0, 0, 0)
+        9 | 15 => Alg.quarters(0, -2, 0, 0)
+        10 | 14 => Alg.quarters(0, 0, -2, 0)
+        11 | 13 => Alg.quarters(0, -1, 0, -1)
+        _ => Alg.whole(-1)
+    }
+}
+
+pub fn sine(steps: i64) -> Alg { cosine(steps - 6) }
+
+/// The step (`x`, `y`) turned by `steps` times 15 degrees.
+pub fn turned(x: Alg, y: Alg, steps: i64) -> (Alg, Alg) {
+    match floor_rem(steps, HEADINGS) {
+        0 => (x.clone(), y.clone())
+        6 => (y.neg(), x.clone())
+        12 => (x.neg(), y.neg())
+        18 => (y.clone(), x.neg())
+        h => {
+            let c = cosine(h)
+            let s = sine(h)
+            (c.mul(x).sub(s.mul(y)), s.mul(x).add(c.mul(y)))
+        }
+    }
+}
+
+pub fn Place.then(p: Place, q: Place) -> Place {
+    let (x, y) = turned(q.x, q.y, p.heading)
+    Place { x: p.x.add(x), y: p.y.add(y), z: p.z.add(q.z), heading: (p.heading + q.heading) % HEADINGS }
+}
+
+pub fn Place.reversed(p: Place) -> Place { Place { x: p.x.clone(), y: p.y.clone(), z: p.z.clone(), heading: (p.heading + 12) % HEADINGS } }
+
+pub fn Place.inverse(p: Place) -> Place {
+    let (x, y) = turned(p.x.neg(), p.y.neg(), -p.heading)
+    Place { x, y, z: p.z.neg(), heading: floor_rem(-p.heading, HEADINGS) }
+}
+
+// ---- either ----
+
+/// The pose that `p` is seen from as the origin.
+pub fn Pose.exact_inverse(p: Pose) -> Pose { match p { .Grid(s) => .Grid(s.inverse()), .Free(q) => Pose.of(q.view().inverse()) } }
+
+pub fn Pose.origin() -> Pose { .Grid(ORIGIN) }
+
+/// On the lattice if it can be.
+pub fn Pose.of(move p: Place) -> Pose { if p.on_lattice() is .Some(s) { .Grid(s) } else { .Free(Box.new(p)) } }
+
+pub fn Pose.exact(p: Pose) -> Place { match p { .Grid(s) => s.exact(), .Free(q) => q.get() } }
+
+/// The pose `q`, given as seen from `p`, seen from where `p` is.
+pub fn Pose.then(p: Pose, q: Pose) -> Pose {
+    if p is .Grid(s) && q is .Grid(t) { return .Grid(s.then(t)) }
+    Pose.of(p.exact().then(q.exact()))
+}
+
+pub fn Pose.then_spot(p: Pose, q: Spot) -> Pose { match p { .Grid(s) => .Grid(s.then(q)), .Free(r) => Pose.of(r.view().then(q.exact())) } }
+
+pub fn Pose.reversed(p: Pose) -> Pose { match p { .Grid(s) => .Grid(s.reversed()), .Free(q) => .Free(Box.new(q.view().reversed())) } }
+
+/// Whether two ends fit together exactly: the same place, and facing each other.
+pub fn Pose.meets(p: Pose, q: Pose) -> bool { p.reversed() == q }
+
+/// 0 to 23, in steps of 15 degrees.
+pub fn Pose.heading(p: Pose) -> i64 { match p { .Grid(s) => 2 * s.h, .Free(q) => q.view().heading } }
+
+pub fn Pose.same_xy(p: Pose, q: Pose) -> bool {
+    if p is .Grid(s) && q is .Grid(t) { return s.a == t.a && s.b == t.b && s.c == t.c && s.d == t.d }
+    let r = p.exact()
+    let u = q.exact()
+    r.x == u.x && r.y == u.y
+}
+
+pub fn Pose.same_height(p: Pose, q: Pose) -> bool {
+    if p is .Grid(s) && q is .Grid(t) { return s.z == t.z }
+    p.exact().z == q.exact().z
+}
+
+pub fn Pose.xyz(p: Pose) -> (f64, f64, f64) { match p { .Grid(s) => s.xyz(), .Free(q) => (q.view().x.to_f64(), q.view().y.to_f64(), q.view().z.to_f64()) } }
+
+/// What must be added to `p` to come to `q`, taken exactly and then as floats.
+pub fn Pose.apart(p: Pose, q: Pose) -> (f64, f64, f64) {
+    if p is .Grid(s) && q is .Grid(t) { return Spot { a: t.a - s.a, b: t.b - s.b, c: t.c - s.c, d: t.d - s.d, z: t.z - s.z, h: 0 }.xyz() }
+    let r = p.exact()
+    let u = q.exact()
+    (u.x.sub(r.x).to_f64(), u.y.sub(r.y).to_f64(), u.z.sub(r.z).to_f64())
+}
+
+pub fn Pose.height(p: Pose) -> Alg { match p { .Grid(s) => Alg.fraction(part(s.z, 20)), .Free(q) => q.view().z.clone() } }
+
+/// How far apart two places are, seen from above.
+pub fn Pose.distance(p: Pose, q: Pose) -> f64 {
+    let (x, y, _) = p.apart(q)
+    hypot(x, y)
+}
+
+/// Where a piece lies whose connector `port` (as seen from the piece) meets the end `at`.
+pub fn Pose.frame_at(at: Pose, port: Spot) -> Pose { at.reversed().then_spot(port.inverse()) }
+
+/// As error messages show it, for example `Pose(494.9, 166.9, 30deg)`.
+pub fn Pose.show(p: Pose) -> str {
+    let (x, y, z) = p.xyz()
+    let level = match p { .Grid(s) => s.z == 0, .Free(q) => q.view().z.is_zero() }
+    let up = if level { "" } else { ", z=${four_digits(z)}" }
+    "Pose(${four_digits(x)}, ${four_digits(y)}$up, ${p.heading() * 15}deg)"
+}

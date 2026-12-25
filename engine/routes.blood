@@ -1,0 +1,201 @@
+/// Tries every train on a layout: from each place, with each setting of the switches, a few runs with every request.
+namespace duplo
+
+pub const MOST_PASSES: u64 = 10000  // of one run
+
+/// A run worth showing.
+struct Witness { start: End, tongues: Vec<u64>, visited: u64, cycle: u64 }
+
+pub struct RouteJob {
+    id: str
+    revision: i64
+    drive: Drive
+    starts: Vec<End>
+    scope: str
+    by_cycle: bool
+    max_runs: u64
+    required: std.bigint.BigInt
+    few: Option<u64>  // the same if it is not out of reach
+    drivable: u64
+    tongues: Vec<u64>  // the next run: which of its choices each switch takes, and the place in `starts`
+    next: u64
+    runs: u64 = 0
+    passes: u64 = 0
+    limited: u64 = 0
+    best: Option<Witness> = .None
+    best_score: (u64, u64, bool, i64)
+    not_looping: Option<Witness> = .None  // the first run that breaks each promise
+    not_complete: Option<Witness> = .None
+    not_perfect: Option<Witness> = .None
+    some_loop: bool = false
+    status: str = "running"
+    complete: bool = false
+    touched: f64
+}
+
+pub fn RouteJob.new(kit: Kit, layout: Layout, revision: i64, body: Json, id: str, now: f64) -> RouteJob fails { Refused } {
+    if layout.len() == 0 { fail Refused { text: "Train analysis needs track" } }
+    if layout.joint_issues(kit.all).len() > 0 { fail Refused { text: "Train analysis needs track whose joints fit exactly; Check layout lists the others" } }
+    let drive = Drive.new(kit.all, layout)
+    let starts = drive.starts(kit.all)
+    let scope = "all"
+    if body.get("scope") is .Some(s) {
+        if !s.is_text("all") && !s.is_text("selected") { fail Refused { text: "route scope must be all or selected" } }
+        if s.is_text("selected") { scope = "selected" }
+    }
+    if scope == "selected" {
+        let start = read_end(body.get("start"), "start")?
+        if !starts.contains(start) { fail Refused { text: "choose an inward port of drivable track" } }
+        starts = [start]
+    }
+    let by_cycle = false
+    if body.get("goal") is .Some(g) {
+        if !g.is_text("visited") && !g.is_text("cycle") { fail Refused { text: "route goal must be visited or cycle" } }
+        by_cycle = g.is_text("cycle")
+    }
+    let max_runs = whole_in(body.get("max_runs"), 20000, 1, 100000, "max_runs")?.to_u64()
+    let required = std.bigint.BigInt.from_u64(starts.len())
+    for s in drive.switches { required = required.mul(std.bigint.BigInt.from_u64(s.choices.len())) }
+    if starts.len() == 0 { fail Refused { text: "No drivable starting positions" } }
+    let few = (try required.to_i64_checked()).ok()
+    let drivable: u64 = 0
+    for d in drive.drivable { if d { drivable += 1 } }
+    let tongues: Vec<u64> = Vec.filled(drive.switches.len(), 0)
+    RouteJob {
+        id: id.clone(), revision, drive, starts, scope, by_cycle, max_runs, required, few: if few is .Some(n) { .Some(n.to_u64()) } else { .None }, drivable, tongues, next: 0
+        best_score: (0, 0, false, 0), touched: now
+    }
+}
+
+fn better(a: (u64, u64, bool, i64), b: (u64, u64, bool, i64)) -> bool {
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { return a.1 > b.1 }
+    if a.2 != b.2 { return a.2 }
+    a.3 > b.3
+}
+
+pub fn RouteJob.tick(mut j: RouteJob, kit: Kit, turns: u64) {
+    if j.status != "running" { return }
+    for _ in 0..turns {
+        let all_done = if j.few is .Some(n) { j.runs == n } else { false }
+        if all_done || j.runs >= j.max_runs || j.passes >= 10000000 {
+            j.complete = all_done && j.limited == 0
+            j.status = if j.complete { "complete" } else { "limited" }
+            return
+        }
+        j.try_next(kit)
+    }
+}
+
+fn RouteJob.try_next(mut j: RouteJob, kit: Kit) {
+    let start = j.starts[j.next]
+    let tongues: Vec<u64> = []
+    for i in 0..j.tongues.len() { tongues.push(j.drive.switches[i].choices[j.tongues[i]]) }
+    // On to the next start, and after the last one to the next setting: the last switch changes first.
+    j.next += 1
+    if j.next == j.starts.len() {
+        j.next = 0
+        let i = j.tongues.len()
+        while i > 0 {
+            i -= 1
+            j.tongues[i] += 1
+            if j.tongues[i] < j.drive.switches[i].choices.len() { break }
+            j.tongues[i] = 0
+        }
+    }
+    j.runs += 1
+    let .Some(run) = j.drive.run(kit.all, start, tongues, MOST_PASSES) else {
+        j.limited += 1
+        j.passes += MOST_PASSES
+        return
+    }
+    j.passes += run.passes.len()
+    let seen = run.visited(j.drive.layout.len())
+    let round: Vec<bool> = Vec.filled(seen.len(), false)
+    if run.cycle is .Some(first) { for i in first..run.passes.len() { round[run.passes[i].piece] = true } }
+    let visited: u64 = 0
+    let cycle: u64 = 0
+    for i in 0..seen.len() {
+        if !j.drive.drivable[i] { continue }
+        if seen[i] { visited += 1 }
+        if round[i] { cycle += 1 }
+    }
+    let endless = run.cycle.is_some()
+    let shorter = -(run.passes.len().to_i64())
+    let score = if j.by_cycle { (cycle, visited, endless, shorter) } else { (visited, cycle, endless, shorter) }
+    let witness = Witness { start, tongues, visited, cycle }
+    if j.best.is_none() || better(score, j.best_score) {
+        j.best = .Some(witness.clone())
+        j.best_score = score
+    }
+    if !endless {
+        if j.not_looping.is_none() { j.not_looping = .Some(witness) }
+        return
+    }
+    j.some_loop = true
+    if visited < j.drivable {
+        if j.not_complete.is_none() { j.not_complete = .Some(witness) }
+    } else if j.not_perfect.is_none() && j.not_complete.is_none() && j.not_looping.is_none() && !j.drive.sweeps_all(kit.all, run) { j.not_perfect = .Some(witness) }
+}
+
+fn Out.witness(mut o: Out, j: RouteJob, w: Option<Witness>) {
+    let .Some(it) = w else {
+        o.null()
+        return
+    }
+    o.open('{')
+    o.key("start")
+    o.end(it.start)
+    o.key("switch_states")
+    o.open('{')
+    for i in 0..it.tongues.len() {
+        o.key("${j.drive.switches[i].piece}")
+        o.index(it.tongues[i])
+    }
+    o.close('}')
+    o.key("visited")
+    o.index(it.visited)
+    o.key("cycle_visited")
+    o.index(it.cycle)
+    o.close('}')
+}
+
+pub fn RouteJob.answer(j: RouteJob, mut o: Out) {
+    o.open('{')
+    o.key("job_id")
+    o.text(j.id)
+    o.key("revision")
+    o.whole(j.revision)
+    o.key("status")
+    o.text(j.status)
+    o.key("scope")
+    o.text(j.scope)
+    o.key("runs")
+    o.index(j.runs)
+    o.key("required_runs")
+    o.text(j.required.to_str())
+    o.key("step_limited_runs")
+    o.index(j.limited)
+    o.key("total_drivable")
+    o.index(j.drivable)
+    o.key("best")
+    o.witness(j, j.best)
+    o.key("counterexample")
+    if j.not_looping.is_some() { o.witness(j, j.not_looping) } else if j.not_complete.is_some() { o.witness(j, j.not_complete) } else { o.witness(j, j.not_perfect) }
+    o.key("classification")
+    if j.complete {
+        let looping = j.some_loop && j.not_looping.is_none()
+        let complete = looping && j.not_complete.is_none()
+        o.open('{')
+        o.key("looping")
+        o.flag(looping)
+        o.key("completely_looping")
+        o.flag(complete)
+        o.key("perfectly_looping")
+        o.flag(complete && j.not_perfect.is_none())
+        o.close('}')
+    } else { o.null() }
+    o.key("complete")
+    o.flag(j.complete)
+    o.close('}')
+}

@@ -1,10 +1,8 @@
 """The offline manifest binds every executable/runtime asset to one content build."""
 import hashlib
-import io
 import json
 import re
 import shutil
-import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,23 +27,11 @@ def version_name(dist):
 
 
 def version(dist):
-    """The offline version's name: the digest of what the manifest serves.
-
-    The engine zip counts by its entries, read back here, not by its bytes.
-    """
+    """The offline version's name: the digest of what the manifest serves."""
     source = (dist / "service-worker.js").read_text()
     name = version_name(dist)
-    served = []
-    for entry in json.loads(re.search(r"const ASSETS = (.*);", source).group(1)):
-        if entry["url"].startswith("duplotrain-src-"):
-            with zipfile.ZipFile(dist / entry["url"]) as archive:
-                content = hashlib.sha256(b"".join(
-                    f"{info.filename}\n{info.file_size}\n".encode() + archive.read(info)
-                    for info in archive.infolist())).hexdigest()
-            entry = {"url": entry["url"], "content": content}
-        served.append(entry)
-    assert name == hashlib.sha256(
-        json.dumps(served, separators=(",", ":")).encode()).hexdigest()[:16]
+    served = re.search(r"const ASSETS = (.*);", source).group(1)
+    assert name == hashlib.sha256(served.encode()).hexdigest()[:16]
     return name
 
 
@@ -71,11 +57,9 @@ def test_offline_manifest_covers_actual_byte_hashes_and_versioned_editor(synthet
     named |= set(re.findall(r'<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"',
                             (dist / "index.html").read_text()))
     assert len(named) >= 9 and {name.removeprefix("./") for name in named} <= set(urls)
-    for name in (*build.EDITOR_SCRIPTS, "boot.js", "worker.js", "adapter.py", "editor.css"):
+    for name in (*build.EDITOR_SCRIPTS, "boot.js", "worker.js", "editor.css"):
         assert f"{name}?v={stamp}" in urls
-    for name in build.PYODIDE_FILES:
-        assert f"pyodide-0.27.7/{name}" in urls
-    assert any(u.startswith("duplotrain-src-") for u in urls)
+    assert f"duplotrain-engine-{stamp}.wasm" in urls
     for entry in entries:
         parsed = urlsplit(entry["url"])
         assert not parsed.scheme and not parsed.netloc
@@ -109,23 +93,11 @@ def test_a_change_the_stamp_does_not_cover_still_names_a_new_offline_version(
 def test_one_commit_names_one_offline_version_on_every_build_host(
     synthetic_runtime_build, monkeypatch, tmp_path,
 ):
-    # zlib and zlib-ng compress the same entries to different bytes, and a Windows
-    # checkout may have CRLF text files. Neither may make a deploy from another
-    # host look like a new version that every installed copy downloads again.
+    # A Windows checkout may have CRLF text files. That must not make a deploy from
+    # there look like a new version that every installed copy downloads again.
     source, dist = synthetic_runtime_build
     build.main()
     before = manifest(dist)[0], version_name(dist)
-    engine = next(dist.glob("duplotrain-src-*.zip")).read_bytes()
-
-    def recompressed(entries):
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as archive:
-            for arcname, payload in entries:
-                archive.writestr(zipfile.ZipInfo(arcname, date_time=(2020, 1, 1, 0, 0, 0)),
-                                 payload, zipfile.ZIP_DEFLATED, compresslevel=1)
-        return buffer.getvalue()
-
-    monkeypatch.setattr(build, "build_source_zip", recompressed)
     webapp = tmp_path / "crlf-webapp"
     shutil.copytree(build.WEBAPP, webapp,
                     ignore=shutil.ignore_patterns("dist", "vendor", "__pycache__"))
@@ -136,12 +108,11 @@ def test_one_commit_names_one_offline_version_on_every_build_host(
                 text = path.read_bytes().replace(b"\r\n", b"\n")
                 path.write_bytes(text.replace(b"\n", b"\r\n"))
     build.main()
-    assert next(dist.glob("duplotrain-src-*.zip")).read_bytes() != engine
     assert (manifest(dist)[0], version_name(dist)) == before
     assert version(dist)
 
 
-@pytest.mark.parametrize("changed", ["adapter.py", "boot.js", "worker.js", "service-worker.js"])
+@pytest.mark.parametrize("changed", ["boot.js", "worker.js", "service-worker.js"])
 def test_a_worker_or_bootstrap_change_changes_the_stamp_and_manifest(
     synthetic_runtime_build, monkeypatch, tmp_path, changed,
 ):
@@ -150,7 +121,7 @@ def test_a_worker_or_bootstrap_change_changes_the_stamp_and_manifest(
     before, _ = manifest(dist)
     webapp = tmp_path / "copied-webapp"
     webapp.mkdir()
-    for name in ("adapter.py", "boot.js", "worker.js", "service-worker.js"):
+    for name in ("boot.js", "worker.js", "service-worker.js"):
         (webapp / name).write_bytes((build.WEBAPP / name).read_bytes())
     path = webapp / changed
     comment = "#" if changed.endswith(".py") else "//"
@@ -160,5 +131,5 @@ def test_a_worker_or_bootstrap_change_changes_the_stamp_and_manifest(
     after, entries = manifest(dist)
     assert after != before
     assert all(before not in entry["url"] for entry in entries)
-    assert len(list(dist.glob("duplotrain-src-*.zip"))) == 1
+    assert len(list(dist.glob("duplotrain-engine-*.wasm"))) == 1
 

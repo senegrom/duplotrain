@@ -148,8 +148,9 @@ stops its direction for good, and the search says so unless a settlement covers
 that direction. Search harder cannot lift the cut: it is offered only while
 another stage or direction can still go further.
 
-One tick processes at most 32 checkpoint events and aims to return after about
-20 ms between checkpoints. This is not a hard execution deadline: preprocessing,
+One tick processes at most 32 checkpoint events. The local server also aims to
+return after about 20 ms between checkpoints; the browser's engine has no clock and
+always takes its 32, which it does in less. This is not a hard execution deadline: preprocessing,
 a bridge expansion, validation or one train run can take longer. The editor
 keeps its controls busy for the whole job rather than per request, so they do
 not flicker between ticks, and it refuses any other engine request until the

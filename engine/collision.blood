@@ -1,0 +1,124 @@
+/// Which pieces would lie on top of each other.
+namespace duplo
+
+/// Discs may come this much closer than they touch: the edges of real track are not where the model has them.
+const TOUCH: f64 = 2.0
+/// Track this much higher clears a train below it.
+const CLEARANCE: f64 = 120.0
+/// So does the deck of a bridge from this height on.
+const UNDERPASS: f64 = 42.0
+
+@derive(Copy)
+pub struct Hull { x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64 }
+
+/// One cloud of discs of a piece, where the piece lies.
+pub struct Body { owner: u64, radius: f64, underpass: bool, hull: Hull, points: Vec<Point> }
+
+pub struct Field { bodies: Vec<Body> }
+
+pub fn Hull.of(points: [Point]) -> Hull {
+    let inf = std.f64.INFINITY
+    let h = Hull { x0: inf, x1: -inf, y0: inf, y1: -inf, z0: inf, z1: -inf }
+    for p in points {
+        if p.x < h.x0 { h.x0 = p.x }
+        if p.x > h.x1 { h.x1 = p.x }
+        if p.y < h.y0 { h.y0 = p.y }
+        if p.y > h.y1 { h.y1 = p.y }
+        if p.z < h.z0 { h.z0 = p.z }
+        if p.z > h.z1 { h.z1 = p.z }
+    }
+    h
+}
+
+/// Whether discs in the two hulls could meet if their centres are closer than `limit`.
+@inline
+fn Hull.near(a: Hull, b: Hull, limit: f64) -> bool {
+    a.x0 - b.x1 < limit && b.x0 - a.x1 < limit && a.y0 - b.y1 < limit && b.y0 - a.y1 < limit && a.z0 - b.z1 < CLEARANCE && b.z0 - a.z1 < CLEARANCE
+}
+
+pub fn Body.of(owner: u64, move points: Vec<Point>, radius: f64, underpass: bool) -> Body {
+    let hull = Hull.of(points)
+    Body { owner, radius, underpass, hull, points }
+}
+
+/// Whether two bodies overlap. Touching is allowed.
+pub fn Body.meets(a: Body, b: Body) -> bool {
+    let limit = a.radius + b.radius - TOUCH
+    if !a.hull.near(b.hull, limit) { return false }
+    let square = limit * limit
+    for p in a.points {
+        if p.x - b.hull.x1 >= limit || b.hull.x0 - p.x >= limit || p.y - b.hull.y1 >= limit || b.hull.y0 - p.y >= limit { continue }
+        for q in b.points {
+            let dx = p.x - q.x
+            let dy = p.y - q.y
+            if dx * dx + dy * dy >= square { continue }
+            let up = p.z - q.z
+            if up >= CLEARANCE || up <= -CLEARANCE || (b.underpass && up <= -UNDERPASS) || (a.underpass && up >= UNDERPASS) { continue }
+            return true
+        }
+    }
+    false
+}
+
+/// Whether a body overlaps any in the field but those of the pieces to `ignore`.
+pub fn Field.hit(f: Field, body: Body, ignore: Vec<u64>) -> bool {
+    for other in f.bodies { if !ignore.contains(other.owner) && body.meets(other) { return true } }
+    false
+}
+
+// ---- whole layouts ----
+
+/// The clouds of a placed piece, in the order of sums that the original has: x + cos*px, then - sin*py.
+pub fn Placed.clouds(p: Placed, all: Pieces, owner: u64, shapes: [Cloud]) -> Vec<Body> {
+    let (cos, sin) = direction(p.at.heading())
+    let (x, y, z) = p.at.xyz()
+    let out: Vec<Body> = []
+    for c in shapes {
+        let points = Vec.with_capacity<Point>(c.points.len())
+        for q in c.points { points.push(Point { x: x + cos * q.x - sin * q.y, y: y + sin * q.x + cos * q.y, z: z + q.z }) }
+        out.push(Body.of(owner, move points, c.radius, all.list[p.kind].underpass))
+    }
+    out
+}
+
+/// The bodies of every kind of piece, worked out once.
+pub struct Shapes { body: Vec<Vec<Cloud>>, swept: Vec<Vec<Cloud>> }
+
+pub fn Shapes.new(all: Pieces) -> Shapes {
+    let body: Vec<Vec<Cloud>> = []
+    let swept: Vec<Vec<Cloud>> = []
+    for p in all.list {
+        body.push(p.body())
+        swept.push(p.swept())
+    }
+    Shapes { body, swept }
+}
+
+/// Whether a piece from number `first` on overlaps an earlier piece that it is not joined to.
+pub fn Layout.overlaps(l: Layout, all: Pieces, shapes: Shapes, first: u64) -> bool {
+    // The larger bodies are quicker to test, and mostly they already lie clear of each other.
+    l.overlap_among(all, shapes.swept, first) && l.overlap_among(all, shapes.body, first)
+}
+
+/// The same with the real bodies only.
+pub fn Layout.bodies_overlap(l: Layout, all: Pieces, shapes: Shapes, first: u64) -> bool { l.overlap_among(all, shapes.body, first) }
+
+fn Layout.overlap_among(l: Layout, all: Pieces, shapes: Vec<Vec<Cloud>>, first: u64) -> bool {
+    let field = Field { bodies: [] }
+    for i in 0..l.placed.len() {
+        let mine = l.placed[i].clouds(all, i, shapes[l.placed[i].kind])
+        if i >= first {
+            let joined = l.neighbours(i)
+            for body in mine { if field.hit(body, joined) { return true } }
+        }
+        field.bodies.append_move(move mine)
+    }
+    false
+}
+
+/// The pieces that piece `i` is joined to.
+pub fn Layout.neighbours(l: Layout, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for port in 0..MOST_PORTS { if l.joints[i * MOST_PORTS + port] is .Some(e) { out.push(e.piece) } }
+    out
+}

@@ -33,19 +33,16 @@ def test_build_copies_external_sources_without_extracting_html(monkeypatch, tmp_
 
 @pytest.fixture()
 def synthetic_runtime_build(monkeypatch, tmp_path):
-    # This is a stamp/asset test, not a dependency-verification substitute.
-    # The separate build-security suite checks reviewed archive hashes and types.
+    # A stamp and asset test; tests/test_engine.py looks at the engine itself.
     source = tmp_path / "source"
     shutil.copytree(ROOT / "src/duplotrain", source / "src/duplotrain",
                     ignore=shutil.ignore_patterns("__pycache__"))
-    runtime = tmp_path / "runtime"
-    runtime.mkdir()
-    for name in build.PYODIDE_FILES:
-        (runtime / name).write_bytes(b"synthetic test runtime")
+    engine = tmp_path / "duplotrain.wasm"
+    engine.write_bytes(b"\0asm synthetic test engine")
     dist = tmp_path / "dist"
     monkeypatch.setattr(build, "ROOT", source)
     monkeypatch.setattr(build, "DIST", dist)
-    monkeypatch.setattr(build, "fetch_pyodide", lambda _version: runtime)
+    monkeypatch.setattr(build, "ENGINE", engine)
     monkeypatch.setattr(build.sys, "argv", ["build.py", "--pages"])
     return source, dist
 
@@ -60,13 +57,34 @@ def test_all_frontend_sources_change_the_stamp_and_rebuild_is_deterministic(
     assert before == {p.relative_to(dist): p.read_bytes()
                       for p in dist.rglob("*") if p.is_file()}
     for name in (*build.EDITOR_SCRIPTS, "editor.css", "editor.html"):
-        old = next(dist.glob("duplotrain-src-*.zip")).name
+        old = next(dist.glob("duplotrain-engine-*.wasm")).name
         asset = source / "src/duplotrain/static" / name
         asset.write_text(asset.read_text() + "\n")
         build.main()
-        assert len(list(dist.glob("duplotrain-src-*.zip"))) == 1, name
-        assert next(dist.glob("duplotrain-src-*.zip")).name != old, name
+        assert len(list(dist.glob("duplotrain-engine-*.wasm"))) == 1, name
+        assert next(dist.glob("duplotrain-engine-*.wasm")).name != old, name
     assert "__V__" not in (dist / "index.html").read_text()
+
+
+def test_another_engine_gets_another_name(synthetic_runtime_build):
+    _source, dist = synthetic_runtime_build
+    build.main()
+    assert "MIT License" in (dist / "engine-licence.txt").read_text()
+    old = next(dist.glob("duplotrain-engine-*.wasm")).name
+    assert f'"./{old}"' in (dist / "worker.js").read_text()
+    build.ENGINE.write_bytes(build.ENGINE.read_bytes() + b"!")
+    build.main()
+    assert [p.name for p in dist.glob("duplotrain-engine-*.wasm")] != [old]
+    assert len(list(dist.glob("duplotrain-engine-*.wasm"))) == 1
+
+
+def test_what_the_python_build_left_behind_goes(synthetic_runtime_build):
+    _source, dist = synthetic_runtime_build
+    (dist / "pyodide-0.27.7").mkdir(parents=True)
+    for name in ("pyodide-0.27.7/pyodide.js", "adapter.py", "duplotrain-src-00000000.zip"):
+        (dist / name).write_bytes(b"old")
+    build.main()
+    assert not any("pyodide" in p.name or p.suffix in (".py", ".zip") for p in dist.rglob("*"))
 
 
 def test_every_asset_the_local_editor_serves_is_package_data():
@@ -151,11 +169,11 @@ def test_deferred_scripts_match_the_build_allowlist_and_single_snapshot_owner():
 def test_moving_bytes_between_frontend_files_changes_the_stamp(synthetic_runtime_build):
     source, dist = synthetic_runtime_build
     build.main()
-    old = next(dist.glob("duplotrain-src-*.zip")).name
+    old = next(dist.glob("duplotrain-engine-*.wasm")).name
     static = source / "src/duplotrain/static"
     first, second = (static / name for name in build.EDITOR_SCRIPTS[:2])
     text = first.read_text()
     first.write_text(text[:-1])
     second.write_text(text[-1] + second.read_text())
     build.main()
-    assert next(dist.glob("duplotrain-src-*.zip")).name != old
+    assert next(dist.glob("duplotrain-engine-*.wasm")).name != old

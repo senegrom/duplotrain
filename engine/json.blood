@@ -1,0 +1,388 @@
+/// JSON as Python's `json` module reads and writes it, error messages included.
+namespace duplo
+
+/// An object keeps its keys in the order of their first appearance, and of two equal keys the last value.
+pub enum Json {
+    Null
+    Bool(bool)
+    Whole(i64)
+    Huge(std.bigint.BigInt)  // a whole number that needs more than 64 bits
+    Float(f64)
+    Text(str)
+    List(Vec<Json>)
+    Table(Vec<Entry>)
+}
+
+pub struct Entry { key: str, value: Json }
+
+pub fn Json.get(j: Json, key: str) -> Option<view Json> {
+    let .Table(entries) = j else { return .None }
+    for i in 0..entries.len() { if entries[i].key == key { return .Some(entries[i].value) } }
+    .None
+}
+
+// ---- reading ----
+
+struct Reader { bytes: Vec<u8>, at: u64 }
+
+/// Python counts characters, not bytes, and tells line and column as well.
+fn Reader.error(r: Reader, what: str, at: u64) -> Refused {
+    let line: u64 = 1
+    let column: u64 = 1
+    let count: u64 = 0
+    for i in 0..at {
+        if r.bytes[i] & 0xc0 == 0x80 { continue }
+        count += 1
+        if r.bytes[i] == '\n' {
+            line += 1
+            column = 1
+        } else { column += 1 }
+    }
+    Refused { text: "$what: line $line column $column (char $count)" }
+}
+
+@inline
+fn Reader.peek(r: Reader) -> u8 { if r.at < r.bytes.len() { r.bytes[r.at] } else { 0 } }
+
+fn Reader.skip_blanks(mut r: Reader) {
+    while r.at < r.bytes.len() {
+        let c = r.bytes[r.at]
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' { return }
+        r.at += 1
+    }
+}
+
+pub fn Json.read(text: str) -> Json fails { Refused } {
+    let r = Reader { bytes: std.bytes.of_str(text), at: 0 }
+    if text.starts_with("\u{feff}") { fail r.error("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0) }
+    r.skip_blanks()
+    let value = r.value()?
+    r.skip_blanks()
+    if r.at < r.bytes.len() { fail r.error("Extra data", r.at) }
+    value
+}
+
+/// How deep lists and objects are nested, strings left out, never fails. Kinds of brackets are not told apart.
+pub fn check_depth(text: str) fails { Refused } {
+    let bytes = std.bytes.of_str(text)
+    let depth: i64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        match bytes[i] {
+            '"' => {
+                i += 1
+                while i < bytes.len() && bytes[i] != '"' {
+                    if bytes[i] == '\\' {
+                        if i + 1 >= bytes.len() || bytes[i + 1] == '\n' { break }
+                        i += 1
+                    }
+                    i += 1
+                }
+                if i < bytes.len() && bytes[i] == '\\' { continue }
+            }
+            '[' | '{' => {
+                depth += 1
+                if depth > 64 { fail Refused { text: "JSON nested more than 64 levels deep" } }
+            }
+            ']' | '}' => { depth -= 1 }
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+fn Reader.value(mut r: Reader) -> Json fails { Refused } {
+    let from = r.at
+    match r.peek() {
+        '"' => {
+            r.at += 1
+            .Text(r.text()?)
+        }
+        '{' => r.table()?
+        '[' => r.list()?
+        'n' if r.word("null") => r.past(4, .Null)
+        't' if r.word("true") => r.past(4, .Bool(true))
+        'f' if r.word("false") => r.past(5, .Bool(false))
+        'N' if r.word("NaN") => r.past(3, .Float(std.f64.NAN))
+        'I' if r.word("Infinity") => r.past(8, .Float(std.f64.INFINITY))
+        '-' if r.word("-Infinity") => r.past(9, .Float(-std.f64.INFINITY))
+        _ => r.number(from)?
+    }
+}
+
+/// Goes past a word that has been recognised.
+fn Reader.past(mut r: Reader, count: u64, move value: Json) -> Json {
+    r.at += count
+    value
+}
+
+fn Reader.word(r: Reader, word: str) -> bool {
+    if r.at + word.len() > r.bytes.len() { return false }
+    for i in 0..word.len() { if r.bytes[r.at + i] != word.byte(i) { return false } }
+    true
+}
+
+fn Reader.number(mut r: Reader, from: u64) -> Json fails { Refused } {
+    if r.peek() == '-' { r.at += 1 }
+    let first = r.at
+    if r.peek() == '0' { r.at += 1 } else { r.digits() }
+    if r.at == first {
+        r.at = from
+        fail r.error("Expecting value", from)
+    }
+    let whole = true
+    if r.peek() == '.' && r.digit_at(r.at + 1) {
+        whole = false
+        r.at += 1
+        r.digits()
+    }
+    if r.peek() == 'e' || r.peek() == 'E' {
+        let mark = r.at
+        r.at += 1
+        if r.peek() == '+' || r.peek() == '-' { r.at += 1 }
+        if r.digit_at(r.at) {
+            whole = false
+            r.digits()
+        } else { r.at = mark }
+    }
+    let text = try { std.text.from_utf8_slice(r.bytes.view_of()[from..r.at])? } catch { std.Malformed { .. } => "0" }
+    if !whole { return .Float(std.num.parse_f64(text) ?? 0.0) }
+    let digits = r.at - first
+    if digits > 4300 { fail Refused { text: "Exceeds the limit (4300 digits) for integer string conversion: value has $digits digits; use sys.set_int_max_str_digits() to increase the limit" } }
+    if (try std.num.parse_i64(text)).ok() is .Some(n) { return .Whole(n) }
+    try { .Huge(std.bigint.BigInt.parse(text)?) } catch { std.Malformed { .. } => .Null }
+}
+
+fn Reader.digit_at(r: Reader, i: u64) -> bool { i < r.bytes.len() && r.bytes[i] >= '0' && r.bytes[i] <= '9' }
+
+fn Reader.digits(mut r: Reader) { while r.digit_at(r.at) { r.at += 1 } }
+
+fn Reader.list(mut r: Reader) -> Json fails { Refused } {
+    r.at += 1
+    let items: Vec<Json> = []
+    r.skip_blanks()
+    if r.peek() == ']' {
+        r.at += 1
+        return .List(items)
+    }
+    while true {
+        items.push(r.value()?)
+        r.skip_blanks()
+        if r.peek() == ']' { break }
+        r.comma(']', "Illegal trailing comma before end of array")?
+    }
+    r.at += 1
+    .List(items)
+}
+
+fn Reader.comma(mut r: Reader, end: u8, trailing: str) fails { Refused } {
+    if r.peek() != ',' { fail r.error("Expecting ',' delimiter", r.at) }
+    let comma = r.at
+    r.at += 1
+    r.skip_blanks()
+    if r.peek() == end { fail r.error(trailing, comma) }
+}
+
+fn Reader.table(mut r: Reader) -> Json fails { Refused } {
+    r.at += 1
+    let entries: Vec<Entry> = []
+    let places: Map<str, u64> = Map.new()  // of the keys, once there are many
+    r.skip_blanks()
+    if r.peek() == '}' {
+        r.at += 1
+        return .Table(entries)
+    }
+    while true {
+        if r.peek() != '"' { fail r.error("Expecting property name enclosed in double quotes", r.at) }
+        r.at += 1
+        let key = r.text()?
+        r.skip_blanks()
+        if r.peek() != ':' { fail r.error("Expecting ':' delimiter", r.at) }
+        r.at += 1
+        r.skip_blanks()
+        let value = r.value()?
+        if entries.len() == 16 { for i in 0..16u64 { places.insert(entries[i].key.clone(), i) } }
+        let known = if entries.len() >= 16 { places.lookup(key) } else { entries.find_index { e => e.key == key } }
+        if known is .Some(i) { entries[i].value = value } else {
+            if entries.len() >= 16 { places.insert(key.clone(), entries.len()) }
+            entries.push(Entry { key, value })
+        }
+        r.skip_blanks()
+        if r.peek() == '}' { break }
+        r.comma('}', "Illegal trailing comma before end of object")?
+    }
+    r.at += 1
+    .Table(entries)
+}
+
+/// The rest of a string whose opening quote has been read.
+fn Reader.text(mut r: Reader) -> str fails { Refused } {
+    let begin = r.at - 1
+    let out = std.bytes.Bytes.new()
+    while true {
+        if r.at >= r.bytes.len() { fail r.error("Unterminated string starting at", begin) }
+        let c = r.bytes[r.at]
+        if c == '"' { break }
+        if c < 32 { fail r.error("Invalid control character at", r.at) }
+        r.at += 1
+        if c != '\\' {
+            if c == 0xf4 && r.at + 2 < r.bytes.len() && r.bytes[r.at] == 0x8f {
+                // One of the last characters there are.
+                push_char(mut out, 0x10f000 | (r.bytes[r.at + 1] & 63).to_u32() << 6 | (r.bytes[r.at + 2] & 63).to_u32())
+                r.at += 3
+            } else { out.push_byte(c) }
+            continue
+        }
+        if r.at >= r.bytes.len() { fail r.error("Unterminated string starting at", begin) }
+        let e = r.bytes[r.at]
+        r.at += 1
+        match e {
+            '"' | '\\' | '/' => out.push_byte(e)
+            'b' => out.push_byte(8)
+            'f' => out.push_byte(12)
+            'n' => out.push_byte('\n')
+            'r' => out.push_byte('\r')
+            't' => out.push_byte('\t')
+            'u' => {
+                let code = r.unit()?
+                if code >= 0xd800 && code < 0xdc00 && r.peek() == '\\' && r.at + 6 < r.bytes.len() && r.bytes[r.at + 1] == 'u' {
+                    let back = r.at
+                    r.at += 2
+                    let low = r.unit()?
+                    if low >= 0xdc00 && low < 0xe000 { code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00) } else { r.at = back }
+                }
+                push_char(mut out, code)
+            }
+            _ => fail r.error("Invalid \\escape", r.at - 2)
+        }
+    }
+    r.at += 1
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Four hex digits after `\u`.
+fn Reader.unit(mut r: Reader) -> u32 fails { Refused } {
+    let mark = r.at - 1
+    if r.at + 4 >= r.bytes.len() { fail r.error("Invalid \\uXXXX escape", mark) }
+    let code: u32 = 0
+    for _ in 0..4u64 {
+        let c = r.bytes[r.at]
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail r.error("Invalid \\uXXXX escape", mark) }
+        code = code * 16 + digit.to_u32()
+        r.at += 1
+    }
+    code
+}
+
+/// Half of a surrogate pair cannot stand in UTF-8, but Python keeps it. Here it becomes one of the last 2,048 characters there
+/// are, which are for private use. Should a text really contain one of those, or the one before them, then that one is written
+/// as a mark and a character of another private range.
+const HALVES: u32 = 0x10f800
+const MARK: u32 = 0x10f7ff
+const MARKED: u32 = 0xf0000
+
+/// A character as Python has it.
+fn push_char(mut out: std.bytes.Bytes, code: u32) {
+    if code >= 0xd800 && code < 0xe000 { push_code(mut out, code - 0xd800 + HALVES) } else if code >= MARK {
+        push_code(mut out, MARK)
+        push_code(mut out, code - MARK + MARKED)
+    } else { push_code(mut out, code) }
+}
+
+/// The characters of a text as Python has them.
+pub fn python_chars(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let marked = false
+    for char in text.chars() {
+        let c: u32 = char
+        if marked {
+            out.push(c - MARKED + MARK)
+            marked = false
+        } else if c == MARK { marked = true } else if c >= HALVES { out.push(c - HALVES + 0xd800) } else { out.push(c) }
+    }
+    out
+}
+
+fn push_code(mut out: std.bytes.Bytes, code: u32) {
+    if code < 0x80 { out.push_byte(code.to_u8()) } else if code < 0x800 {
+        out.push_byte((0xc0 | code >> 6).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    } else if code < 0x10000 {
+        out.push_byte((0xe0 | code >> 12).to_u8())
+        out.push_byte((0x80 | code >> 6 & 63).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    } else {
+        out.push_byte((0xf0 | code >> 18).to_u8())
+        out.push_byte((0x80 | code >> 12 & 63).to_u8())
+        out.push_byte((0x80 | code >> 6 & 63).to_u8())
+        out.push_byte((0x80 | code & 63).to_u8())
+    }
+}
+
+// ---- writing ----
+
+/// A string with its quotes: everything beyond ASCII as `\uXXXX`.
+pub fn write_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte('"')
+    for c in python_chars(text) {
+        match c {
+            34 => out.push_str("\\\"")
+            92 => out.push_str("\\\\")
+            10 => out.push_str("\\n")
+            13 => out.push_str("\\r")
+            9 => out.push_str("\\t")
+            12 => out.push_str("\\f")
+            8 => out.push_str("\\b")
+            _ => {
+                if c >= 32 && c < 127 { out.push_byte(c.to_u8()) } else if c < 0x10000 { push_unit(mut out, c) } else {
+                    push_unit(mut out, 0xd800 + ((c - 0x10000) >> 10))
+                    push_unit(mut out, 0xdc00 + ((c - 0x10000) & 0x3ff))
+                }
+            }
+        }
+    }
+    out.push_byte('"')
+}
+
+fn push_unit(mut out: std.bytes.Bytes, unit: u32) {
+    let digits: [u8; 16] = b"0123456789abcdef"
+    out.push_str("\\u")
+    for shift in [12u32, 8, 4, 0] { out.push_byte(digits[(unit >> shift) & 15]) }
+}
+
+/// A float in JSON: like `float_text`, but with words for what is no number.
+pub fn write_float(mut out: std.bytes.Bytes, x: f64) {
+    if x.is_nan() { out.push_str("NaN") } else if x.is_finite() { out.push_str(float_text(x)) } else if x > 0.0 { out.push_str("Infinity") } else { out.push_str("-Infinity") }
+}
+
+/// The whole value again as text. `spaced` puts blanks after commas and colons, as `json.dumps` does unless told otherwise.
+pub fn Json.write(j: Json, mut out: std.bytes.Bytes, spaced: bool) {
+    let comma = if spaced { ", " } else { "," }
+    let colon = if spaced { ": " } else { ":" }
+    match j {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Whole(n) => out.push_i64(n)
+        .Huge(n) => out.push_str(n.to_str())
+        .Float(x) => write_float(mut out, x)
+        .Text(s) => write_text(mut out, s)
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(comma) }
+                items[i].write(mut out, spaced)
+            }
+            out.push_byte(']')
+        }
+        .Table(entries) => {
+            out.push_byte('{')
+            for i in 0..entries.len() {
+                if i > 0 { out.push_str(comma) }
+                write_text(mut out, entries[i].key)
+                out.push_str(colon)
+                entries[i].value.write(mut out, spaced)
+            }
+            out.push_byte('}')
+        }
+    }
+}

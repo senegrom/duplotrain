@@ -1,69 +1,57 @@
-/* Isolated Pyodide engine; all versioned paths are stamped by build.py. */
+/* The track engine: one WebAssembly module built from Blood, whose name build.py stamps. */
 "use strict";
-
-let dispatch = null;
+const ENGINE = "__ENGINE__", EVENTS = 32;  // EVENTS: search steps or train runs per tick
+const encoder = new TextEncoder(), decoder = new TextDecoder();
 // The page shows these texts: an error's message, not its "Error: " name.
 const errorText = error => error?.message || String(error);
-// Every chunk the runtime and engine downloads bring, at most once a second, tells
-// the page that loading still makes progress.
-let reported = 0;
-const rawFetch = globalThis.fetch.bind(globalThis);
-// A lost or refused download names its file. While the engine starts, the page hears
-// of it at once: Pyodide only logs a failed runtime download and would wait forever.
-let bootFailed = false;
-function downloadFailed(url, error) {
-  const failure = new Error(`Could not load ${url}: ${errorText(error)}`);
-  if (!dispatch && !bootFailed) {
-    bootFailed = true;
-    postMessage({bootError: failure.message});
+let engine = null, session = 0n;
+
+// A lost or refused download names its file; one still running says so once a second.
+async function download(url) {
+  const lost = error => new Error(`Could not load ${url}: ${errorText(error)}`);
+  const response = await fetch(url).catch(error => { throw lost(error); });
+  if (!response.ok) throw lost(`HTTP ${response.status}`);
+  const reader = response.body.getReader(), chunks = [];
+  for (let reported = 0;;) {
+    const {done, value} = await reader.read().catch(error => { throw lost(error); });
+    if (done) return new Uint8Array(await new Blob(chunks).arrayBuffer());
+    chunks.push(value);
+    if (Date.now() - reported >= 1000) { reported = Date.now(); postMessage({loading: true}); }
   }
-  return failure;
 }
-// A strict worker must assign through globalThis: Chromium refuses a bare "fetch =".
-globalThis.fetch = async (...args) => {
-  const url = args[0]?.url ?? String(args[0]);
-  let response;
-  try { response = await rawFetch(...args); } catch (error) { throw downloadFailed(url, error); }
-  if (!response.ok) downloadFailed(url, `HTTP ${response.status}`);
-  if (!response.body) return response;
-  const reader = response.body.getReader();
-  const body = new ReadableStream({
-    async pull(controller) {
-      let chunk;
-      try { chunk = await reader.read(); } catch (error) { throw downloadFailed(url, error); }
-      if (chunk.done) { controller.close(); return; }
-      if (Date.now() - reported >= 1000) { reported = Date.now(); postMessage({loading: true}); }
-      controller.enqueue(chunk.value);
-    },
-    cancel(reason) { return reader.cancel(reason); },
+// Views are made anew each time: growing the memory detaches the old ones.
+function lend(bytes, use) {
+  const size = Math.max(1, bytes.length), at = engine.blood_alloc(size, 16) >>> 0;
+  if (!at) throw new Error("The track engine is out of memory");
+  new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes);
+  const result = use(at, bytes.length);
+  engine.blood_free(at, size);
+  return result;
+}
+function dispatch(path, body) {
+  const length = lend(encoder.encode(path), (p, pathLength) => lend(encoder.encode(body ?? ""), (b, bodyLength) =>
+    engine.dispatch(session, performance.now(), p, pathLength, b, bodyLength) >>> 0));
+  return lend(new Uint8Array(length), at => {
+    engine.read_reply(session, at, length);
+    return decoder.decode(new Uint8Array(engine.memory.buffer, at, length));
   });
-  return new Response(body, {status: response.status, statusText: response.statusText, headers: response.headers});
-};
-async function checkedFetch(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not load ${url}: HTTP ${response.status}`);
-  return response;
 }
 const booted = (async () => {
-  importScripts("__PYODIDE_DIR__/pyodide.js");
-  const pyodide = await loadPyodide({indexURL: "__PYODIDE_DIR__/"});
-  const zipBuf = await (await checkedFetch("__ENGINE_ZIP__")).arrayBuffer();
-  pyodide.FS.mkdirTree("/app");
-  pyodide.unpackArchive(zipBuf, "zip", {extractDir: "/app"});
-  pyodide.runPython("import sys; sys.path.insert(0, '/app')");
-  const adapterSrc = await (await checkedFetch("__ADAPTER__")).text();
-  pyodide.FS.writeFile("/app/adapter.py", adapterSrc);
-  dispatch = pyodide.pyimport("adapter").dispatch;
+  const {instance} = await WebAssembly.instantiate(await download(ENGINE), {});
+  engine = instance.exports;
+  engine.__wasm_call_ctors?.();
+  const id = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
+  session = lend(encoder.encode(id), (at, length) => engine.open_session(at, length, EVENTS));
   postMessage({ready: true});
 })();
-booted.catch(error => { if (!bootFailed) postMessage({bootError: errorText(error)}); });
+booted.catch(error => postMessage({bootError: errorText(error)}));
 onmessage = async ({data: {id, path, body}}) => {
   try {
     await booted;
     postMessage({id, res: dispatch(path, body)});
   } catch (error) {
-    // After a fatal error Pyodide "can no longer be used": the page must restart
-    // the engine rather than keep sending requests to this runtime.
-    postMessage(error?.pyodide_fatal_error ? {id, fatal: errorText(error)} : {id, err: errorText(error)});
+    // Every refusal is an answer. An exception is a trap, which leaves the engine's
+    // memory half changed: the page must start a new one.
+    postMessage({id, fatal: errorText(error)});
   }
 };

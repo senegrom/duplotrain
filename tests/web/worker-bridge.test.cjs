@@ -81,11 +81,10 @@ test("boot errors and timeout both settle startup and offer recovery", async () 
   }
 });
 
-test("engine loading fails only after five minutes, then a minute, without progress", async () => {
+test("engine loading fails only after a minute without progress", async () => {
   const h = harness();
   const promise = h.window.duplotrainBoot({refresh: async () => {}, status() {}});
-  // Five minutes for the first report: the runtime's main script loads in one piece.
-  assert.deepEqual([...h.delays.values()], [300000]);
+  assert.deepEqual([...h.delays.values()], [60000]);
   // Download progress restarts the minute: a slow first visit is not a stalled one.
   const first = [...h.timers.keys()][0];
   h.workers[0].emit({loading: true});
@@ -102,48 +101,55 @@ test("engine loading fails only after five minutes, then a minute, without progr
   assert.equal(again.delays.size, 0);
 });
 
-test("the engine worker reports download progress while the runtime loads", async () => {
+// The engine worker by itself, with a download and a WebAssembly of the test's choosing.
+function engineWorker(download, wasm = WebAssembly) {
   const messages = [];
   const context = vm.createContext({
-    importScripts() {}, Response, ReadableStream,
-    fetch: async () => new Response("runtime bytes"),
-    loadPyodide: async () => {
-      await (await context.fetch("pyodide.asm.wasm")).arrayBuffer();
-      throw new Error("stop after the runtime download");
-    },
-    postMessage: message => messages.push(message), console, onmessage: null,
+    Response, Blob, TextEncoder, TextDecoder, Uint8Array, WebAssembly: wasm, crypto, performance, console,
+    fetch: download, postMessage: message => messages.push(message), onmessage: null,
   });
   vm.runInContext(fs.readFileSync(path.join(root, "webapp/worker.js"), "utf8"), context);
-  for (let i = 0; i < 20 && messages.length < 2; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(messages[0].loading, true);
-  assert.match(messages[1].bootError, /stop after the runtime download/);
+  const settle = async count => {
+    // Up to ten seconds: a real engine has to be compiled.
+    for (let i = 0; i < 1000 && messages.length < count; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  };
+  return {messages, context, settle};
+}
+
+test("the engine worker reports progress while the engine loads, and what is wrong with it", async () => {
+  const h = engineWorker(async () => new Response("not an engine"));
+  await h.settle(2);
+  assert.equal(h.messages[0].loading, true);
+  assert.match(h.messages[1].bootError, /WebAssembly/);
 });
 
 test("a lost or refused engine download names its file and ends the boot at once", async () => {
   for (const [failing, reason] of [["connect", "Failed to fetch"], ["body", "network error"],
                                    ["status", "HTTP 404"]]) {
-    const messages = [];
-    const context = vm.createContext({
-      importScripts() {}, Response, ReadableStream, console, onmessage: null,
-      postMessage: message => messages.push(message),
-      fetch: async () => {
-        if (failing === "connect") throw new TypeError(reason);
-        if (failing === "status") return new Response(null, {status: 404});
-        return new Response(new ReadableStream({pull(stream) { stream.error(new TypeError(reason)); }}));
-      },
-      // Pyodide fetches its runtime files side by side, only logs a failed one,
-      // and its start never settles: the page hears once, of the first.
-      loadPyodide: () => {
-        for (const file of ["pyodide.asm.wasm", "python_stdlib.zip"])
-          context.fetch(file).then(response => response.arrayBuffer()).catch(() => {});
-        return new Promise(() => {});
-      },
+    const h = engineWorker(async () => {
+      if (failing === "connect") throw new TypeError(reason);
+      if (failing === "status") return new Response(null, {status: 404});
+      return new Response(new ReadableStream({pull(stream) { stream.error(new TypeError(reason)); }}));
     });
-    vm.runInContext(fs.readFileSync(path.join(root, "webapp/worker.js"), "utf8"), context);
-    for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(messages.length, 1);
-    assert.equal(messages[0].bootError, `Could not load pyodide.asm.wasm: ${reason}`);
+    await h.settle(1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(h.messages.length, 1);
+    // The page shows the message itself, without an "Error: " prefix.
+    assert.equal(h.messages[0].bootError, `Could not load __ENGINE__: ${reason}`);
   }
+});
+
+test("the shipped engine boots in the worker, answers, and refuses in its answers", async () => {
+  const h = engineWorker(async () => new Response(fs.readFileSync(path.join(root, "engine/duplotrain.wasm"))));
+  await h.settle(2);
+  assert.deepEqual(h.messages.filter(m => m.ready).length, 1);
+  await h.context.onmessage({data: {id: 1, path: "/api/attach", body: '{"revision":0,"piece":"curve","entry":0}'}});
+  const state = JSON.parse(h.messages.at(-1).res);
+  assert.equal(state.revision, 1);
+  assert.match(state.instance, /^[0-9a-f]{16}$/);
+  await h.context.onmessage({data: {id: 2, path: "/api/attach", body: '{"revision":1,"piece":"caf\u00e9 \ud83d\ude82","entry":0}'}});
+  assert.deepEqual([h.messages.at(-1).id, JSON.parse(h.messages.at(-1).res)],
+                   [2, {__error: "unknown piece 'caf\u00e9 \ud83d\ude82'"}]);
 });
 
 test("an engine script that never loads is named", async () => {
@@ -175,21 +181,6 @@ test("adapter errors and worker message errors reject callers", async () => {
   promise = h.window.duplotrainApi("/api/state");
   h.workers[0].onmessageerror();
   await assert.rejects(promise, error => /invalid worker message/.test(error.message) && !error.refused);
-});
-
-test("worker boot reports failed runtime requests instead of unpacking HTTP error pages", async () => {
-  const messages = [];
-  const context = vm.createContext({
-    importScripts() {}, loadPyodide: async () => ({}),
-    fetch: async () => ({ok: false, status: 404}),
-    postMessage: message => messages.push(message), console,
-    onmessage: null,
-  });
-  vm.runInContext(fs.readFileSync(path.join(root, "webapp/worker.js"), "utf8"), context);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(messages.length, 1);
-  // The page shows the message itself, without an "Error: " prefix.
-  assert.match(messages[0].bootError, /^Could not load .*: HTTP 404$/);
 });
 
 test("adapter conflicts preserve their code and current state through the worker bridge", async () => {
@@ -333,19 +324,13 @@ test("a fatal engine error makes the page restart the engine rather than reuse i
   await assert.rejects(h.window.duplotrainApi("/api/state"), /not ready/);
 });
 
-test("the worker reports Pyodide's fatal errors apart from ordinary request errors", async () => {
-  const messages = [];
-  const failures = {"/fatal": () => { const error = new RangeError("Maximum call stack size exceeded");
-    error.pyodide_fatal_error = true; throw error; }, "/ordinary": () => { throw new Error("bad input"); }};
-  const pyodide = {FS: {mkdirTree() {}, writeFile() {}}, unpackArchive() {}, runPython() {},
-    pyimport: () => ({dispatch: path => failures[path]()})};
-  const context = vm.createContext({
-    importScripts() {}, loadPyodide: async () => pyodide, console,
-    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(0), text: async () => ""}),
-    postMessage: message => messages.push(message), onmessage: null,
-  });
-  vm.runInContext(fs.readFileSync(path.join(root, "webapp/worker.js"), "utf8"), context);
-  await context.onmessage({data: {id: 1, path: "/fatal", body: "{}"}});
-  await context.onmessage({data: {id: 2, path: "/ordinary", body: "{}"}});
-  assert.deepEqual(messages.slice(1).map(m => [m.id, Boolean(m.fatal), Boolean(m.err)]), [[1, true, false], [2, false, true]]);
+test("a trap in the engine is fatal: its memory is half changed", async () => {
+  const memory = new WebAssembly.Memory({initial: 1});
+  const exports = {memory, blood_alloc: () => 16, blood_free() {}, open_session: () => 1n,
+                   dispatch() { throw new WebAssembly.RuntimeError("unreachable"); }};
+  const h = engineWorker(async () => new Response("x"), {instantiate: async () => ({instance: {exports}})});
+  await h.settle(2);
+  await h.context.onmessage({data: {id: 1, path: "/api/state", body: "{}"}});
+  const {id, fatal, err, res} = h.messages.at(-1);
+  assert.deepEqual([id, fatal, err, res], [1, "unreachable", undefined, undefined]);
 });

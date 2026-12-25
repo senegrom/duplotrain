@@ -1,0 +1,855 @@
+/// The editor's search for completions: several stages, from both ends in turn, a little with every request.
+namespace duplo
+
+pub const SORTS: [str; 6] = ["discovery", "pieces", "footprint", "scarce", "junctions", "bridges"]
+const MOST_RESULTS: u64 = 50
+const MOST_IDLE: f64 = 1200000.0  // milliseconds after which a search is given up that nobody asks about
+const TURNS_PER_TICK: u64 = 32
+
+// ---- what is asked for ----
+
+pub struct Options { sort: u64, exclude: Vec<u64>, room: Option<[f64; 4]>, keep_out: Vec<[f64; 4]> }
+
+/// A whole number from a request, `fallback` if it is not there.
+pub fn whole_in(value: Option<view Json>, fallback: i64, low: i64, high: i64, name: str) -> i64 fails { Refused } {
+    let .Some(j) = value else { return fallback }
+    if j is .Whole(n) { if n >= low && n <= high { return n } }
+    fail Refused { text: "$name must be an integer from $low to $high" }
+}
+
+/// A finite number, as a float; nothing if it is none. Python cannot make a float of a very large whole number.
+pub fn Json.number(j: Json) -> Option<f64> fails { Refused } {
+    match j {
+        .Whole(n) => .Some(n.to_f64())
+        .Huge(n) => {
+            let x = n.to_f64()
+            if !x.is_finite() { fail Refused { text: "int too large to convert to float" } }
+            .Some(x)
+        }
+        .Float(x) => if x.is_finite() { .Some(x) } else { .None }
+        _ => .None
+    }
+}
+
+fn rectangle(value: Json) -> [f64; 4] fails { Refused } {
+    let text = "a rectangle must be [xmin,ymin,xmax,ymax] in mm with positive area"
+    let out: [f64; 4] = [0.0; 4]
+    let .List(items) = value else { fail Refused { text } }
+    if items.len() != 4 { fail Refused { text } }
+    for i in 0..4u64 {
+        let .Some(x) = items[i].number()? else { fail Refused { text } }
+        if x.abs() > 10000000.0 { fail Refused { text } }
+        out[i] = x
+    }
+    if out[0] >= out[2] || out[1] >= out[3] { fail Refused { text } }
+    out
+}
+
+pub fn find_sort(value: Json) -> Option<u64> {
+    let .Text(s) = value else { return .None }
+    for i in 0..SORTS.len() { if SORTS[i] == s { return .Some(i) } }
+    .None
+}
+
+pub fn Options.read(all: Pieces, data: Option<view Json>) -> Options fails { Refused } {
+    let out = Options { sort: 0, exclude: [], room: .None, keep_out: [] }
+    let .Some(j) = data else { return out }
+    if j is .Null { return out }
+    let .Table(entries) = j else { fail Refused { text: "search options must be an object" } }
+    for e in entries { if e.key != "sort" && e.key != "exclude" && e.key != "room" && e.key != "keep_out" { fail Refused { text: "unknown search options" } } }
+    if j.get("sort") is .Some(s) {
+        let .Some(sort) = find_sort(s) else { fail Refused { text: "unknown candidate sort order" } }
+        out.sort = sort
+    }
+    if j.get("exclude") is .Some(list) {
+        let text = "excluded pieces must be catalogue identifiers"
+        let .List(items) = list else { fail Refused { text } }
+        if items.len() > REAL_PIECES { fail Refused { text } }
+        for item in items {
+            let .Text(id) = item else { fail Refused { text } }
+            let .Some(kind) = all.find(id) else { fail Refused { text } }
+            if !out.exclude.contains(kind) { out.exclude.push(kind) }
+        }
+    }
+    let areas: Vec<Json> = []
+    if j.get("keep_out") is .Some(list) {
+        if list is .Null {} else {
+            let .List(items) = list else { fail Refused { text: "keep-out rectangles must be a list" } }
+            if items.len() > 32 { fail Refused { text: "use at most 32 keep-out rectangles" } }
+            areas = items.clone()
+        }
+    }
+    if j.get("room") is .Some(room) { if room is .Null {} else { out.room = .Some(rectangle(room)?) } }
+    for a in areas { out.keep_out.push(rectangle(a)?) }
+    out
+}
+
+// ---- a completion that can be offered ----
+
+pub struct Offer {
+    layout: Layout
+    gap: f64
+    direct: bool = false  // the gap is 0 without anything measured: two ends that met were joined
+    exact: bool
+    reversing: bool = false
+}
+
+/// Whether a straight line touches a rectangle.
+fn touches(ax: f64, ay: f64, bx: f64, by: f64, box: [f64; 4]) -> bool {
+    let low = 0.0
+    let high = 1.0
+    for axis in 0..2u64 {
+        let a = if axis == 0 { ax } else { ay }
+        let delta = if axis == 0 { bx - ax } else { by - ay }
+        if delta == 0.0 {
+            if !(box[axis] <= a && a <= box[axis + 2]) { return false }
+        } else {
+            let u = (box[axis] - a) / delta
+            let v = (box[axis + 2] - a) / delta
+            low = std.num.max(low, std.num.min(u, v))
+            high = std.num.min(high, std.num.max(u, v))
+            if low > high { return false }
+        }
+    }
+    true
+}
+
+/// Whether the pieces from number `first` on keep inside the room and out of the areas to leave free, at any height.
+pub fn Layout.fits(l: Layout, kit: Kit, first: u64, options: Options) -> bool {
+    if options.room.is_none() && options.keep_out.len() == 0 { return true }
+    for i in first..l.len() {
+        let kind = l.placed[i].kind
+        let piece = kit.all.list[kind]
+        let pad = piece.width / 2.0 + piece.overhang + 2.000001
+        let (cos, sin) = direction(l.placed[i].at.heading())
+        let (x, y, _) = l.placed[i].at.xyz()
+        for k in 0..kit.lines[kind].len() {
+            let line: Vec<(f64, f64)> = []
+            for p in kit.lines[kind][k] { line.push((x + cos * p.x - sin * p.y, y + sin * p.x + cos * p.y)) }
+            let inf = std.f64.INFINITY
+            let around = Rect { left: inf, low: inf, right: -inf, high: -inf }
+            for (px, py) in line { around.grow(px, py) }
+            if options.room is .Some(room) {
+                if around.left - pad < room[0] || around.low - pad < room[1] || around.right + pad > room[2] || around.high + pad > room[3] { return false }
+            }
+            for r in options.keep_out {
+                let box = [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad]
+                if around.right < box[0] || around.left > box[2] || around.high < box[1] || around.low > box[3] { continue }
+                for n in 1..line.len() { if touches(line[n - 1].0, line[n - 1].1, line[n].0, line[n].1, box) { return false } }
+            }
+        }
+    }
+    true
+}
+
+/// Where a piece lies, the same for both ways to lay one that looks the same turned round.
+fn same_place(kind: u64, at: Pose) -> str {
+    let one = place_text(at)
+    if kind != STRAIGHT && kind != LEVEL_CROSSING && kind != CROSSING { return one }
+    let other = place_text(at.then_spot(Spot { a: 2560, h: 6, ..ORIGIN }))
+    if other < one { other } else { one }
+}
+
+fn place_text(at: Pose) -> str {
+    if at is .Grid(s) { return "${s.a},${s.b},${s.c},${s.d},${s.z},${s.h}" }
+    let p = at.exact()
+    let out = "${p.heading}"
+    for part in [p.x, p.y, p.z] { out.push(";${part.a.to_str()},${part.b.to_str()},${part.c.to_str()},${part.d.to_str()}") }
+    out
+}
+
+/// What a layout adds to its first `base` pieces, whichever way round it was built.
+pub fn Layout.added_key(l: Layout, all: Pieces, base: Layout) -> str {
+    let pieces: Vec<str> = []
+    for i in base.len()..l.len() { pieces.push("${l.placed[i].kind}:${same_place(l.placed[i].kind, l.placed[i].at)}") }
+    let joints: Vec<str> = []
+    for (a, b) in l.links() {
+        if a.piece < base.len() && base.joined(a).is_some() { continue }
+        let one = l.end_text(all, a, base.len())
+        let other = l.end_text(all, b, base.len())
+        joints.push(if one < other { "$one=$other" } else { "$other=$one" })
+    }
+    pieces.sort()
+    joints.sort()
+    let out = std.bytes.Bytes.new()
+    for p in pieces {
+        out.push_str(p)
+        out.push_byte(' ')
+    }
+    out.push_byte('/')
+    for j in joints {
+        out.push_str(j)
+        out.push_byte(' ')
+    }
+    text_of(out)
+}
+
+fn Layout.end_text(l: Layout, all: Pieces, e: End, base: u64) -> str { if e.piece < base { "#${e.piece}.${e.port}" } else { place_text(l.pose_of(all, e)) } }
+
+pub fn left_of(stock: Vec<(u64, i64)>, kind: u64) -> i64 {
+    for (k, n) in stock { if k == kind { return n } }
+    0
+}
+
+/// How many of each piece a layout has beyond its first `base` pieces.
+pub fn Layout.added(l: Layout, base: u64) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(REAL_PIECES + 1, 0)
+    for i in base..l.len() { out[l.placed[i].kind] += 1 }
+    out
+}
+
+/// The checks that every completion has to pass. It was tested for overlaps by whoever made it, unless `overlaps` asks for it here.
+fn Offer.is_valid(o: Offer, kit: Kit, base: Layout, stock: Vec<(u64, i64)>, depth: i64, options: Options, overlaps: bool) -> bool {
+    if (o.layout.len() - base.len()).to_i64() > depth { return false }
+    let added = o.layout.added(base.len())
+    for kind in 0..added.len() { if added[kind] > left_of(stock, kind) { return false } }
+    if !o.layout.fits(kit, base.len(), options) { return false }
+    let gaps = Sum.new()
+    for (a, b) in o.layout.links() {
+        if a.piece < base.len() && base.joined(a).is_some() { continue }
+        if o.layout.issue(kit.all, a, b) is .Some(i) {
+            if o.exact || !i.is_play() { return false }
+            gaps.add(i.gap)
+        }
+    }
+    if gaps.get() > o.gap + 0.000001 { return false }
+    !overlaps || !o.layout.overlaps(kit.all, kit.shapes, base.len())
+}
+
+// ---- rings, tried first ----
+
+/// A short run of climbing pieces, each with the port it is entered by, and how high it climbs in all.
+struct Unit { steps: Vec<(u64, u64)>, rise: f64 }
+
+/// Rings that the search would find late: a unit, straights, curves of one hand, straights, and another unit.
+struct Rings {
+    ready: bool
+    pairs: Vec<(Vec<(u64, u64)>, Vec<(u64, u64)>)>
+    next: u64
+    open: bool  // the pair before `next` is still to be worked out
+    waiting: Vec<Layout>  // the last one goes out first
+    seen: Vec<Vec<(u64, Pose)>>
+    over: bool
+}
+
+enum Ring { Beat, Closed(Layout), Over }
+
+fn Rings.new(over: bool) -> Rings { Rings { ready: false, pairs: [], next: 0, open: false, waiting: [], seen: [], over } }
+
+fn climbing_units() -> Vec<Unit> {
+    let out: Vec<Unit> = [Unit { steps: [], rise: 0.0 }]
+    for length in 1..=4u64 {
+        for combo in 0..(1u64 << length.to_u32()) {
+            for side in 0..2u64 {
+                let steps: Vec<(u64, u64)> = []
+                let rise = Sum.new()
+                for i in 0..length {
+                    let kind = if (combo >> (length - 1 - i).to_u32()) & 1 == 0 { RAMP } else { SPAN }
+                    let height: f64 = if kind == RAMP { 57.6 } else { 19.2 }
+                    rise.add(if side == 0 { height } else { -height })
+                    steps.push((kind, side))
+                }
+                out.push(Unit { steps, rise: rise.get() })
+            }
+        }
+    }
+    out.push(Unit { steps: [(RAMP, 0), (SPAN, 0), (SPAN, 1), (RAMP, 1)], rise: 0.0 })
+    out
+}
+
+/// The connector that a unit leaves open when it is laid onto one of this kind. Nothing if one of its joints cannot be made.
+fn left_open(all: Pieces, steps: Vec<(u64, u64)>, from: Kind) -> Option<Kind> {
+    let kind = from
+    for (piece, side) in steps {
+        if !kind.mates(all.list[piece].ports[side].kind) { return .None }
+        kind = all.list[piece].ports[1 - side].kind
+    }
+    .Some(kind)
+}
+
+fn enough(stock: Vec<(u64, i64)>, one: Vec<(u64, u64)>, other: Vec<(u64, u64)>) -> bool {
+    let ramps: i64 = 0
+    let spans: i64 = 0
+    for (kind, _) in one { if kind == RAMP { ramps += 1 } else { spans += 1 } }
+    for (kind, _) in other { if kind == RAMP { ramps += 1 } else { spans += 1 } }
+    ramps <= left_of(stock, RAMP) && spans <= left_of(stock, SPAN)
+}
+
+fn Rings.prepare(mut r: Rings, all: Pieces, base: Layout, stock: Vec<(u64, i64)>, grow: End, target: End) {
+    let units = climbing_units()
+    let (_, _, up) = base.pose_of(all, target).xyz()
+    let (_, _, from) = base.pose_of(all, grow).xyz()
+    let height = up - from
+    let begin = all.list[base.placed[grow.piece].kind].ports[grow.port].kind
+    let end = all.list[base.placed[target.piece].kind].ports[target.port].kind
+    let pairs: Vec<(Vec<(u64, u64)>, Vec<(u64, u64)>)> = []
+    for before in units {
+        for after in units {
+            if !((before.rise + after.rise - height).abs() < 0.000001) || !enough(stock, before.steps, after.steps) { continue }
+            let .Some(middle) = left_open(all, before.steps, begin) else { continue }
+            let closes = if left_open(all, after.steps, middle) is .Some(k) { k.mates(end) } else { false }
+            if !closes && middle.mates(.Track) { if left_open(all, after.steps, .Track) is .Some(k) { closes = k.mates(end) } }
+            if closes { pairs.push((before.steps.clone(), after.steps.clone())) }
+        }
+    }
+    pairs.sort_by { a, b => (a.0.len() + a.1.len()).cmp(b.0.len() + b.1.len()) }
+    pairs.truncate(60)
+    r.pairs = pairs
+    r.ready = true
+}
+
+/// The next ring, or a beat between two pairs of units.
+fn Rings.step(mut r: Rings, kit: Kit, base: Layout, stock: Vec<(u64, i64)>, grow: End, target: End, depth: i64) -> Ring {
+    if r.over { return .Over }
+    if !r.ready { r.prepare(kit.all, base, stock, grow, target) }
+    if r.open {
+        r.open = false
+        r.work_out(kit, base, stock, grow, target, depth)
+    }
+    if r.waiting.try_pop() is .Some(layout) {
+        if r.waiting.len() == 0 && r.seen.len() >= MOST_RESULTS { r.over = true }
+        return .Closed(layout)
+    }
+    if r.next < r.pairs.len() {
+        r.next += 1
+        r.open = true
+        return .Beat
+    }
+    r.over = true
+    .Over
+}
+
+/// All rings of the pair before `next`.
+fn Rings.work_out(mut r: Rings, kit: Kit, base: Layout, stock: Vec<(u64, i64)>, grow: End, target: End, depth: i64) {
+    let all = kit.all
+    let before = r.pairs[r.next - 1].0.clone()
+    let after = r.pairs[r.next - 1].1.clone()
+    let laid = (before.len() + after.len()).to_i64()
+    let straights = left_of(stock, STRAIGHT)
+    let most = std.num.min(8i64, straights)
+    let goal = base.pose_of(all, target)
+    let wanted = floor_rem(goal.heading() + 12, HEADINGS)
+    // Back from the target, through the last unit and up to eight straights: where the curves must end.
+    let back = goal.clone()
+    let i = after.len()
+    while i > 0 {
+        i -= 1
+        back = back.then_spot(all.list[after[i].0].step(1 - after[i].1, after[i].1))
+    }
+    let ends: Vec<Pose> = []
+    for _ in 0..=most {
+        ends.push(back.reversed())
+        back = back.then_spot(all.list[STRAIGHT].step(1, 0))
+    }
+    let start = base.pose_of(all, grow)
+    for (kind, side) in before { start = start.then_spot(all.list[kind].step(side, 1 - side)) }
+    let ahead: Vec<Pose> = [start.clone()]
+    for j in 1..=most { ahead.push(ahead[(j - 1).to_u64()].then_spot(all.list[STRAIGHT].step(0, 1))) }
+    let curves = left_of(stock, CURVE)
+    let floor = base.floor(all)
+    let found: Vec<Layout> = []
+    for (entry, turn) in [(0u64, 2i64), (1u64, -2i64)] {
+        let fewest: i64 = if laid > 0 { 0 } else { 1 }
+        for k in fewest..14i64 {
+            if floor_rem(start.heading() + turn * k, HEADINGS) != wanted { continue }
+            if k > curves { break }
+            for j in 0..=most {
+                if laid + j + k > depth { break }
+                let pose = ahead[j.to_u64()].clone()
+                for _ in 0..k { pose = pose.then_spot(all.list[CURVE].step(entry, 1 - entry)) }
+                for m in 0..=most {
+                    if ends[m.to_u64()] != pose || laid + j + k + m > depth || j + m > straights { continue }
+                    let made = try { ring(all, base, grow, target, before, j, k, entry, m, after)? } catch { Refused { .. } => continue }
+                    if made.dips_below(all, base.len(), floor) || made.overlaps(all, kit.shapes, base.len()) { continue }
+                    let key: Vec<(u64, Pose)> = []
+                    for n in base.len()..made.len() { key.push((made.placed[n].kind, made.placed[n].at.clone())) }
+                    if r.seen.contains(key) { continue }
+                    r.seen.push(key)
+                    found.push(made)
+                    if r.seen.len() >= MOST_RESULTS {
+                        r.hand_out(found)
+                        return
+                    }
+                }
+            }
+        }
+    }
+    r.hand_out(found)
+}
+
+fn Rings.hand_out(mut r: Rings, found: Vec<Layout>) {
+    let i = found.len()
+    while i > 0 {
+        i -= 1
+        r.waiting.push(found[i].clone())
+    }
+}
+
+/// Whether a piece from number `first` on goes deeper than the floor.
+fn Layout.dips_below(l: Layout, all: Pieces, first: u64, floor: Alg) -> bool {
+    for i in first..l.len() {
+        let z = l.placed[i].at.height().add(Alg.fraction(part(all.list[l.placed[i].kind].lowest(), 20)))
+        if z.sub(floor).sign() < 0 { return true }
+    }
+    false
+}
+
+fn ring(all: Pieces, base: Layout, grow: End, target: End, before: Vec<(u64, u64)>, j: i64, k: i64, entry: u64, m: i64, after: Vec<(u64, u64)>) -> Layout fails { Refused } {
+    let out = base.clone()
+    let end = grow
+    for (kind, side) in before { end = End { piece: out.attach(all, kind, side, end)?, port: 1 - side } }
+    for _ in 0..j { end = End { piece: out.attach(all, STRAIGHT, 0, end)?, port: 1 } }
+    for _ in 0..k { end = End { piece: out.attach(all, CURVE, entry, end)?, port: 1 - entry } }
+    for _ in 0..m { end = End { piece: out.attach(all, STRAIGHT, 0, end)?, port: 1 } }
+    for (kind, side) in after { end = End { piece: out.attach(all, kind, side, end)?, port: 1 - side } }
+    out.join(all, end, target, false)?
+    out
+}
+
+// ---- the whole bridge ----
+
+/// Puts the four pieces of a bridge in the place of each bridge that was laid as one.
+pub fn Layout.expanded(l: Layout, all: Pieces) -> Layout {
+    let out = Layout.empty()
+    let first: Vec<u64> = []  // the new number of each piece, of a bridge its first
+    for p in l.placed {
+        first.push(out.len())
+        if p.kind != BRIDGE {
+            let _ = out.put(p.kind, p.at.clone())
+            continue
+        }
+        let n = out.put(RAMP, p.at.clone())
+        let up = p.at.then_spot(all.list[RAMP].ports[1].at)
+        let _ = out.put(SPAN, up.frame_at(all.list[SPAN].ports[0].at))
+        let top = out.pose_of(all, End { piece: n + 1, port: 1 })
+        let _ = out.put(SPAN, top.frame_at(all.list[SPAN].ports[1].at))
+        let down = out.pose_of(all, End { piece: n + 2, port: 0 })
+        let _ = out.put(RAMP, down.frame_at(all.list[RAMP].ports[1].at))
+        out.connect(End { piece: n, port: 1 }, End { piece: n + 1, port: 0 })
+        out.connect(End { piece: n + 1, port: 1 }, End { piece: n + 2, port: 1 })
+        out.connect(End { piece: n + 2, port: 0 }, End { piece: n + 3, port: 1 })
+    }
+    for (a, b) in l.links() { out.connect(l.moved_end(first, a), l.moved_end(first, b)) }
+    for c in l.stones { out.stones.push(Clip { piece: first[c.piece], ..c }) }
+    out
+}
+
+fn Layout.moved_end(l: Layout, first: Vec<u64>, e: End) -> End {
+    if l.placed[e.piece].kind == BRIDGE && e.port == 1 { return End { piece: first[e.piece] + 3, port: 0 } }
+    End { piece: first[e.piece], ..e }
+}
+
+// ---- one gap ----
+
+/// One direction of one stage, a search that rests between the requests.
+struct Cursor {
+    grid: Vec<Walk<Spot, Reach<Spot, Span>>>  // one of these two while it runs: on the grid if it can be,
+    exact: Vec<Walk<Place, Reach<Place, WideSpan>>>  // else with exact numbers, which is slow
+    stage: str
+    box: Vec<(u64, i64)>
+    grow: End
+    target: End
+    reversing: bool
+    overhead: i64  // a bridge counts for so many pieces more
+    cap: i64  // nodes that the stage may take
+    first_cap: i64  // the same at the start: it sizes the tables
+    budget: i64
+    limits: Limits
+    nodes: i64 = 0
+    blocked: bool = false
+    exhausted: bool = false
+    cut: bool = false  // the longest walks were not followed, and nothing can change that
+    direction: u64
+}
+
+/// What a step of a search brings.
+pub enum Turn { Going(str), Closed(Offer, str), Limited, Exhausted }
+
+enum Advance { Going, Closed(Offer), NodeLimit, ResultLimit, PieceLimit, WalkLimit, Exhausted }
+
+pub struct PairSearch {
+    base: Layout
+    stock: Vec<(u64, i64)>
+    grow: End
+    target: End
+    depth: i64
+    effort: i64
+    slop: f64
+    reversing: bool
+    options: Options
+    rings: Rings
+    rings_over: bool = false
+    cursors: Vec<Cursor> = []
+    active: u64 = 0
+}
+
+fn same_stock(one: Vec<(u64, i64)>, other: Vec<(u64, i64)>) -> bool {
+    if one.len() != other.len() { return false }
+    for (kind, n) in one { if !(other.any { o => o.0 == kind && o.1 == n }) { return false } }
+    true
+}
+
+pub fn PairSearch.new(kit: Kit, base: Layout, stock: Vec<(u64, i64)>, grow: End, target: End, depth: i64, effort: i64, slop: f64, reversing: bool, options: Options) -> PairSearch {
+    let p = PairSearch { base: base.clone(), stock: stock.clone(), grow, target, depth, effort, slop, reversing, options: options.clone(), rings: Rings.new(reversing) }
+    let plain: Vec<(u64, i64)> = []
+    for (kind, n) in stock { if (kind == CURVE || kind == STRAIGHT) && n > 0 { plain.push((kind, n)) } }
+    let full = placeable(kit, stock, base, walk_ends(kit, base, grow, target))
+    if plain.len() > 0 && !same_stock(plain, full) { p.add_stage("plain track", plain, 25000, 0) }
+    if left_of(stock, RAMP) >= 2 && left_of(stock, SPAN) >= 2 {
+        let floor = base.floor(kit.all)
+        if base.pose_of(kit.all, grow).height() == floor && base.pose_of(kit.all, target).height() == floor {
+            let box = plain.clone()
+            box.push((BRIDGE, 1))
+            p.add_stage("standard bridge", box, 250000, 3)
+        }
+    }
+    p.add_stage("full inventory", full, 60000, 0)
+    p
+}
+
+fn PairSearch.add_stage(mut p: PairSearch, stage: str, box: Vec<(u64, i64)>, budget: i64, overhead: i64) {
+    let reversing = p.reversing && stage == "full inventory"
+    let directions: u64 = if p.slop == 0.0 && !reversing { 2 } else { 1 }
+    for d in 0..directions {
+        let cap = budget * p.effort
+        p.cursors.push(Cursor {
+            grid: [], exact: [], stage: stage.clone(), box: box.clone(), grow: if d == 0 { p.grow } else { p.target }, target: if d == 0 { p.target } else { p.grow }, reversing
+            overhead, cap, first_cap: cap, budget, limits: Limits { nodes: std.num.min(1024i64, cap), results: MOST_RESULTS, pieces: std.num.max(1i64, p.depth - overhead) }
+            blocked: overhead > 0 && p.depth < 4, direction: d
+        })
+    }
+}
+
+pub fn PairSearch.nodes(p: PairSearch) -> i64 {
+    let n: i64 = 0
+    for c in p.cursors { n += c.nodes }
+    n
+}
+
+/// Ends a search that will not be asked again.
+fn Cursor.close(mut c: Cursor) {
+    c.grid.clear()
+    c.exact.clear()
+}
+
+/// Makes the walk of cursor `i`.
+fn PairSearch.begin(mut p: PairSearch, kit: Kit, i: u64) {
+    let c = p.cursors[i].clone()
+    let slop = p.slop
+    let made = Walk.new<Spot, Reach<Spot, Span>>(kit, p.base, c.box, c.grow, c.target, slop, c.reversing, c.limits, { at => grid_place(at) }, { ways, anchor, returns => Reach.new<Spot, Span>(ways, grid_zeros(), anchor, slop, c.first_cap, returns) })
+    if made is .Some(w) {
+        p.cursors[i].grid.push(w)
+        return
+    }
+    let slow = Walk.new<Place, Reach<Place, WideSpan>>(kit, p.base, c.box, c.grow, c.target, slop, c.reversing, c.limits, { at => any_place(at) }, { ways, anchor, returns => Reach.new<Place, WideSpan>(ways, all_zeros(), anchor, slop, c.first_cap, returns) })
+    if slow is .Some(w) { p.cursors[i].exact.push(w) }
+}
+
+pub fn grid_zeros() -> Vec<Spot> { [Spot { h, ..ORIGIN } for h in 0..12i64] }
+
+pub fn all_zeros() -> Vec<Place> { [Place { x: Alg.whole(0), y: Alg.whole(0), z: Alg.whole(0), heading: h } for h in 0..24i64] }
+
+/// Runs cursor `i` to its next event.
+fn PairSearch.advance(mut p: PairSearch, kit: Kit, i: u64) -> Advance {
+    if p.cursors[i].grid.len() + p.cursors[i].exact.len() == 0 { p.begin(kit, i) }
+    let fast = p.cursors[i].grid.len() > 0
+    let limits = p.cursors[i].limits
+    if fast { p.cursors[i].grid[0].limits = limits } else { p.cursors[i].exact[0].limits = limits }
+    while true {
+        let event = if fast { p.cursors[i].grid[0].next(kit) } else { p.cursors[i].exact[0].next(kit) }
+        p.cursors[i].nodes = if fast { p.cursors[i].grid[0].nodes } else { p.cursors[i].exact[0].nodes }
+        match event {
+            .Progress => return .Going
+            .Candidate(found) => {
+                let bridge = p.cursors[i].overhead > 0
+                let layout = if bridge { found.layout.expanded(kit.all) } else { found.layout.clone() }
+                let offer = Offer { layout, gap: found.gap, exact: found.gap == 0.0, reversing: found.reversing }
+                if offer.is_valid(kit, p.base, p.stock, p.depth, p.options, bridge) {
+                    if fast { p.cursors[i].grid[0].keep() } else { p.cursors[i].exact[0].keep() }
+                    return .Closed(offer)
+                }
+            }
+            .NodeLimit => {
+                let n = p.cursors[i].nodes
+                if p.cursors[i].limits.nodes < p.cursors[i].cap { p.cursors[i].limits.nodes = std.num.min(p.cursors[i].cap, std.num.max(n + 1, n * 2)) } else { p.cursors[i].blocked = true }
+                return .NodeLimit
+            }
+            .ResultLimit => {
+                p.cursors[i].blocked = true
+                return .ResultLimit
+            }
+            .PieceLimit => {
+                p.cursors[i].blocked = true
+                return .PieceLimit
+            }
+            .WalkLimit => {
+                p.cursors[i].blocked = true
+                p.cursors[i].cut = true
+                p.cursors[i].close()
+                return .WalkLimit
+            }
+            .Exhausted => {
+                p.cursors[i].exhausted = true
+                p.cursors[i].close()
+                return .Exhausted
+            }
+        }
+    }
+    .Exhausted
+}
+
+/// The cursors that can still go on.
+fn PairSearch.able(p: PairSearch) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..p.cursors.len() { if !p.cursors[i].blocked && !p.cursors[i].exhausted { out.push(i) } }
+    out
+}
+
+pub fn PairSearch.step(mut p: PairSearch, kit: Kit) -> Turn {
+    if !p.rings_over {
+        match p.rings.step(kit, p.base, p.stock, p.grow, p.target, p.depth) {
+            .Beat => return .Going("templates")
+            .Closed(layout) => {
+                let offer = Offer { layout, gap: 0.0, exact: true }
+                if offer.is_valid(kit, p.base, p.stock, p.depth, p.options, false) { return .Closed(offer, "templates") }
+                return .Going("templates")
+            }
+            .Over => { p.rings_over = true }
+        }
+    }
+    let able = p.able()
+    if able.len() == 0 { return if (p.cursors.any { c => c.blocked }) { .Limited } else { .Exhausted } }
+    if !able.contains(p.active) { p.active = able[0] }
+    let i = p.active
+    let stage = p.cursors[i].stage.clone()
+    let left = p.cursors[i].cap
+    for c in p.cursors { if c.stage == stage { left -= c.nodes } }
+    if left <= 0 {
+        for k in 0..p.cursors.len() { if p.cursors[k].stage == stage { p.cursors[k].blocked = true } }
+        return .Going(stage)
+    }
+    p.cursors[i].limits.nodes = std.num.min(p.cursors[i].limits.nodes, p.cursors[i].nodes + left)
+    let event = p.advance(kit, i)
+    match event {
+        .PieceLimit | .Exhausted => p.settle(i, event is .Exhausted)
+        .NodeLimit | .ResultLimit | .WalkLimit => {
+            // The other end of the same stage goes on, else this one, else the next stage.
+            let rest = p.able()
+            let other = rest.find_index { k => k != i && p.cursors[k].stage == stage }
+            if other is .Some(k) { p.active = rest[k] } else if !rest.contains(i) && rest.len() > 0 { p.active = rest[0] }
+        }
+        _ => {}
+    }
+    if event is .Closed(offer) { return .Closed(offer.clone(), stage) }
+    .Going(stage)
+}
+
+/// A direction that has nothing more to search proves the same for its stage, and the full inventory for all stages. One that
+/// has reached the bound on pieces only stops the other direction.
+fn PairSearch.settle(mut p: PairSearch, i: u64, exhausted: bool) {
+    let stage = p.cursors[i].stage.clone()
+    let direction = p.cursors[i].direction
+    for k in 0..p.cursors.len() {
+        if k == i || p.cursors[k].stage != stage && !(exhausted && stage == "full inventory") { continue }
+        if exhausted {
+            p.cursors[k].close()
+            p.cursors[k].exhausted = true
+            p.cursors[k].blocked = false
+            p.cursors[k].cut = false
+        } else { p.cursors[k].blocked = true }
+    }
+    let rest = p.able()
+    if rest.len() == 0 { return }
+    let next = p.cursors[rest[0]].stage.clone()
+    let same = rest.find_index { k => p.cursors[k].stage == next && p.cursors[k].direction == direction }
+    p.active = if same is .Some(k) { rest[k] } else { rest[0] }
+}
+
+/// Twice the depth and the effort, up to 128 pieces and 16 times.
+pub fn harder(depth: i64, effort: i64) -> (i64, i64) { (std.num.min(128i64, depth * 2), std.num.min(16i64, effort * 2)) }
+
+pub fn PairSearch.search_harder(mut p: PairSearch) {
+    let before = p.depth
+    let (depth, effort) = harder(p.depth, p.effort)
+    p.depth = depth
+    p.effort = effort
+    for i in 0..p.cursors.len() {
+        if p.cursors[i].exhausted || p.cursors[i].cut { continue }
+        p.cursors[i].cap = std.num.min(p.cursors[i].cap * 2, p.cursors[i].budget * 16)
+        p.cursors[i].limits.nodes = std.num.max(p.cursors[i].limits.nodes, std.num.min(p.cursors[i].cap, p.cursors[i].nodes * 2))
+        p.cursors[i].limits.pieces = std.num.max(1i64, p.depth - p.cursors[i].overhead)
+        p.cursors[i].limits.results = p.cursors[i].limits.results * 2
+        p.cursors[i].blocked = p.cursors[i].overhead > 0 && p.depth < 4
+    }
+    if p.depth > before {
+        p.rings = Rings.new(p.reversing)
+        p.rings_over = false
+    }
+    p.active = 0
+}
+
+// ---- all gaps at once ----
+
+/// A layout with some gaps closed, and how far the search for the next one is.
+struct Plan {
+    base: Layout
+    stock: Vec<(u64, i64)>
+    slots: i64
+    begun: bool = false
+    opens: u64 = 0
+    grow: End = End { piece: 0, port: 0 }
+    others: Vec<End> = []  // the ends to close onto, the nearest first
+    next: u64 = 0
+    pair: Vec<PairSearch> = []
+    seen: Vec<str> = []
+    event: Vec<Turn> = []  // looked at when the search goes on
+}
+
+/// `nodes` counts what all its searches have done, up to `cap`.
+struct AllGaps { plans: Vec<Plan>, effort: i64, options: Options, nodes: i64, cap: i64 }
+
+/// How far a piece reaches from its first connector.
+fn farthest(piece: Piece) -> f64 {
+    let far = 0.0
+    for p in piece.ports {
+        let (x, y, _) = p.at.xyz()
+        far = std.num.max(far, hypot(x, y))
+    }
+    far
+}
+
+/// Chooses the end with the fewest others that the stock could reach, and sorts those by their distance.
+fn Plan.begin(mut p: Plan, all: Pieces) {
+    p.begun = true
+    let ends = p.base.open_ends(all)
+    p.opens = ends.len()
+    if ends.len() == 0 { return }
+    let reach = Sum.new()
+    for (kind, n) in p.stock { if n > 0 { reach.add(n.to_f64() * farthest(all.list[kind])) } }
+    let span = reach.get() + 0.000001
+    let poses: Vec<Pose> = [p.base.pose_of(all, e) for e in ends]
+    let best: u64 = 0
+    let fewest = ends.len()
+    for a in 0..ends.len() {
+        let near: u64 = 0
+        for b in 0..ends.len() { if a != b && poses[a].distance(poses[b]) <= span { near += 1 } }
+        if near < fewest {
+            fewest = near
+            best = a
+        }
+    }
+    let far: Vec<(f64, End)> = []
+    for b in 0..ends.len() { if b != best { far.push((poses[best].distance(poses[b]), ends[b])) } }
+    far.sort_by { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { x.1.cmp(y.1) } }
+    p.grow = ends[best]
+    for (_, e) in far { p.others.push(e) }
+}
+
+enum Planned { Going(str), Closed(Offer), Limited, Over }
+
+/// Goes on until something can be told.
+fn AllGaps.step(mut g: AllGaps, kit: Kit) -> Planned {
+    while g.plans.len() > 0 {
+        let t = g.plans.len() - 1
+        if !g.plans[t].begun {
+            g.plans[t].begin(kit.all)
+            if g.plans[t].opens == 0 {
+                let layout = g.plans[t].base.clone()
+                let _ = g.plans.try_pop()
+                return .Closed(Offer { layout, gap: 0.0, direct: true, exact: true })
+            }
+            continue
+        }
+        if g.plans[t].pair.len() == 0 {
+            if !g.next_end(kit, t) { let _ = g.plans.try_pop() }
+            continue
+        }
+        if g.plans[t].event.try_pop() is .Some(event) {
+            match event {
+                .Limited | .Exhausted => g.plans[t].pair.clear()
+                .Going(_) => {}
+                .Closed(offer, _) => g.try_plan(kit.all, t, offer)
+            }
+            continue
+        }
+        if g.plans[t].seen.len() >= 8 {
+            g.plans[t].pair.clear()
+            continue
+        }
+        if g.nodes >= g.cap { return .Limited }
+        let before = g.plans[t].pair[0].nodes()
+        let event = g.plans[t].pair[0].step(kit)
+        g.nodes += g.plans[t].pair[0].nodes() - before
+        g.plans[t].event.push(event)
+        return .Going("close all: ${g.plans[t].opens} open ends left")
+    }
+    .Over
+}
+
+/// Turns to the next end to close onto. False if there is none left.
+fn AllGaps.next_end(mut g: AllGaps, kit: Kit, t: u64) -> bool {
+    let i = g.plans[t].next
+    if i == g.plans[t].others.len() { return false }
+    g.plans[t].next += 1
+    let grow = g.plans[t].grow
+    let target = g.plans[t].others[i]
+    if g.plans[t].base.pose_of(kit.all, grow).meets(g.plans[t].base.pose_of(kit.all, target)) {
+        let joined = g.plans[t].base.clone()
+        let done = try {
+            joined.join(kit.all, grow, target, false)?
+            true
+        } catch { Refused { .. } => false }
+        if done {
+            let next = Plan { base: joined, stock: g.plans[t].stock.clone(), slots: g.plans[t].slots }
+            g.plans.push(next)
+        }
+        return true
+    }
+    if g.plans[t].slots <= 0 { return true }
+    let pair = PairSearch.new(kit, g.plans[t].base, g.plans[t].stock, grow, target, g.plans[t].slots, g.effort, 0.0, false, g.options)
+    g.plans[t].pair.push(pair)
+    g.plans[t].seen.clear()
+    true
+}
+
+/// Goes on from a layout with one gap less.
+fn AllGaps.try_plan(mut g: AllGaps, all: Pieces, t: u64, offer: Offer) {
+    let key = offer.layout.added_key(all, g.plans[t].base)
+    if g.plans[t].seen.contains(key) || offer.layout.open_ends(all).len() >= g.plans[t].opens { return }
+    g.plans[t].seen.push(key)
+    let first = g.plans[t].base.len()
+    let added = offer.layout.added(first)
+    let stock: Vec<(u64, i64)> = []
+    for (kind, n) in g.plans[t].stock { stock.push((kind, n - added[kind])) }
+    let next = Plan { base: offer.layout.clone(), stock, slots: g.plans[t].slots - (offer.layout.len() - first).to_i64() }
+    g.plans.push(next)
+}
+
+// ---- order ----
+
+fn Offer.cost(o: Offer, kit: Kit, sort: u64, base: u64, stock: Vec<(u64, i64)>) -> f64 {
+    if sort == 0 { return 0.0 }
+    let added = o.layout.added(base)
+    if sort == 2 {
+        let b = o.layout.bounds(kit.prints)
+        return (b.right - b.left) * (b.high - b.low)
+    }
+    let sum = Sum.new()
+    for (kind, _) in o.layout.counts() {
+        let n = added[kind].to_f64()
+        let piece = kit.all.list[kind]
+        if sort == 1 || sort == 4 && piece.is_junction() || sort == 5 && piece.category == "bridge" { sum.add(n) }
+        if sort == 3 { sum.add(n / std.num.max(1i64, left_of(stock, kind)).to_f64()) }
+    }
+    sum.get()
+}
+
+/// The numbers of the offers in the order in which they are shown: exact ones first, then by what the user sorts by.
+pub fn ranked(offers: Vec<Offer>, kit: Kit, sort: u64, base: u64, stock: Vec<(u64, i64)>) -> Vec<u64> {
+    let costs: Vec<f64> = [o.cost(kit, sort, base, stock) for o in offers]
+    let out: Vec<u64> = [i for i in 0..offers.len()]
+    out.sort_by { a, b =>
+        if offers[a].exact != offers[b].exact { if offers[a].exact { .Less } else { .Greater } } else if costs[a] < costs[b] { .Less } else if costs[a] > costs[b] { .Greater } else { a.cmp(b) }
+    }
+    out
+}

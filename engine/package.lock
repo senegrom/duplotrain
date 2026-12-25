@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "rational"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.21"
+      commit: "37743b769c9addf5c6ed0357caede6d6e8979992"
+      hash: "blake3:31f7c0eb051952262a91304a3be17f0fdc5135be10c2b7181a5d541a52a53c77"
+      path: "pkg/rational"
+    }
+  ]
+}

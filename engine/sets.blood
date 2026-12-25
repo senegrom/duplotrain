@@ -1,0 +1,29 @@
+/// The boxed sets that can be added to the inventory.
+namespace duplo
+
+pub struct TrainSet { code: str, name: str, year: i64, pieces: Vec<(u64, i64)>, stones: Vec<(u64, i64)> }
+
+pub fn train_sets() -> Vec<TrainSet> {
+    [
+        // Push-and-go powered loco; 3 plain straights + 1 rail-with-plate (35965).
+        TrainSet { code: "10874", name: "Steam Train", year: 2018, pieces: [(CURVE, 12), (STRAIGHT, 4)], stones: [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)] }
+        // 2 plain straights + 1 rail-with-plate (35965); the two 35966 slight slopes are the crane approach.
+        TrainSet { code: "10875", name: "Cargo Train", year: 2018, pieces: [(CURVE, 14), (STRAIGHT, 3), (SWITCH, 2), (LEVEL_CROSSING, 1), (SLOPE, 2), (BUFFER, 2)], stones: [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)] }
+        // The four bridge pieces span exactly 8 straights (1024 mm) of run.
+        TrainSet { code: "10872", name: "Train Bridge and Tracks", year: 2018, pieces: [(STRAIGHT, 8), (RAMP, 2), (SPAN, 2)], stones: [(4, 1)] }
+        // The straight is the new rail-with-plates 5370; buffer 35967 in reddish orange; plus the 96 mm off-ramp (4785) and a tunnel arch
+        // (scenery, not track). Its white 'rail accessory no. 7' action stone is a 2025-generation function brick not yet modelled.
+        TrainSet { code: "10425", name: "Train Tunnel and Tracks", year: 2025, pieces: [(CURVE, 10), (SWITCH, 1), (BUFFER, 1), (STRAIGHT, 1), (OFFRAMP, 1)], stones: [] }
+        // 8 plain straights + 1 rail-with-plates 5370. The redesigned bridge moulds (5086 lower x2, 5087 upper x2) keep the classic
+        // 8-straight 1024 mm span and are mapped onto the 6392/6393 geometry; its 'rail accessory no. 8' stone is not yet modelled.
+        TrainSet { code: "10426", name: "Train Bridge and Tracks Expansion Set", year: 2025, pieces: [(STRAIGHT, 9), (RAMP, 2), (SPAN, 2)], stones: [] }
+        // 1 plain straight + 1 rail-with-plate (35965). Its three action stones, 'rail accessory' no. 9 to 11, are of the 2025 generation
+        // and not yet modelled.
+        TrainSet { code: "10427", name: "Interactive Adventure Train", year: 2025, pieces: [(CURVE, 12), (STRAIGHT, 2)], stones: [] }
+        // 1 plain straight, 2 rails-with-plate (35965) and 1 rail-with-plates (5370). Its five action stones, 'rail accessory' no. 11 to 15,
+        // are of the 2025 generation and not yet modelled.
+        TrainSet { code: "10428", name: "Big Interactive Community Train", year: 2025, pieces: [(CURVE, 15), (STRAIGHT, 4), (SWITCH, 1), (OFFRAMP, 1)], stones: [] }
+        // Track expansion pack: also includes one red stop stone (38507).
+        TrainSet { code: "10882", name: "Train Tracks", year: 2018, pieces: [(CURVE, 10), (STRAIGHT, 1), (SWITCH, 2), (LEVEL_CROSSING, 1), (BUFFER, 2)], stones: [(0, 1)] }
+    ]
+}

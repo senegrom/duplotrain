@@ -364,7 +364,7 @@ def test_the_editor_at_index_html_keeps_the_directory_s_storage(editor):
 
 @pytest.mark.skipif(shutil.which("openssl") is None,
                     reason="issuing the test certificate needs openssl on PATH")
-def test_built_pyodide_app_boots_and_recovers(browser, tmp_path):
+def test_built_app_boots_and_recovers(browser, tmp_path):
     """Exercise WASM over HTTPS under production CSP, using only visible controls.
 
     Playwright's wait_for_function uses string evaluation that the production CSP
@@ -1241,7 +1241,7 @@ def test_clear_empty_keeps_redo_in_the_editor(editor):
 def exercise_geometry_optimisations(page):
     """Real canvas pixels and picking agree for flat chords and local ramp heights.
 
-    Run with the same function under local hosting and production-CSP Pyodide.
+    Run with the same function under local hosting and in the built app under its production CSP.
     No eval, CSP bypass, screenshots with machine-specific text, or test-only
     rendering branch is needed.
     """

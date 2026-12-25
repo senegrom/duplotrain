@@ -92,12 +92,10 @@ if (typeof navigator !== "undefined" && navigator.serviceWorker) {
         };
         current.onmessageerror = () => { if (worker === current) fail(new Error("invalid worker message")); };
         // A download the worker cannot make fails loading at once (bootError);
-        // otherwise loading fails after a minute without a progress report. The
-        // first report may take longer: the worker loads the runtime's main script
-        // in one blocking piece before it can report anything, so it gets five minutes.
-        const loading = (ms = 60000) => {
+        // otherwise loading fails after a minute without a progress report.
+        const loading = () => {
           clearTimeout(bootTimer);
-          bootTimer = setTimeout(() => fail(new Error("engine loading stalled")), ms);
+          bootTimer = setTimeout(() => fail(new Error("engine loading stalled")), 60000);
         };
         current.addEventListener("message", ({data}) => {
           // Late responses from an old generation must never restore old state.
@@ -113,7 +111,7 @@ if (typeof navigator !== "undefined" && navigator.serviceWorker) {
           pending.delete(id); heartbeat();
           if (err) call.reject(new Error(err)); else call.resolve(res);
         });
-        loading(300000);
+        loading();
       });
       if (snapshot) {
         const state = await window.duplotrainApi("/api/restore", {data: snapshot, revision: 0});

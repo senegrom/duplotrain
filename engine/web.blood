@@ -1,0 +1,35 @@
+/// The engine as the page sees it: a session that stays, and one question at a time.
+namespace duplo.web
+
+/// A session with its last answer, which the page fetches once it knows how long it is.
+struct Desk { session: duplo.Session, reply: std.bytes.Bytes }
+
+/// A new session. `id` is 16 random hex digits, `turns` how many steps a search does with every request.
+@export("open_session")
+pub fn open_session(id: [u8], turns: u32) -> u64 {
+    let session = duplo.Session.new(std.text.from_utf8_lossy(id))
+    session.turns = turns.to_u64()
+    std.hot.box_new<Desk>(Desk { session: move session, reply: std.bytes.Bytes.new() })
+}
+
+/// Answers one request and tells how many bytes the answer has. 0 if there is no such session any more.
+@export("dispatch")
+pub fn dispatch(handle: u64, now_ms: f64, path: [u8], body: [u8]) -> u32 {
+    let .Some(desk) = std.hot.try_box_take<Desk>(handle) else { return 0 }
+    desk.session.now = now_ms
+    let reply = desk.session.dispatch(std.text.from_utf8_lossy(path), std.text.from_utf8_lossy(body))
+    let length = reply.len().to_u32()
+    desk.reply = move reply
+    std.hot.box_put<Desk>(handle, move desk)
+    length
+}
+
+/// Copies the last answer.
+@export("read_reply")
+pub fn read_reply(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(desk) = std.hot.try_box_take<Desk>(handle) else { return 0 }
+    let length = std.num.min(desk.reply.len(), out.len())
+    for i in 0..length { out[i] = desk.reply.view_of()[i] }
+    std.hot.box_put<Desk>(handle, move desk)
+    length.to_u32()
+}

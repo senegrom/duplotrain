@@ -168,7 +168,7 @@ test("an installation whose worker turns redundant is reported as failed, never 
 });
 
 test("an installation that fails says why", async () => {
-  const h = client({fail: true, reason: "Offline download stalled for a minute: pyodide.asm.wasm"});
+  const h = client({fail: true, reason: "Offline download stalled for a minute: duplotrain-engine.wasm"});
   const next = serviceWorker("installing");
   Object.assign(h.context.registration, {installing: next, active: null});
   const installing = h.run("installOffline()");
@@ -176,7 +176,7 @@ test("an installation that fails says why", async () => {
   next.state = "redundant"; await next.emit();
   await installing;
   assert.match(h.el("offline-status").textContent,
-    /stalled for a minute: pyodide\.asm\.wasm\. Portable project downloads remain available\.$/);
+    /stalled for a minute: duplotrain-engine\.wasm\. Portable project downloads remain available\.$/);
 });
 
 test("an installation's reason survives a redundant state arriving first", async () => {
@@ -188,10 +188,10 @@ test("an installation's reason survives a redundant state arriving first", async
   const installing = h.run("installOffline()");
   await turn();
   next.state = "redundant"; await next.emit();
-  fail(new Error("Offline download failed: pyodide.asm.wasm"));
+  fail(new Error("Offline download failed: duplotrain-engine.wasm"));
   await installing;
   assert.match(h.el("offline-status").textContent,
-    /Offline download failed: pyodide\.asm\.wasm\. Portable project downloads remain available\.$/);
+    /Offline download failed: duplotrain-engine\.wasm\. Portable project downloads remain available\.$/);
 });
 
 test("a page that starts while an update installs still offers it", async () => {

@@ -1,7 +1,7 @@
 "use strict";
 // Transport: the local `duplotrain gui` server answers over HTTP; the static web
-// build (see webapp/) installs window.duplotrainApi to run the same Python engine
-// in-browser via Pyodide. Checked at call time so either host works unmodified.
+// build (see webapp/) installs window.duplotrainApi, which asks an engine in a
+// worker that answers the same. Checked at call time so either host works unmodified.
 let apiBusy = false;
 // The message of the request that failed last, as its caller shows it: a line that
 // still shows it gives way when that request is asked again and answered.

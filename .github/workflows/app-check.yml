@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: '22'
       - run: python -m pip install 'ruff>=0.6'
-      - run: ruff check src webapp tests benchmarks
+      - run: ruff check src webapp tests benchmarks scripts
       - run: node --test tests/web/*.test.cjs
   python:
     runs-on: ubuntu-latest
@@ -83,11 +83,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          # build.py verifies this archive's SHA-256 before using it, even on hits.
-          path: webapp/vendor/pyodide-core-0.27.7.tar.bz2
-          key: pyodide-core-0.27.7
       - run: python webapp/build.py --pages
       - name: Check the bundle
         run: |
@@ -95,7 +90,7 @@ jobs:
           test -f webapp/dist/editor.js
           test -f webapp/dist/editor.css
           grep -q 'http-equiv="Content-Security-Policy"' webapp/dist/index.html
-          ls webapp/dist/duplotrain-src-*.zip webapp/dist/pyodide-0.27.7/pyodide.asm.wasm
+          cmp engine/duplotrain.wasm webapp/dist/duplotrain-engine-*.wasm
       - id: bundle
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

@@ -63,7 +63,7 @@ def post(server, path, body):
 def load_adapter(session=None):
     """Every caller receives a fresh, isolated adapter and session."""
     spec = importlib.util.spec_from_file_location(
-        "test_editor_adapter", Path(__file__).parents[1] / "webapp/adapter.py",
+        "test_editor_adapter", Path(__file__).parents[1] / "tests/engine/adapter.py",
     )
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)

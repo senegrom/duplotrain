@@ -1,0 +1,208 @@
+/// Layouts and inventories as JSON, with the checks that a file from elsewhere has to pass.
+namespace duplo
+
+const MOST_PLACED: u64 = 1500
+const MOST_STONES: u64 = 200
+const MOST_JOINTS: u64 = 6000
+const MOST_DIGITS: u64 = 48
+const LONGEST_NAME: u64 = 40
+const MOST_OWNED: i64 = 10000
+
+// ---- reading values ----
+
+/// A whole number that is not too large to be one.
+pub fn Json.whole(j: Json) -> Option<i64> { if j is .Whole(n) { .Some(n) } else { .None } }
+
+/// Whether this is a whole number from -`most` to `most`. `true` and 1.0 are none.
+fn Json.within(j: Json, most: i64) -> bool { if j is .Whole(n) { n >= -most && n <= most } else { false } }
+
+pub fn Json.is_text(j: Json, text: str) -> bool { if j is .Text(s) { s == text } else { false } }
+
+/// A name of a piece or a stone: a string that is not too long.
+fn Json.is_name(j: Json) -> bool { if j is .Text(s) { python_chars(s).len() <= LONGEST_NAME } else { false } }
+
+const NOT_A_FRACTION: str = "frame coefficients must be bounded integers or n/d strings"
+
+/// A fraction that is not written as a number with a dot or an exponent: a few characters could make those very large.
+fn coefficient(value: Json) -> rational.Rational fails { Refused } {
+    let text = ""
+    match value {
+        .Whole(n) => { text = "$n" }
+        .Huge(n) => {
+            if n.bit_len() > 160 { fail Refused { text: "frame coefficient too large" } }
+            text = n.to_str()
+        }
+        .Text(s) => { text = s.clone() }
+        _ => fail Refused { text: "frame coefficients must be integers or rational strings" }
+    }
+    if std.text.char_count(text) > MOST_DIGITS { fail Refused { text: NOT_A_FRACTION } }
+    let bytes = std.bytes.of_str(text)
+    let slash = bytes.find_index { b => b == '/' }
+    let over = digits_between(bytes, 0, slash ?? bytes.len())?
+    let under = if slash is .Some(i) { digits_between(bytes, i + 1, bytes.len())? } else { std.bigint.BigInt.from_i64(1) }
+    let result = try { rational.Rational.from_bigint_ratio(over, under)? } catch { std.DivByZero => fail Refused { text: "frame coefficient denominator must not be zero" } }
+    if result.abs().gt(rational.Rational.from_i64(1_000_000_000)) { fail Refused { text: "frame coefficient magnitude exceeds 1000000000" } }
+    result
+}
+
+/// The number that these bytes write down: digits with or without a sign.
+fn digits_between(bytes: Vec<u8>, from0: u64, to: u64) -> std.bigint.BigInt fails { Refused } {
+    let from = from0
+    let below = from < to && bytes[from] == '-'
+    if from < to && (bytes[from] == '-' || bytes[from] == '+') { from += 1 }
+    if from >= to { fail Refused { text: NOT_A_FRACTION } }
+    let digits = if below { "-" } else { "" }
+    for i in from..to {
+        if bytes[i] < '0' || bytes[i] > '9' { fail Refused { text: NOT_A_FRACTION } }
+        digits.push("${bytes[i] - '0'}")
+    }
+    try { std.bigint.BigInt.parse(digits)? } catch { std.Malformed { .. } => fail Refused { text: NOT_A_FRACTION } }
+}
+
+// ---- layouts ----
+
+/// The parts of a layout file that have been looked at piece by piece.
+struct Read { names: Vec<str>, frames: Vec<Pose>, joints: Vec<[i64; 4]>, stones: Vec<(i64, str, Option<i64>)> }
+
+fn read_layout(data: Json) -> Read fails { Refused } {
+    if data is .Table(_) {} else { fail Refused { text: "layout must be a JSON object" } }
+    let known = if data.get("format") is .Some(f) { f.is_text("duplotrain-layout/1") } else { false }
+    if !known { fail Refused { text: "unrecognised layout format (expected duplotrain-layout/1)" } }
+    let out = Read { names: [], frames: [], joints: [], stones: [] }
+    let many = "placements must be a list (limit $MOST_PLACED)"
+    let .Some(placements) = data.get("placements") else { fail Refused { text: many } }
+    let .List(placed) = placements else { fail Refused { text: many } }
+    if placed.len() > MOST_PLACED { fail Refused { text: many } }
+    for entry in placed {
+        if entry is .Table(_) {} else { fail Refused { text: "placement entries must be objects" } }
+        let .Some(name) = entry.get("piece") else { fail Refused { text: "invalid piece id" } }
+        if !name.is_name() { fail Refused { text: "invalid piece id" } }
+        if name is .Text(s) { out.names.push(s.clone()) }
+        let .Some(frame) = entry.get("frame") else { fail Refused { text: "placement frame missing" } }
+        if frame is .Table(_) {} else { fail Refused { text: "placement frame missing" } }
+        let x = axis(frame, "x")?
+        let y = axis(frame, "y")?
+        let z = axis(frame, "z")?
+        let .Some(h) = frame.get("heading") else { fail Refused { text: "frame heading out of bounds" } }
+        if !h.within(1000000) { fail Refused { text: "frame heading out of bounds" } }
+        out.frames.push(Pose.of(Place { x, y, z, heading: floor_rem(h.whole() ?? 0, HEADINGS) }))
+    }
+    if data.get("links") is .Some(links) {
+        let text = "links must be a list (limit $MOST_JOINTS)"
+        let .List(rows) = links else { fail Refused { text } }
+        if rows.len() > MOST_JOINTS { fail Refused { text } }
+        for row in rows {
+            let good = if row is .List(v) { v.len() == 4 && !(v.any { n => !n.within(1000000) }) } else { false }
+            if !good { fail Refused { text: "links must be [i, port, j, port] integer rows" } }
+            if row is .List(v) { out.joints.push([v[0].whole() ?? 0, v[1].whole() ?? 0, v[2].whole() ?? 0, v[3].whole() ?? 0]) }
+        }
+    }
+    if data.get("accessories") is .Some(stones) {
+        let text = "accessories must be a list (limit $MOST_STONES)"
+        let .List(rows) = stones else { fail Refused { text } }
+        if rows.len() > MOST_STONES { fail Refused { text } }
+        for row in rows {
+            let .List(v) = row else { fail Refused { text: "accessory rows must be [index, stone] or [index, stone, port]" } }
+            if v.len() < 2 || v.len() > 3 { fail Refused { text: "accessory rows must be [index, stone] or [index, stone, port]" } }
+            if !v[0].within(1000000) || !v[1].is_name() { fail Refused { text: "accessory row out of bounds" } }
+            if v.len() == 3 && !v[2].within(64) { fail Refused { text: "accessory port out of bounds" } }
+            let port: Option<i64> = if v.len() == 3 { v[2].whole() } else { .None }
+            if v[1] is .Text(s) { out.stones.push((v[0].whole() ?? 0, s.clone(), port)) }
+        }
+    }
+    out
+}
+
+fn axis(frame: Json, name: str) -> Alg fails { Refused } {
+    let text = "frame $name must contain exactly 4 coefficients"
+    let .Some(value) = frame.get(name) else { fail Refused { text } }
+    let .List(parts) = value else { fail Refused { text } }
+    if parts.len() != 4 { fail Refused { text } }
+    Alg { a: coefficient(parts[0])?, b: coefficient(parts[1])?, c: coefficient(parts[2])?, d: coefficient(parts[3])? }
+}
+
+/// The layout that a file describes.
+pub fn Layout.from_json(all: Pieces, data: Json) -> Layout fails { Refused } {
+    let read = read_layout(data)?
+    let out = Layout.empty()
+    for i in 0..read.names.len() {
+        let .Some(kind) = all.find(read.names[i]) else { fail Refused { text: "layout uses unknown piece ${quoted(read.names[i])}" } }
+        let _ = out.put(kind, read.frames[i].clone())
+    }
+    for row in read.joints {
+        let a = out.end_at(all, row[0], row[1])?
+        let b = out.end_at(all, row[2], row[3])?
+        if out.port(all, a).1 || out.port(all, b).1 { fail Refused { text: "sealed faces cannot be linked" } }
+        if out.joined(a).is_some() || out.joined(b).is_some() || a == b { fail Refused { text: "end ${a.show()} or ${b.show()} is linked twice" } }
+        out.connect(a, b)
+    }
+    for (piece, stone, port) in read.stones {
+        let e = out.end_at(all, piece, port ?? 0)?
+        let number = check_stone(all, out.placed[e.piece].kind, stone)?
+        out.stones.push(Clip { piece: e.piece, stone: number, port: if port.is_some() { .Some(e.port) } else { .None } })
+    }
+    out
+}
+
+fn Layout.end_at(l: Layout, all: Pieces, piece: i64, port: i64) -> End fails { Refused } {
+    if piece < 0 || piece >= l.placed.len().to_i64() { fail Refused { text: "layout refers to placement $piece, which does not exist" } }
+    let i = piece.to_u64()
+    if port < 0 || port >= all.list[l.placed[i].kind].ports.len().to_i64() { fail Refused { text: "placement $piece has no port $port" } }
+    End { piece: i, port: port.to_u64() }
+}
+
+/// The layout as a file: places as exact fractions, so that it comes back the very same.
+pub fn Layout.to_json(l: Layout, all: Pieces) -> Json {
+    let placed: Vec<Json> = []
+    for p in l.placed {
+        let at = p.at.exact()
+        let frame: Vec<Entry> = [field("x", parts(at.x)), field("y", parts(at.y)), field("z", parts(at.z)), field("heading", .Whole(at.heading))]
+        placed.push(.Table([field("piece", .Text(all.list[p.kind].id.clone())), field("frame", .Table(frame))]))
+    }
+    let joints: Vec<Json> = []
+    for (a, b) in l.links() { joints.push(.List([number_of(a.piece), number_of(a.port), number_of(b.piece), number_of(b.port)])) }
+    let stones: Vec<Json> = []
+    for c in l.stones {
+        let row: Vec<Json> = [number_of(c.piece), .Text(STONES[c.stone].clone())]
+        if c.port is .Some(port) { row.push(number_of(port)) }
+        stones.push(.List(row))
+    }
+    .Table([field("format", .Text("duplotrain-layout/1")), field("placements", .List(placed)), field("links", .List(joints)), field("accessories", .List(stones))])
+}
+
+pub fn field(key: str, move value: Json) -> Entry { Entry { key: key.clone(), value } }
+
+pub fn number_of(n: u64) -> Json { .Whole(n.to_i64()) }
+
+fn parts(x: Alg) -> Json { .List([.Text(x.a.to_str()), .Text(x.b.to_str()), .Text(x.c.to_str()), .Text(x.d.to_str())]) }
+
+// ---- names in messages ----
+
+/// A string in quotes, as Python shows it.
+pub fn quoted(text: str) -> str {
+    let quote: u8 = if text.contains("'") && !text.contains("\"") { '"' } else { '\'' }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(quote)
+    for c in python_chars(text) {
+        if c == quote.to_u32() || c == 92 {
+            out.push_byte('\\')
+            out.push_byte(c.to_u8())
+        } else if c == 9 { out.push_str("\\t") } else if c == 10 { out.push_str("\\n") } else if c == 13 { out.push_str("\\r") } else if is_hidden(c) {
+            if c < 0x100 { push_hex(mut out, "\\x", c, 2) } else if c < 0x10000 { push_hex(mut out, "\\u", c, 4) } else { push_hex(mut out, "\\U", c, 8) }
+        } else { push_char(mut out, c) }
+    }
+    out.push_byte(quote)
+    text_of(out)
+}
+
+fn push_hex(mut out: std.bytes.Bytes, mark: str, c: u32, places: u32) {
+    let digits: [u8; 16] = b"0123456789abcdef"
+    out.push_str(mark)
+    let i = places
+    while i > 0 {
+        i -= 1
+        out.push_byte(if i < 8 { digits[(c >> (4 * i)) & 15] } else { '0' })
+    }
+}
+
+pub fn text_of(out: std.bytes.Bytes) -> str { try { out.to_str()? } catch { std.Malformed { .. } => "" } }

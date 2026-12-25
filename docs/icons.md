@@ -27,8 +27,8 @@ GitHub Pages and at the local editor's root.
 The manifest configures Home Screen launch; it does not add offline support.
 
 The PNG/ICO exports under `icons/` are committed as Python package data and
-copied into `webapp/dist/` by the static build. They stay out of the Pyodide
-worker archive.
+copied into `webapp/dist/` by the static build. The engine
+does not need them.
 Image-export dependencies are only needed when changing the artwork, not to
 install, build or use the app.
 

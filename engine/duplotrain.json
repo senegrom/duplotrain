@@ -1,0 +1,7 @@
+{
+  "blood": "0.0.21",
+  "options": "--target wasm32-unknown-unknown --emit cdylib --opt 2",
+  "cpu": "-mno-simd128",
+  "sources": "cfb6b2ebccaab1636812939752584efe9b8c6160cb7c79d7cca29f0635d4ef28",
+  "wasm": "445530fcb51256fd6ef23f39572af83cdd967e1d127313b9420e78e7d03c9e9f"
+}

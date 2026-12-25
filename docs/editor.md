@@ -3,19 +3,16 @@
 `duplotrain.editor` owns the session (the exact layout, its bounded history,
 owned pieces and stones, sandbox mode, candidates and revision) and the API
 dispatcher shared by every host. `duplotrain.gui` is only the local HTTP host,
-its static asset routes and the desktop launcher; the browser build runs the
-same editor module in a Pyodide worker and talks to it through the same
-dispatcher. HTML, CSS and JavaScript are packaged source files served by both
+its static asset routes and the desktop launcher; the browser build runs
+a second engine in a worker, `engine/duplotrain.wasm`, which answers the same
+requests with the same bytes ([engine/README.md](../engine/README.md)). HTML, CSS and JavaScript are packaged source files served by both
 hosts: `editor.js` owns the API snapshot and the interaction state, and five
 companion deferred scripts hold derived canvas and picking geometry, project
 and backup presentation, train presentation, interactive jobs and offline controls; their load order and the
 single DOMContentLoaded initialiser are part of the tested contract, and the
 local host serves them from an explicit allowlist. The static build injects
-the worker bootstrap, stamps the bundle with the content of every engine and
-editor source, and leaves the CLI, the HTTP host, rendering, exhaustive
-enumeration, scoring and the track-length and congruence-key geometry out of
-the worker archive; `Layout.track_length` imports that geometry on demand in the
-desktop package, and the editor never calls it. Local hosting security and the
+the worker bootstrap and stamps the bundle with the content of the engine and of
+every editor source. Local hosting security and the
 revision protocol are described in [security.md](security.md).
 
 ## History
@@ -210,14 +207,12 @@ service.
 
 ## Recovery
 
-When the engine fails, including a fatal error the Python runtime reports
-while answering a request, the overlay offers downloads of the last confirmed
+When the engine fails, including a trap while it answers a request, the overlay offers downloads of the last confirmed
 layout and session from this tab's own state, and a restart that creates a new
 worker and restores a copy of that snapshot; responses from an old worker
 generation are ignored, and a restart resets undo history and suggestions and
 says so. Startup fails at once, naming the file, when a download fails or is
-refused, and otherwise after a minute without a loading progress report (five
-minutes before the first, while the runtime's main script loads in one piece);
+refused, and otherwise after a minute without a loading progress report;
 outstanding calls time out after two minutes without a response. Every request is short: the editor's searches
 and route analyses are interactive jobs that advance in brief ticks and pause
 without restarting the worker ([search-jobs.md](search-jobs.md)).
@@ -249,17 +244,16 @@ loads its best route or counterexample into these trace controls.
 
 The browser-engine app offers **Make available offline** on HTTPS or localhost.
 It is opt-in; simply opening the app does not install a service worker. The build
-emits a manifest of the exact editor, engine, runtime, icon and manifest assets,
+emits a manifest of the exact editor, engine, icon and manifest assets,
 including byte lengths and SHA-256 digests. An offline version is named by a
 digest of what that manifest serves, so a build whose served content differs
 installs as a new version even where its build stamp is unchanged (the Pages CSP
-tag, the web manifest and the icons are not part of the stamp). The engine
-archive counts by its entries rather than its compressed bytes, and text assets
-ship with LF newlines, so one commit names one offline version on every build
-host. An offline version is marked
+tag, the web manifest and the icons are not part of the stamp). The engine is a
+committed file and text assets ship with LF newlines, so one commit names one
+offline version on every build host. An offline version is marked
 ready only after all resources verify and the completion marker is written. A
 download fails once no bytes arrive for a minute, not when a slow but steady
-link needs longer for a large runtime file. An installation cut short, by a lost
+link needs longer for the engine file. An installation cut short, by a lost
 connection or the browser's time limit for one task, keeps the files it verified
 and resumes from them, though each file must still arrive within that five-minute
 limit (the largest needs about 85 kbit/s); the page waits as long as the service
