@@ -8,7 +8,8 @@ searches about fifty times slower.
 **The Python package stays the reference.** The engine answers every request of the
 editor's API with the same bytes: the same layouts found in the same order after the same
 number of positions, the same numbers, the same refusals. `tests/test_engine.py` holds it
-to that on every request that can be refused and on random editing sessions, so a change
+to that on every request that can be refused, on every kind of search and on random
+editing sessions, so a change
 to the editor's answers in `src/duplotrain` needs the same change here.
 
 ## Where things are
@@ -29,7 +30,8 @@ to the editor's answers in `src/duplotrain` needs the same change here.
 What is worth knowing before a change:
 
 - The order in which a search tries its moves depends on the last bits of floats. Sums,
-  distances, sines and cosines are therefore Python's own, not a library's.
+  distances, sines and cosines are therefore those of the reference (Python 3.14 on
+  Windows; on Linux two sines have another last bit), not a library's.
 - The tables of a search are paid for by the steps it has made. When a layer of them comes
   to be is part of what the search does, not only of how fast it is.
 - The module has no clock, no chance and no other import. The page tells it the time with
@@ -43,5 +45,5 @@ and `duplotrain.json`. Commit both with the sources. Nobody else needs the compi
 To see where two answers differ: `tests/engine/golden.py` with `FULL=1` and `ONLY=` a part
 of the trace's name, then `tests/engine/play.mjs`.
 
-Blood's standard library and its package `rational` are part of the compiled file; their
-licence is in `LICENSE-blood.txt`.
+Blood's standard library and its package `rational` are part of the compiled file, and
+with them two works of others; their licences are in `LICENSE-blood.txt`.

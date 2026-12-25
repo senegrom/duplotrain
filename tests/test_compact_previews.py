@@ -95,7 +95,7 @@ def test_modifying_a_compact_response_cannot_change_exact_candidates_or_later_re
     assert session.state() == original
 
 
-@pytest.mark.parametrize("transport", ["direct", "worker", "http"])
+@pytest.mark.parametrize("transport", ["direct", "adapter", "http"])
 def test_compact_previews_apply_export_and_undo_over_every_transport(transport):
     session = candidate_session()
     adapter = load_adapter(session)
@@ -103,7 +103,7 @@ def test_compact_previews_apply_export_and_undo_over_every_transport(transport):
         def request(path, body):
             if transport == "direct":
                 return dispatch_session(session, path, body)
-            if transport == "worker":
+            if transport == "adapter":
                 result = json.loads(adapter.dispatch(path, json.dumps(body)))
                 assert "__error" not in result
                 return result
@@ -142,7 +142,7 @@ def test_reported_bridge_payload_is_small_and_keeps_eight_audited_candidates():
         )
 
 
-@pytest.mark.parametrize("transport", ["direct", "worker"])
+@pytest.mark.parametrize("transport", ["direct", "adapter"])
 def test_search_job_previews_are_compact(transport):
     session = Session(history=[build_chain([(default_catalog()["curve"], 0, 1)] * 6)],
                       inventory={"curve": 12})
@@ -201,7 +201,7 @@ def test_publication_builds_one_page_and_keeps_every_exact_candidate(monkeypatch
     assert session.snapshot() == before
 
 
-@pytest.mark.parametrize("transport", ["worker", "http"])
+@pytest.mark.parametrize("transport", ["adapter", "http"])
 def test_publication_answers_alike_over_the_worker_and_http(transport):
     session = Session(history=[build_chain([(default_catalog()["curve"], 0, 1)] * 6)],
                       inventory={"curve": 12})
@@ -209,7 +209,7 @@ def test_publication_answers_alike_over_the_worker_and_http(transport):
     with running_server(session) as server:
         def request(path, body):
             body = {"revision": session.revision, **body}
-            if transport == "worker":
+            if transport == "adapter":
                 reply = json.loads(adapter.dispatch(path, json.dumps(body)))
                 assert "__error" not in reply
                 return reply
@@ -228,13 +228,13 @@ def test_publication_answers_alike_over_the_worker_and_http(transport):
         assert "job_id" not in told and published["search_job"]["job_id"] == job["job_id"]
 
 
-@pytest.mark.parametrize("transport", ["worker", "http"])
+@pytest.mark.parametrize("transport", ["adapter", "http"])
 def test_a_stale_request_answers_with_compact_previews(transport):
     session = candidate_session()
     adapter = load_adapter(session)
     body = {"revision": 3}
     with running_server(session) as server:
-        if transport == "worker":
+        if transport == "adapter":
             reply = json.loads(adapter.dispatch("/api/clear", json.dumps(body)))
         else:
             status, reply = post(server, "/api/clear", body)

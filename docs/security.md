@@ -73,8 +73,8 @@ executing it, and uses the `lean-toolchain` version and the axiom audit.
 The static builder downloads nothing: the web app's engine is the committed file
 `engine/duplotrain.wasm`. `engine/duplotrain.json` names the compiler's version and
 the SHA-256 of the sources and of the file, and `tests/test_engine.py` fails when
-they do not belong together, or when the file answers anything differently from
-the Python package. The module has no imports: it can reach neither the network
+they do not belong together, or when the file answers one of the compared requests
+differently from the Python package. The module has no imports: it can reach neither the network
 nor the page.
 
 `tests/test_build_security.py` checks the page's policy and the workflow hardening

@@ -93,6 +93,7 @@ struct Asked<P> { at: P, moves: u64, slack: u64 }  // the bits of the slack, or 
 const NOBODY: u64 = 0xffff_ffff
 
 pub struct Reach<P, S> {
+    anchor: P
     slop: Option<i64>  // the whole play, padded, when the search allows some
     max_nodes: i64
     work: i64
@@ -100,11 +101,11 @@ pub struct Reach<P, S> {
     before: Vec<Spot>  // the steps back, on the floor, and
     after: Vec<Spot>  // the steps ahead, both as seen from where they start
     kinds_of_moves: i64
-    rises: Vec<Spot>
-    first: Map<P, u64>  // the first layer that has a place on the floor
-    added: Vec<Vec<P>>  // what each layer added
-    heights: Map<P, u64>
-    last_heights: Vec<P>
+    rises: Vec<i64>
+    first: Map<Spot, u64>  // the first layer that has a place on the floor, as seen from the anchor
+    added: Vec<Vec<Spot>>  // what each layer added
+    heights: Map<i64, u64>  // the same for heights above the anchor
+    last_heights: Vec<i64>
     height_layers: u64
     bounds: Bounds<S>
     shelves: Vec<Vec<Shelf>>  // with play: per layer and heading
@@ -120,7 +121,7 @@ pub struct Reach<P, S> {
 /// entry for each piece of the box.
 pub fn Reach.new<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(moves: Vec<Move>, zeros: Vec<P>, anchor: P, slop: f64, max_nodes: i64, returns: Vec<Vec<P>>) -> Reach<P, S> {
     let level: Vec<Spot> = []
-    let rises: Vec<Spot> = []
+    let rises: Vec<i64> = []
     let back: Vec<Spot> = []
     for m in moves {
         let flat = Spot { z: 0, ..m.step }
@@ -128,18 +129,16 @@ pub fn Reach.new<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storabl
             level.push(flat)
             back.push(ORIGIN.reversed().then(flat).reversed())
         }
-        let rise = Spot { z: m.step.z, ..ORIGIN }
-        if !rises.contains(rise) { rises.push(rise) }
+        if !rises.contains(m.step.z) { rises.push(m.step.z) }
     }
-    let first: Map<P, u64> = Map.new()
-    let heights: Map<P, u64> = Map.new()
-    let ground = anchor.on_floor()
-    first.insert(ground.clone(), 0)
-    heights.insert(anchor.height_only(), 0)
+    let first: Map<Spot, u64> = Map.new()
+    let heights: Map<i64, u64> = Map.new()
+    first.insert(ORIGIN, 0)
+    heights.insert(0, 0)
     let floors: Vec<(u64, i64, bool)> = Vec.filled(returns.len(), (0, -1, false))
     Reach {
-        slop: if slop > 0.0 { .Some(padded(slop)) } else { .None }, max_nodes, work: 0, decided: true, before: back, after: level.clone()
-        kinds_of_moves: level.len().to_i64(), rises, first, added: [[ground]], heights, last_heights: [anchor.height_only()], height_layers: 1
+        anchor: anchor.copied(), slop: if slop > 0.0 { .Some(padded(slop)) } else { .None }, max_nodes, work: 0, decided: true, before: back, after: level.clone()
+        kinds_of_moves: level.len().to_i64(), rises, first, added: [[ORIGIN]], heights, last_heights: [0], height_layers: 1
         bounds: Bounds.new(moves, zeros, anchor, slop > 0.0), shelves: [], kept: [], places: Map.new(), newest: NOBODY, oldest: NOBODY, returns: returns.clone(), floors
     }
 }
@@ -205,11 +204,10 @@ fn Reach.find_out<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storab
         r.decided = false
         return true
     }
-    let known = r.heights.lookup(at.height_only()) ?? NOBODY
-    if known > moves { return false }
+    if r.height_layer(at) > moves { return false }
     if r.extend_places(std.num.min(moves, DEEPEST), nodes) && moves <= DEEPEST {
         if play is .Some(p) { return r.near(at.frame(), at.course().to_u64(), moves, p) }
-        return (r.first.lookup(at.on_floor()) ?? NOBODY) <= moves
+        return r.floor_layer(at) <= moves
     }
     let depth = r.added.len() - 1
     let gap = moves - depth
@@ -226,13 +224,12 @@ fn Reach.extend_heights<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.
         let work = r.last_heights.len().to_i64() * r.rises.len().to_i64()
         if work > r.left(nodes) { return false }
         r.work += work
-        let next: Vec<P> = []
+        let next: Vec<i64> = []
         for z in r.last_heights {
             for rise in r.rises {
-                let up = z.laid(rise)
-                if r.heights.contains(up) { continue }
-                r.heights.insert(up.clone(), r.height_layers)
-                next.push(up)
+                if r.heights.contains(z + rise) { continue }
+                r.heights.insert(z + rise, r.height_layers)
+                next.push(z + rise)
             }
         }
         r.last_heights = next
@@ -248,12 +245,12 @@ fn Reach.extend_places<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.S
         let work = r.added[last].len().to_i64() * r.kinds_of_moves
         if work > r.left(nodes) { return false }
         r.work += work
-        let next: Vec<P> = []
+        let next: Vec<Spot> = []
         for f in r.added[last] {
             for step in r.before {
-                let p = f.laid(step)
+                let p = f.then(step)
                 if r.first.contains(p) { continue }
-                r.first.insert(p.clone(), layer)
+                r.first.insert(p, layer)
                 next.push(p)
             }
         }
@@ -262,27 +259,37 @@ fn Reach.extend_places<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.S
     true
 }
 
-/// Goes up to `gap` moves ahead and looks whether any of the poses there lies in layer `depth`. Nothing if that are too many.
+/// The first layer that has this place on the floor, and the first that has this height.
+fn Reach.floor_layer<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(r: Reach<P, S>, at: P) -> u64 { if at.floor_from(r.anchor) is .Some(s) { r.first.lookup(s) ?? NOBODY } else { NOBODY } }
+
+fn Reach.height_layer<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(r: Reach<P, S>, at: P) -> u64 { if at.rise_from(r.anchor) is .Some(z) { r.heights.lookup(z) ?? NOBODY } else { NOBODY } }
+
+/// Goes up to `gap` moves ahead and looks whether any of the places there lies in layer `depth`. Nothing if that are too many.
 fn Reach.probe<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, S>, at: P, depth: u64, gap: u64, play: Option<i64>) -> Option<bool> {
-    let here: Vec<P> = [at.on_floor()]
+    let from = at.floor_from(r.anchor)
+    let here: Vec<Spot> = [ORIGIN]  // as seen from where the walk stands
     let seen: u64 = 0
     for step in 0..=gap {
         if step > 0 {
-            let next: Vec<P> = []
-            let known: Set<P> = Set.new()
+            let next: Vec<Spot> = []
+            let known: Set<Spot> = Set.new()
             for f in here {
                 for s in r.after {
-                    let p = f.laid(s)
-                    if known.insert(p.clone()) { next.push(p) }
+                    let p = f.then(s)
+                    if known.insert(p) { next.push(p) }
                 }
             }
             here = next
             seen += here.len()
             if seen > PROBE_WORK { return .None }
         }
-        for f in here {
-            let found = if play is .Some(p) { r.near(f.frame(), f.course().to_u64(), depth, p) } else { (r.first.lookup(f) ?? NOBODY) <= depth }
-            if found { return .Some(true) }
+        if play is .Some(p) {
+            for f in here {
+                let ahead = at.laid(f)
+                if r.near(ahead.frame(), ahead.course().to_u64(), depth, p) { return .Some(true) }
+            }
+        } else if from is .Some(start) {
+            for f in here { if (r.first.lookup(start.then(f)) ?? NOBODY) <= depth { return .Some(true) } }
         }
     }
     .Some(false)
@@ -336,7 +343,10 @@ fn Reach.add_shelves<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Sto
     let layer = r.shelves.len()
     let groups: Vec<Vec<Frame>> = []
     for h in 0..24u64 { groups.push(if layer > 0 { r.shelves[layer - 1][h].frames.clone() } else { [] }) }
-    for f in r.added[layer] { groups[f.course().to_u64()].push(f.frame()) }
+    for f in r.added[layer] {
+        let p = r.anchor.laid(f)
+        groups[p.course().to_u64()].push(p.frame())
+    }
     let shelves: Vec<Shelf> = []
     for h in 0..24u64 {
         let frames = groups[h].clone()
@@ -362,8 +372,8 @@ fn Reach.lowest_loop<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Sto
     for k in known..depth {
         let hit = false
         for q in r.returns[kind].clone() {
-            if (r.heights.lookup(q.height_only()) ?? NOBODY) > k { continue }
-            hit = if r.slop is .Some(play) { r.near(q.frame(), q.course().to_u64(), k, play) } else { (r.first.lookup(q.on_floor()) ?? NOBODY) <= k }
+            if r.height_layer(q) > k { continue }
+            hit = if r.slop is .Some(play) { r.near(q.frame(), q.course().to_u64(), k, play) } else { r.floor_layer(q) <= k }
             if hit { break }
         }
         if hit {

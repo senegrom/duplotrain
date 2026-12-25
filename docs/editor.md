@@ -2,11 +2,11 @@
 
 `duplotrain.editor` owns the session (the exact layout, its bounded history,
 owned pieces and stones, sandbox mode, candidates and revision) and the API
-dispatcher shared by every host. `duplotrain.gui` is only the local HTTP host,
-its static asset routes and the desktop launcher; the browser build runs
-a second engine in a worker, `engine/duplotrain.wasm`, which answers the same
-requests with the same bytes ([engine/README.md](../engine/README.md)). HTML, CSS and JavaScript are packaged source files served by both
-hosts: `editor.js` owns the API snapshot and the interaction state, and five
+dispatcher of the desktop version. `duplotrain.gui` is only its local HTTP host, the
+static asset routes and the launcher. The browser build runs a second engine in a
+worker, `engine/duplotrain.wasm`, which answers the same requests with the same
+bytes ([engine/README.md](../engine/README.md)). HTML, CSS and JavaScript are
+packaged source files served by both hosts: `editor.js` owns the API snapshot and the interaction state, and five
 companion deferred scripts hold derived canvas and picking geometry, project
 and backup presentation, train presentation, interactive jobs and offline controls; their load order and the
 single DOMContentLoaded initialiser are part of the tested contract, and the
@@ -256,7 +256,7 @@ download fails once no bytes arrive for a minute, not when a slow but steady
 link needs longer for the engine file. An installation cut short, by a lost
 connection or the browser's time limit for one task, keeps the files it verified
 and resumes from them, though each file must still arrive within that five-minute
-limit (the largest needs about 85 kbit/s); the page waits as long as the service
+limit (the engine needs about 31 kbit/s, a third of that where the host compresses it); the page waits as long as the service
 worker reports that it is still working, and a failed installation names its
 reason. Cached
 responses preserve the build's CSP and MIME headers. Project/autosave data is

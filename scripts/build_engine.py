@@ -50,13 +50,14 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # The compiler keeps a store beside the sources: give it a folder of its own.
         work = Path(tmp) / "engine"
-        shutil.copytree(ENGINE, work, ignore=shutil.ignore_patterns("compare", "*.wasm"))
+        shutil.copytree(ENGINE, work, ignore=shutil.ignore_patterns("*.wasm"))
+        sources = source_digest(work)  # of what is compiled, whatever is edited meanwhile
         subprocess.run([args.blood, "build", "duplo.web", *OPTIONS, "-o", "engine.wasm"],
                        cwd=work, env={**os.environ, **SETTINGS}, check=True)
         wasm = (work / "engine.wasm").read_bytes()
     (ENGINE / "duplotrain.wasm").write_bytes(wasm)
     facts = {"blood": VERSION, "options": " ".join(OPTIONS), "cpu": SETTINGS["BLOOD_CPU"],
-             "sources": source_digest(), "wasm": hashlib.sha256(wasm).hexdigest()}
+             "sources": sources, "wasm": hashlib.sha256(wasm).hexdigest()}
     (ENGINE / "duplotrain.json").write_text(json.dumps(facts, indent=2) + "\n",
                                            encoding="utf-8", newline="\n")
     print(f"wrote {ENGINE / 'duplotrain.wasm'} ({len(wasm) / 1e3:.0f} kB)")

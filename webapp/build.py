@@ -17,7 +17,7 @@ revalidates them (cheap 304s), while the content-stamped engine is immutable-cac
 forever.  It MUST carry the stamp in its filename: under a flat name, an immutable
 header would pin a stale engine in returning visitors' browsers.
 
-The engine is a finished file: it is built from engine/src by scripts/build_engine.py,
+The engine is a finished file: it is built from engine/*.blood by scripts/build_engine.py,
 and tests/test_engine.py holds it against the Python package and against its sources.
 
 Usage:  python webapp/build.py [--pages]

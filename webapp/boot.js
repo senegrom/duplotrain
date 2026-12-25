@@ -106,10 +106,10 @@ if (typeof navigator !== "undefined" && navigator.serviceWorker) {
             ready = true; clearTimeout(bootTimer); rejectReady = null; resolve(); return;
           }
           if (data?.fatal) { fail(new Error(`The engine failed and must restart (${data.fatal})`)); return; }
-          const {id, res, err} = data || {}, call = pending.get(id);
+          const {id, res} = data || {}, call = pending.get(id);
           if (!call) return;
           pending.delete(id); heartbeat();
-          if (err) call.reject(new Error(err)); else call.resolve(res);
+          call.resolve(res);
         });
         loading();
       });

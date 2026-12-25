@@ -678,7 +678,7 @@ pub fn PairSearch.search_harder(mut p: PairSearch) {
         p.cursors[i].cap = std.num.min(p.cursors[i].cap * 2, p.cursors[i].budget * 16)
         p.cursors[i].limits.nodes = std.num.max(p.cursors[i].limits.nodes, std.num.min(p.cursors[i].cap, p.cursors[i].nodes * 2))
         p.cursors[i].limits.pieces = std.num.max(1i64, p.depth - p.cursors[i].overhead)
-        p.cursors[i].limits.results = p.cursors[i].limits.results * 2
+        p.cursors[i].limits.results = std.num.min(p.cursors[i].limits.results, 4294967296) * 2  // more than there can be
         p.cursors[i].blocked = p.cursors[i].overhead > 0 && p.depth < 4
     }
     if p.depth > before {

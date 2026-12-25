@@ -13,9 +13,10 @@ pub trait Nav {
     fn copied(p: Self) -> Self from {}
     /// Where `p` comes to lie when all is moved so that `target` lies on `anchor`.
     fn onto(p: Self, target: Self, anchor: Self) -> Self from {}
-    /// The same on the floor, and only the height.
-    fn on_floor(p: Self) -> Self from {}
-    fn height_only(p: Self) -> Self from {}
+    /// Where it lies on the floor as seen from `anchor`, and how much higher, if that is on the grid. All places from which moves
+    /// lead to an anchor are on the grid as seen from there, wherever it lies itself.
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot>
+    fn rise_from(p: Self, anchor: Self) -> Option<i64>
     /// How far apart two places are, seen from above.
     fn far(p: Self, q: Self) -> f64
     /// By how many steps of 15 degrees their headings differ.
@@ -70,8 +71,11 @@ impl Nav for Spot {
         let r = Spot { a: p.a - target.a, b: p.b - target.b, c: p.c - target.c, d: p.d - target.d, z: 0, h: 0 }.turned(turn)
         Spot { a: anchor.a + r.a, b: anchor.b + r.b, c: anchor.c + r.c, d: anchor.d + r.d, z: anchor.z + p.z - target.z, h: (p.h + turn) % 12 }
     }
-    fn on_floor(p: Self) -> Self { Spot { z: 0, ..p } }
-    fn height_only(p: Self) -> Self { Spot { z: p.z, ..ORIGIN } }
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
+        let r = Spot { a: p.a - anchor.a, b: p.b - anchor.b, c: p.c - anchor.c, d: p.d - anchor.d, z: 0, h: 0 }.turned(-anchor.h)
+        .Some(Spot { h: floor_rem(p.h - anchor.h, 12), ..r })
+    }
+    fn rise_from(p: Self, anchor: Self) -> Option<i64> { .Some(p.z - anchor.z) }
     fn far(p: Self, q: Self) -> f64 {
         let (px, py) = p.search_xy()
         let (qx, qy) = q.search_xy()
@@ -180,8 +184,14 @@ impl Nav for Place {
         let (x, y) = turned(p.x.sub(target.x), p.y.sub(target.y), turn)
         Place { x: anchor.x.add(x), y: anchor.y.add(y), z: anchor.z.add(p.z).sub(target.z), heading: floor_rem(p.heading + turn, HEADINGS) }
     }
-    fn on_floor(p: Self) -> Self { Place { x: p.x.clone(), y: p.y.clone(), z: Alg.whole(0), heading: p.heading } }
-    fn height_only(p: Self) -> Self { Place { x: Alg.whole(0), y: Alg.whole(0), z: p.z.clone(), heading: 0 } }
+    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
+        let (x, y) = turned(p.x.sub(anchor.x), p.y.sub(anchor.y), -anchor.heading)
+        Place { x, y, z: Alg.whole(0), heading: floor_rem(p.heading - anchor.heading, HEADINGS) }.on_lattice()
+    }
+    fn rise_from(p: Self, anchor: Self) -> Option<i64> {
+        let z = p.z.sub(anchor.z)
+        if z.is_rational() { whole(z.a.mul_i64(20)) } else { .None }
+    }
     fn far(p: Self, q: Self) -> f64 { hypot(q.x.sub(p.x).to_f64(), q.y.sub(p.y).to_f64()) }
     fn turn_to(p: Self, q: Self) -> i64 {
         let g = floor_rem(p.heading - q.heading, HEADINGS)

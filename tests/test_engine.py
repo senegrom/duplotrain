@@ -38,15 +38,17 @@ def test_the_engine_was_built_from_these_sources():
     "Python 3.14 is the reference: older ones word two refusals of broken requests differently"))
 @pytest.mark.parametrize("traces", [
     ["refusals.py"],
+    ["features.py"],
     ["randoms.py", "1", "12", "25", "mixed"],
     ["randoms.py", "2", "8", "25", "search"],
-], ids=["refusals", "edits", "searches"])
+], ids=["refusals", "features", "edits", "searches"])
 def test_the_engine_answers_as_python_does(tmp_path, traces):
     node = shutil.which("node")
     if node is None:
         (pytest.fail if os.environ.get("CI") else pytest.skip)("Node is not installed")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(TOOLS)]),
            "ENGINE": str(WASM)}
+    env.pop("ONLY", None)  # golden.py would leave out the other traces
 
     def run(*command):
         done = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8")
@@ -59,4 +61,4 @@ def test_the_engine_answers_as_python_does(tmp_path, traces):
         str(tmp_path / "traces.jsonl"))
     told = run(node, str(TOOLS / "play.mjs"), str(TOOLS / "wasm-engine.mjs"),
                str(tmp_path / "golden.jsonl"))
-    assert " 0 traces differ" in told
+    assert " 0 traces differ" in told and not told.startswith("0 traces")

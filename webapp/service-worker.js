@@ -1,8 +1,7 @@
 /* Opt-in, complete-version offline installation. Stamped by build.py. */
 "use strict";
 const BUILD = "__BUILD__";
-// A version is named by a digest of what its manifest serves (the engine zip by
-// its entries, whose compression differs between build hosts), so any changed
+// A version is named by a digest of what its manifest serves, so any changed
 // content installs as a new version, even one the build stamp does not cover.
 const VERSION = "__VERSION__";
 const ASSETS = __ASSETS__;
@@ -27,7 +26,7 @@ async function offlineStatus() {
   return {build: BUILD, ready: true};
 }
 // One verified asset. The download fails once no bytes arrive for a minute,
-// however long a slow but steady link needs for the largest runtime file.
+// however long a slow but steady link needs for the engine.
 async function download(asset) {
   const url = absolute(asset.url);
   if (!url.startsWith(SCOPE)) throw new Error("Offline asset outside application scope");

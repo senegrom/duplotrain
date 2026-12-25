@@ -124,8 +124,7 @@ def test_a_worker_or_bootstrap_change_changes_the_stamp_and_manifest(
     for name in ("boot.js", "worker.js", "service-worker.js"):
         (webapp / name).write_bytes((build.WEBAPP / name).read_bytes())
     path = webapp / changed
-    comment = "#" if changed.endswith(".py") else "//"
-    path.write_text(path.read_text() + f"\n{comment} changed implementation\n")
+    path.write_text(path.read_text() + "\n// changed implementation\n")
     monkeypatch.setattr(build, "WEBAPP", webapp)
     build.main()
     after, entries = manifest(dist)

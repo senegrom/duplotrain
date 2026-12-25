@@ -129,7 +129,7 @@ def test_concurrent_same_revision_edits_have_only_one_winner(local_session, monk
     assert session.revision == revision + 1
 
 
-def test_pyodide_revision_conflicts_match_http():
+def test_adapter_revision_conflicts_match_http():
     adapter = load_adapter()
     result = json.loads(adapter.dispatch("/api/attach", json.dumps({
         "piece": "straight", "entry": 0, "revision": 0,

@@ -2,12 +2,19 @@
 
 import importlib.util
 import itertools
+import math
 import os
 import types
 
-import duplotrain.editor as editor
-import duplotrain.editor_routes as routes
-import duplotrain.editor_search as search
+# The C libraries differ in the last bit of two sines, which can change the order of equally
+# good layouts. The engine has those of the reference (engine/pieces.blood).
+_SINES = {math.radians(45.0): 0.7071067811865476, math.radians(240.0): -0.8660254037844385}
+_sin = math.sin
+math.sin = lambda x: _SINES.get(x) or _sin(x)
+
+import duplotrain.editor as editor  # noqa: E402
+import duplotrain.editor_routes as routes  # noqa: E402
+import duplotrain.editor_search as search  # noqa: E402
 
 
 class Clock:

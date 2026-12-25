@@ -563,11 +563,13 @@ pub fn Out.check(mut o: Out, s: Session) {
     o.flag(l.is_closed(kit.all) && faults == 0)
     o.key("overlaps")
     o.open('[')
+    // The larger bodies are asked as well: where two pieces just touch, the last bit decides, and both have to agree.
     let bodies: Vec<Vec<Body>> = [l.placed[i].clouds(kit.all, i, kit.shapes.body[l.placed[i].kind]) for i in 0..l.len()]
+    let swept: Vec<Vec<Body>> = [l.placed[i].clouds(kit.all, i, kit.shapes.swept[l.placed[i].kind]) for i in 0..l.len()]
     let found: u64 = 0
     for i in 0..l.len() {
         for j in 0..i {
-            if found == 200 || touching[i].contains(j) || !any_meet(bodies[j], bodies[i]) { continue }
+            if found == 200 || touching[i].contains(j) || !any_meet(swept[j], swept[i]) || !any_meet(bodies[j], bodies[i]) { continue }
             o.open('[')
             o.index(j)
             o.index(i)
