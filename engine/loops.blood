@@ -1,0 +1,97 @@
+/// Searches with the right kind of places, and the search for loops from nothing but a box of pieces.
+namespace duplo
+
+/// A search on the grid if all its track lies there, else with exact numbers, which is slow. One of the two is there.
+pub struct Search { grid: Vec<Walk<Spot, Reach<Spot, Spot, Span>>>, exact: Vec<Walk<Place, Reach<Place, Pose, WideSpan>>> }
+
+/// See `Walk.new`. `most` is how many nodes the search may take at first: this sizes its tables.
+pub fn Search.new(kit: Kit, base: Layout, box: Vec<(u64, i64)>, ends: Option<(End, End)>, wish: Wish, limits: Limits, most: i64) -> Search {
+    let out = Search { grid: [], exact: [] }
+    let fast = Walk.new<Spot, Reach<Spot, Spot, Span>>(kit, base, box, ends, wish, limits, { at => grid_place(at) }, { ways, anchor, returns => Reach.new<Spot, Spot, Span>(on_grid(ways), grid_zeros(), anchor, wish.slop, most, returns) })
+    if fast is .Some(w) {
+        out.grid.push(w)
+        return out
+    }
+    let slow = Walk.new<Place, Reach<Place, Pose, WideSpan>>(kit, base, box, ends, wish, limits, { at => any_place(at) }, { ways, anchor, returns => Reach.new<Place, Pose, WideSpan>(ways, all_zeros(), anchor, wish.slop, most, returns) })
+    if slow is .Some(w) { out.exact.push(w) }
+    out
+}
+
+pub fn on_grid(steps: Vec<Pose>) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for p in steps { if p is .Grid(s) { out.push(s) } }
+    out
+}
+
+pub fn grid_zeros() -> Vec<Spot> { [Spot { h, ..ORIGIN } for h in 0..12i64] }
+
+pub fn all_zeros() -> Vec<Place> { [Place { x: Alg.whole(0), y: Alg.whole(0), z: Alg.whole(0), heading: h } for h in 0..24i64] }
+
+/// Runs to the next event.
+pub fn Search.next(mut s: Search, kit: Kit) -> Event {
+    if s.grid.len() > 0 { s.grid[0].next(kit) } else if s.exact.len() > 0 { s.exact[0].next(kit) } else { .Exhausted }
+}
+
+/// The last candidate counts as a result: see `Walk.keep`.
+pub fn Search.keep(mut s: Search) -> u64 { if s.grid.len() > 0 { s.grid[0].keep() } else if s.exact.len() > 0 { s.exact[0].keep() } else { 0 } }
+
+pub fn Search.set_limits(mut s: Search, limits: Limits) {
+    if s.grid.len() > 0 { s.grid[0].limits = limits }
+    if s.exact.len() > 0 { s.exact[0].limits = limits }
+}
+
+/// The places it has been to.
+pub fn Search.nodes(s: Search) -> i64 { if s.grid.len() > 0 { s.grid[0].nodes } else if s.exact.len() > 0 { s.exact[0].nodes } else { 0 } }
+
+/// The most pieces of the round that it is in, and of the last round in which it went anywhere.
+fn Search.rounds(s: Search) -> (i64, i64) { if s.grid.len() > 0 { (s.grid[0].limit, s.grid[0].counted) } else if s.exact.len() > 0 { (s.exact[0].limit, s.exact[0].counted) } else { (0, 0) } }
+
+// ---- loops from nothing ----
+
+/// Why a search ended: there is nothing more to find, or one of its limits.
+@derive(Copy, Eq)
+pub enum Stop { Exhausted, NodeLimit, ResultLimit, PieceLimit }
+
+pub fn Stop.name(s: Stop) -> str { match s { .Exhausted => "exhausted", .NodeLimit => "node_limit", .ResultLimit => "result_limit", .PieceLimit => "piece_limit" } }
+
+/// The search for the loops that can be built from a box, the shortest first. Ask for them one after the other with `next`, and say with `keep` which
+/// of them count: only these are not found again, and only so many are looked for as the limits say.
+pub struct Loops { search: Search, limits: Limits, kept: Vec<Found>, stop: Stop, longest: i64 }
+
+pub fn Loops.new(kit: Kit, box: Vec<(u64, i64)>, wish: Wish, limits: Limits) -> Loops {
+    Loops { search: Search.new(kit, Layout.empty(kit.all), box, .None, wish, limits, limits.nodes), limits, kept: [], stop: .Exhausted, longest: 0 }
+}
+
+/// The next layout, or nothing when the search is over: `stop` tells why, and `longest` how many pieces a loop had at most among all that it looked at.
+pub fn Loops.next(mut l: Loops, kit: Kit) -> Option<Found> {
+    while true {
+        let event = l.search.next(kit)
+        if event is .Progress { continue }
+        if event is .Candidate(found) { return .Some(found.clone()) }
+        let (round, counted) = l.search.rounds()
+        l.longest = if event is .NodeLimit { round } else { counted }
+        l.stop = if event is .NodeLimit { .NodeLimit } else if l.kept.len() >= l.limits.results { .ResultLimit } else if event is .Exhausted { .Exhausted } else { .PieceLimit }
+        break
+    }
+    .None
+}
+
+/// The last layout counts. If it is one that was found before with a larger gap, it takes its place.
+pub fn Loops.keep(mut l: Loops, move found: Found) {
+    let number = l.search.keep()
+    if number < l.kept.len() { l.kept[number] = found } else { l.kept.push(found) }
+}
+
+/// What was kept in the order of their quality: exact ones first, loops before teardrops, small gaps, few open ends, many pieces.
+pub fn Loops.ranked(l: Loops, kit: Kit) -> Vec<Found> {
+    let open: Vec<u64> = [f.layout.open_ends(kit.all).len() for f in l.kept]
+    let order: Vec<u64> = [i for i in 0..l.kept.len()]
+    order.sort_by { a, b =>
+        let x = l.kept[a]
+        let y = l.kept[b]
+        if (x.gap == 0.0) != (y.gap == 0.0) { if x.gap == 0.0 { .Less } else { .Greater } } else if x.reversing != y.reversing { if y.reversing { .Less } else { .Greater } } else if x.gap != y.gap {
+            if x.gap < y.gap { .Less } else { .Greater }
+        } else if open[a] != open[b] { open[a].cmp(open[b]) } else { y.layout.len().cmp(x.layout.len()) }
+    }
+    [l.kept[i].clone() for i in order]
+}

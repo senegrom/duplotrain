@@ -1,0 +1,30 @@
+/// What `solve` searches, and the words under the pictures that it saves. Whole runs are held by tests/desktop/commands.test.mjs.
+namespace duplotrain
+
+/// What somebody owns who types these words after `solve`, or what is wrong with them.
+fn owns(words: [str]) -> str needs { std.sys.Fs } {
+    let args: Vec<str> = ["solve"]
+    for w in words { args.push(w.clone()) }
+    let all = duplo.Pieces.new()
+    let (box, turns) = try { owned(read_call(usual_commands(), args, 78)?, all)? } catch { Halt { text, .. } => return text }
+    let counts: Vec<str> = ["${n}x ${all.list[kind].id}" for (kind, n) in box]
+    "${std.text.join(counts, ", ")}${if turns { ", trains turn" } else { "" }}"
+}
+
+test "options, sets and files are added up" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("box.json", b"{\"curve\": 3, \"straight\": 0}")?
+        assert owns(["--curve", "2", "--set", "10882", "--inventory", "box.json"]) == "15x curve, 1x straight, 2x switch, 1x level_crossing, 2x buffer"
+        assert owns(["--set", "10874", "--set", "10874"]) == "24x curve, 8x straight, trains turn"
+        assert owns(["--straight", "1", "--span=2", "--buffer", "0"]) == "1x straight, 2x span"
+    }
+}
+
+test "a picture says which loop it shows" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 1), (duplo.SWITCH, 1)]
+    let wish = duplo.Wish { slop: 0.0, reversing: true, plain: false, fewest: 14, use_all: true }
+    let drops = hunt(kit, box, wish, duplo.Limits { nodes: 100000, results: 1, pieces: UNBOUNDED }, { _ => true })
+    let r = row(kit, box, drops.found[0])
+    assert r.caption(3) == "#3  score ${duplo.no_places(r.score.total())}  |  exact reversing  |  ${r.size} cm"
+}

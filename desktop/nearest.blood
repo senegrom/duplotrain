@@ -1,0 +1,45 @@
+/// Which known name a mistyped one may have been: the way of Python's `difflib.get_close_matches`.
+namespace duplotrain
+
+/// How many characters two texts share, counted along their longest common pieces.
+fn shared(a: [u32], b: [u32]) -> u64 {
+    let from_a: u64 = 0
+    let from_b: u64 = 0
+    let size: u64 = 0
+    for i in 0..a.len() {
+        for j in 0..b.len() {
+            let k: u64 = 0
+            while i + k < a.len() && j + k < b.len() && a[i + k] == b[j + k] { k += 1 }
+            if k > size {
+                size = k
+                from_a = i
+                from_b = j
+            }
+        }
+    }
+    if size == 0 { return 0 }
+    size + shared(a[..from_a], b[..from_b]) + shared(a[from_a + size..], b[from_b + size..])
+}
+
+/// The names that are most like `word`, three at most, in the order of the alphabet.
+fn nearest(word: str, names: Vec<str>) -> Vec<str> {
+    let typed = duplo.python_chars(word)
+    let close: Vec<(f64, str)> = []
+    for name in names {
+        let known = duplo.python_chars(name)
+        let ratio = 2.0 * shared(known, typed).to_f64() / (known.len() + typed.len()).to_f64()
+        if ratio >= 0.6 { close.push((ratio, name.clone())) }
+    }
+    close.sort_by { a, b => b.0.cmp(a.0).then_with({ => b.1.cmp(a.1) }) }
+    close.truncate(3)
+    let out: Vec<str> = [c.1.clone() for c in close]
+    out.sort()
+    out
+}
+
+/// A question to end an error message with, if there is anything to ask.
+fn did_you_mean(word: str, names: Vec<str>) -> str {
+    let close = nearest(word, names)
+    let list = std.text.join([duplo.quoted(n) for n in close], ", ")
+    match close.len() { 0 => "", 1 => " Did you mean $list?", _ => " (Did you mean one of: $list?)" }
+}

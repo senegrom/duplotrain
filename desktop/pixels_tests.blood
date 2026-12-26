@@ -1,0 +1,242 @@
+/// How outlines, lines and pictures come to lie on pixels.
+namespace duplotrain
+
+fn square(left: f64, top: f64, right: f64, low: f64) -> Vec<Dot> { [Dot { x: left, y: top }, Dot { x: right, y: top }, Dot { x: right, y: low }, Dot { x: left, y: low }] }
+
+/// What is painted black on a white canvas of 40 x 40 pixels, in pixels.
+fn ink(outlines: Vec<Vec<Dot>>) -> f64 {
+    let c = Canvas.new(40, 40)
+    c.fill(outlines, 0x000000, false, Tiles { left: 0, top: 0, right: 40, low: 40 })
+    let sum = 0.0
+    for i in 0..1600u64 { sum += 1.0 - c.rgb[3 * i].to_f64() / 255.0 }
+    sum
+}
+
+fn grey(c: Canvas, x: u64, y: u64) -> u8 { c.rgb[3 * (y * c.wide.to_u64() + x)] }
+
+test "a pixel gets as much colour as of it is covered" {
+    let c = Canvas.new(10, 10)
+    let all = Tiles { left: 0, top: 0, right: 10, low: 10 }
+    c.fill([square(2.0, 3.0, 5.5, 4.25)], 0x000000, false, all)
+    assert grey(c, 1, 3) == 255 && grey(c, 2, 3) == 0 && grey(c, 4, 3) == 0 && grey(c, 5, 3) == 127 && grey(c, 6, 3) == 255
+    assert grey(c, 2, 4) == 191 && grey(c, 5, 4) == 223 && grey(c, 2, 5) == 255
+    // Red, green and blue each take their part of the way from white.
+    c.fill([square(8.0, 8.0, 9.0, 8.5)], 0x0040ff, false, all)
+    assert c.rgb[3 * 88] == 127 && c.rgb[3 * 88 + 1] == 159 && c.rgb[3 * 88 + 2] == 255
+}
+
+test "the colour of any shape adds up to its area" {
+    let triangle: Vec<Dot> = [Dot { x: 3.3, y: 4.7 }, Dot { x: 36.1, y: 11.9 }, Dot { x: 9.4, y: 38.2 }]
+    let area = ((36.1 - 3.3) * (38.2 - 4.7) - (9.4 - 3.3) * (11.9 - 4.7)) / 2.0
+    assert (ink([triangle.clone()]) - area).abs() < 1.0
+    let turned = triangle.clone()
+    turned.reverse()
+    assert (ink([turned]) - area).abs() < 1.0
+    // A hole goes round the other way. What lies twice inside is painted once.
+    let hole = square(10.0, 10.0, 30.0, 30.0)
+    hole.reverse()
+    assert (ink([square(5.0, 5.0, 35.0, 35.0), hole]) - 500.0).abs() < 0.01
+    assert (ink([square(5.0, 5.0, 25.0, 25.0), square(15.0, 5.0, 35.0, 25.0)]) - 600.0).abs() < 0.01
+}
+
+test "nothing is painted outside of the clip, and a solid shape fills every pixel that it touches" {
+    let c = Canvas.new(10, 10)
+    c.fill([square(-50.0, -7.0, 90.0, 60.0)], 0x000000, false, Tiles { left: 2, top: 3, right: 8, low: 5 })
+    let black = 0u64
+    for i in 0..100u64 { if c.rgb[3 * i] == 0 { black += 1 } else { assert c.rgb[3 * i] == 255 } }
+    assert black == 12 && grey(c, 2, 3) == 0 && grey(c, 7, 4) == 0
+    let d = Canvas.new(10, 10)
+    d.fill([square(2.9, 3.1, 5.1, 4.2)], 0x000000, true, Tiles { left: 0, top: 0, right: 10, low: 10 })
+    assert grey(d, 2, 3) == 0 && grey(d, 5, 4) == 0 && grey(d, 6, 4) == 255 && grey(d, 1, 3) == 255
+    // Something far outside does no harm.
+    d.fill([square(-900000.0, 100000.0, 900000.0, 100001.0)], 0x000000, false, Tiles { left: 0, top: 0, right: 10, low: 10 })
+    assert grey(d, 9, 9) == 255
+}
+
+test "a line has its width, and its cap goes on by half of that" {
+    let line: Vec<Dot> = [Dot { x: 8.0, y: 9.0 }, Dot { x: 29.0, y: 26.0 }]
+    let long = duplo.hypot(21.0, 17.0)
+    let pen = Pen { colour: 0, width: 3.0 }
+    assert (ink(stroke(line, false, pen)) - 3.0 * long).abs() < 0.5
+    assert (ink(stroke(line, false, Pen { cap: .Square, ..pen })) - 3.0 * (long + 3.0)).abs() < 0.5
+    // A line without any length leaves nothing.
+    assert stroke([line[0], line[0]], false, pen).is_empty() && stroke([], false, pen).is_empty() && stroke([line[0]], true, pen).is_empty()
+}
+
+test "sharp bends have their corners, round ones do not" {
+    let corners = square(10.0, 10.0, 30.0, 30.0)
+    // A frame 4 wide round 20 x 20: 24 x 24 less 16 x 16. Round bends lack what the corners of a 4 x 4 square have over its circle.
+    let sharp = ink(stroke(corners, true, Pen { colour: 0, width: 4.0, sharp: true }))
+    let round = ink(stroke(corners, true, Pen { colour: 0, width: 4.0 }))
+    assert (sharp - 320.0).abs() < 0.1 && (round - (320.0 - (16.0 - 4.0 * std.f64.PI))).abs() < 0.3
+    // The same whichever way it goes round.
+    corners.reverse()
+    assert (ink(stroke(corners, true, Pen { colour: 0, width: 4.0, sharp: true })) - 320.0).abs() < 0.1
+    // A needle's point is cut off, not drawn out over the whole canvas.
+    let needle: Vec<Dot> = [Dot { x: 5.0, y: 20.0 }, Dot { x: 20.0, y: 20.1 }, Dot { x: 5.0, y: 20.2 }]
+    for d in stroke(needle, false, Pen { colour: 0, width: 2.0, sharp: true })[0] { assert d.x < 22.0 }
+}
+
+test "a bent line is as long as its parts, on both sides of the bend" {
+    let line: Vec<Dot> = []
+    for i in 0..=20u64 {
+        let turn = i.to_f64() * 0.05
+        line.push(Dot { x: 5.0 + 30.0 * turn.sin(), y: 5.0 + 30.0 * (1.0 - turn.cos()) })
+    }
+    assert (ink(stroke(line, false, Pen { colour: 0, width: 3.0 })) - 90.0).abs() < 1.0
+}
+
+test "level and upright lines lie on whole pixels, others stay where they are" {
+    let level: Vec<Dot> = [Dot { x: 3.3, y: 4.4 }, Dot { x: 9.7, y: 4.4 }]
+    // At 150 pixels to the inch 1.6 points are 3 pixels, and 0.8 are 2.
+    let odd = sharp(level, Pen { colour: 0, width: 1.6 })
+    let even = sharp(level, Pen { colour: 0, width: 0.8 })
+    assert odd[0].x == 3.5 && odd[0].y == 4.5 && odd[1].x == 10.5 && even[0].x == 3.0 && even[0].y == 4.0 && even[1].x == 10.0
+    let slanted: Vec<Dot> = [Dot { x: 3.3, y: 4.4 }, Dot { x: 9.7, y: 4.5 }]
+    assert sharp(slanted, Pen { colour: 0, width: 1.6 })[1].y == 4.5
+}
+
+// ---- what covers what ----
+
+/// A part of the floor from above, without arrows and labels.
+struct Floor { canvas: Canvas, place: Zoom }
+
+/// With 4 pixels to the millimetre.
+fn Floor.of(all: duplo.Pieces, l: duplo.Layout, left: f64, low: f64, right: f64, high: f64) -> Floor { Floor.zoomed(all, l, left, low, right, high, 4.0) }
+
+fn Floor.zoomed(all: duplo.Pieces, l: duplo.Layout, left: f64, low: f64, right: f64, high: f64, pixels: f64) -> Floor {
+    let scale = pixels / FINE
+    let field = duplo.Rect { left: 0.0, low: 0.0, right: (right - left) * scale, high: (high - low) * scale }
+    let view = View { zoom: Zoom { from: Dot { x: left, y: low }, to: Dot { x: 0.0, y: 0.0 }, x: scale, y: scale }, wide: field.right, high: field.high }
+    let marks: Vec<Mark> = []
+    for m in laid_marks(all, l, routes_from_floor(all, l)) { if !(m is .Arrow { .. }) { marks.push(view.of(m)) } }
+    let canvas = painted(Picture { page: field, field, marks }, (pixels * (right - left)).to_i64(), (pixels * (high - low)).to_i64())
+    Floor { canvas, place: Zoom { from: Dot { x: left, y: high }, to: Dot { x: 0.0, y: 0.0 }, x: pixels, y: -pixels } }
+}
+
+/// The largest difference of red, green or blue between a place on the floor and a colour.
+fn Floor.off(f: Floor, x: f64, y: f64, colour: u32) -> i64 {
+    let d = f.place.of(Dot { x, y })
+    let at = (3 * (d.y.to_i64() * f.canvas.wide + d.x.to_i64())).to_u64()
+    let most: i64 = 0
+    for k in 0..3u64 { most = std.num.max(most, (f.canvas.rgb[at + k].to_i64() - ((colour >> (16 - 8 * k.to_u32())) & 255).to_i64()).abs()) }
+    most
+}
+
+test "a ramp covers the ground track under its high end" {
+    let all = duplo.Pieces.new()
+    // Whatever the order of the pieces, and at whatever height the layout begins.
+    for backwards in [false, true] {
+        for z in [-2000i64, 0, 2000] {
+            let f = Floor.of(all, lying(all, [(duplo.RAMP, place(0, 0, z, 0)), (duplo.STRAIGHT, place(310, -64, z, 6))], backwards), 245.0, -45.0, 335.0, 45.0)
+            assert f.off(286.0, 8.0, RAIL.colour) > 40 && f.off(286.0, 8.0, elevation_colour(286.0 / 320.0 * 57.6)) <= 3
+        }
+    }
+}
+
+test "a climb runs under one crossing and over another" {
+    let all = duplo.Pieces.new()
+    // Its foot passes under track raised on bricks to the height of a crest, its top over track on the ground.
+    for backwards in [false, true] {
+        let pieces: Vec<(u64, duplo.Pose)> = [(duplo.RAMP, place(0, 0, 0, 0)), (duplo.STRAIGHT, place(310, -64, 0, 6)), (duplo.STRAIGHT, place(30, -64, 1536, 6))]
+        let f = Floor.of(all, lying(all, pieces, backwards), -20.0, -70.0, 345.0, 70.0)
+        assert f.off(54.0, 8.0, RAIL.colour) <= 5
+        assert f.off(20.0, 24.0, RAIL.colour) > 40 && f.off(20.0, 24.0, elevation_colour(76.8)) <= 5
+        assert f.off(286.0, 8.0, RAIL.colour) > 40
+    }
+    // A steeper one from a catalogue goes under one raised straight and over the other.
+    let own = own_pieces("[{\"id\": \"long_climb\", \"width\": 64, \"category\": \"bridge\", \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 320, \"rise\": 200}]}]}]")?
+    let climb = own.find("long_climb") ?? 0
+    for backwards in [false, true] {
+        let pieces: Vec<(u64, duplo.Pose)> = [(climb, place(-160, 0, 0, 0)), (duplo.STRAIGHT, place(-120, -64, 2000, 6)), (duplo.STRAIGHT, place(120, -64, 2000, 6))]
+        let f = Floor.of(own, lying(own, pieces, backwards), -165.0, -45.0, 165.0, 45.0)
+        assert f.off(-144.0, 8.0, RAIL.colour) <= 5
+        assert f.off(96.0, 8.0, RAIL.colour) > 40 && f.off(96.0, 8.0, elevation_colour(160.0)) <= 8
+    }
+}
+
+test "rails run unbroken up a climb, from near and from far" {
+    let all = duplo.Pieces.new()
+    let (cos, sin) = duplo.direction(2)
+    for pixels in [2.2f64, 0.7] {
+        let f = Floor.zoomed(all, lying(all, [(duplo.RAMP, place(0, 0, 0, 2))], false), -20.0, -20.0, 300.0, 200.0, pixels)
+        for k in 0..400u64 {
+            let d = 16.0 + 288.0 * (k.to_f64() + 0.5) / 400.0
+            assert f.off(d * cos - sin * GAUGE / 2.0, d * sin + cos * GAUGE / 2.0, RAIL.colour) <= 30
+        }
+    }
+}
+
+test "all sleepers up a bridge are seen in the same width" {
+    let all = duplo.Pieces.new()
+    let f = Floor.of(all, chain(all, [(duplo.RAMP, 0, 1), (duplo.SPAN, 0, 1)])?, -5.0, -20.0, 517.0, 20.0)
+    let widths: Vec<u64> = []
+    let before = false
+    for k in 0..2000u64 {
+        let on = f.off(8.0 + k.to_f64() / 4.0, 12.0, SLEEPER.colour) <= 4
+        if on && !before { widths.push(0) }
+        if on { widths[widths.len() - 1] += 1 }
+        before = on
+    }
+    assert widths.len() == 16 && widths.all { w => w == widths[0] }
+}
+
+test "track that is joined to a road plate lies on its rim" {
+    let all = duplo.Pieces.new()
+    // The plate reaches 16 mm under the end of the track beside it. Whichever piece was laid first, that track goes on to the joint with its deck and rails, the plate's edge is
+    // no line across it, and the rim shows beside it in the plate's colour.
+    let deck = elevation_colour(0.0)
+    let pieces: Vec<(u64, duplo.Pose)> = [(duplo.STRAIGHT, place(0, 0, 0, 0)), (duplo.LEVEL_CROSSING, place(128, 0, 0, 0)), (duplo.STRAIGHT, place(256, 0, 0, 0))]
+    for order in [[0u64, 1, 2], [1, 0, 2], [0, 2, 1], [2, 1, 0]] {
+        let f = Floor.of(all, lying(all, [pieces[i].clone() for i in order], false), 60.0, -75.0, 330.0, 75.0)
+        for x in [114.0f64, 119.0, 124.0, 260.0, 265.0, 270.0] {
+            assert f.off(x, GAUGE / 2.0, RAIL.colour) <= 12 && f.off(x, -GAUGE / 2.0, RAIL.colour) <= 12 && f.off(x, 60.0, deck) <= 3
+        }
+        for x in [112.0f64, 272.0] { assert f.off(x, 29.5, deck) <= 3 && f.off(x, 60.0, EDGE.colour) <= 40 }
+        for x in [128.0f64, 256.0] { assert f.off(x, 29.5, EDGE.colour) <= 40 }  // the ends of the track, on the plate
+        assert f.off(106.0, 60.0, deck) > 40  // floor beyond the rim
+    }
+}
+
+test "track that climbs to a raised road plate keeps its rails to the joint" {
+    // A slope is as high as the plate only at the joint. By height alone, the plate's rim would cover the slope's last rails.
+    let all = duplo.Pieces.new()
+    let l = chain(all, [(duplo.SLOPE, 0, 1), (duplo.LEVEL_CROSSING, 0, 1), (duplo.SLOPE, 1, 0)])?
+    for backwards in [false, true] {
+        let f = Floor.of(all, lying(all, [(p.kind, p.at.clone()) for p in l.placed], backwards), 186.0, -75.0, 454.0, 75.0)
+        for x in [243.0f64, 249.0, 253.0, 387.0, 391.0, 397.0] {
+            assert f.off(x, GAUGE / 2.0, RAIL.colour) <= 12 && f.off(x, -GAUGE / 2.0, RAIL.colour) <= 12 && f.off(x, 60.0, elevation_colour(5.6)) <= 3
+        }
+    }
+}
+
+test "a road plate covers lower track that only crosses it" {
+    let all = duplo.Pieces.new()
+    let crossings: Vec<(i64, f64, f64)> = [(64, 64.0 + GAUGE / 2.0, 40.0), (-8, -8.0, 48.0)]
+    // One or two slight slopes up it is the higher piece: it covers a rail under its deck and a sleeper under its rim.
+    for backwards in [false, true] {
+        for z in [112i64, 224] {
+            for (across, x, y) in crossings {
+                let f = Floor.of(all, lying(all, [(duplo.LEVEL_CROSSING, place(0, 0, z, 0)), (duplo.STRAIGHT, place(across, -64, 0, 6))], backwards), -60.0, -90.0, 190.0, 90.0)
+                assert f.off(x, y, elevation_colour(z.to_f64() / 20.0)) <= 3
+            }
+        }
+    }
+}
+
+test "a switch keeps the rails of both branches with a road plate on one" {
+    // The branch at the plate lies on its rim. In a band of its own its deck would cover the other branch's rails where the two overlap.
+    let all = duplo.Pieces.new()
+    for branch in [1u64, 2] {
+        let l = chain(all, [(duplo.SWITCH, 0, branch), (duplo.LEVEL_CROSSING, 0, 1)])?
+        let side: f64 = if branch == 2 { 1.0 } else { -1.0 }  // the other branch turns to this side
+        for backwards in [false, true] {
+            let f = Floor.of(all, lying(all, [(p.kind, p.at.clone()) for p in l.placed], backwards), -20.0, -75.0, 250.0, 75.0)
+            for degrees in [8.0f64, 10.0, 12.0] {
+                let t = degrees * std.f64.PI / 180.0
+                let far = 256.0 + GAUGE / 2.0
+                assert f.off(far * t.sin(), side * (256.0 - far * t.cos()), RAIL.colour) <= 12
+            }
+        }
+    }
+}

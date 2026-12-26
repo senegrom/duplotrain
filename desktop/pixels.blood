@@ -1,0 +1,160 @@
+/// Paints outlines on pixels.
+///
+/// This works as in the libraries Agg and FreeType: in steps of 1/256 pixel every side of an outline leaves in each pixel that it crosses how far it climbs there, and
+/// how much of that lies to the left of it. Added up along a row, this tells how much of each pixel is inside.
+namespace duplotrain
+
+pub struct Canvas {
+    wide: i64
+    high: i64
+    rgb: Vec<u8>  // red, green and blue of every pixel, row by row from the top
+    climbs: Vec<i64>  // for every pixel around the outlines that are being filled: how far their sides climb in it, in steps,
+    lefts: Vec<i64>  // and twice the area between them and its left edge, in steps by steps
+}
+
+/// A rectangle of whole pixels, without the column at `right` and the row at `low`.
+@derive(Copy)
+pub struct Tiles { left: i64, top: i64, right: i64, low: i64 }
+
+pub fn Canvas.new(wide: i64, high: i64) -> Canvas { Canvas { wide, high, rgb: Vec.filled((3 * wide * high).to_u64(), 255u8), climbs: [], lefts: [] } }
+
+/// Fills what lies inside of closed outlines and inside of `clip`. If it is to be `solid`, a pixel that they only touch gets the full colour, too.
+pub fn Canvas.fill(mut c: Canvas, outlines: Vec<Vec<Dot>>, colour: u32, solid: bool, clip: Tiles) {
+    let inf = std.f64.INFINITY
+    let box = duplo.Rect { left: inf, low: inf, right: -inf, high: -inf }
+    for line in outlines { for d in line { box.grow(d.x, d.y) } }
+    let area = Tiles {
+        left: std.num.max(clip.left, box.left.floor().to_i64()), top: std.num.max(clip.top, box.low.floor().to_i64())
+        right: std.num.min(clip.right, box.right.floor().to_i64() + 1), low: std.num.min(clip.low, box.high.floor().to_i64() + 1)
+    }
+    if area.left >= area.right || area.top >= area.low { return }
+    let wide = area.right - area.left
+    while c.climbs.len().to_i64() < wide * (area.low - area.top) {
+        c.climbs.push(0)
+        c.lefts.push(0)
+    }
+    for line in outlines {
+        for i in 0..line.len() {
+            let a = line[if i == 0 { line.len() - 1 } else { i - 1 }]
+            c.side(area, in_steps(a.x), in_steps(a.y), in_steps(line[i].x), in_steps(line[i].y))
+        }
+    }
+    let i: u64 = 0
+    for y in area.top..area.low {
+        let climb: i64 = 0
+        for x in area.left..area.right {
+            climb += c.climbs[i]
+            let part = std.num.min(((512 * climb - c.lefts[i]) >> 9).abs(), 255)
+            c.climbs[i] = 0
+            c.lefts[i] = 0
+            i += 1
+            if part > 0 { c.mix((3 * (y * c.wide + x)).to_u64(), colour, if solid { 255 } else { part.to_u32() }) }
+        }
+    }
+}
+
+fn in_steps(v: f64) -> i64 { (v * 256.0).round().to_i64() }
+
+/// One side of an outline, in steps, row by row.
+fn Canvas.side(mut c: Canvas, area: Tiles, x1: i64, y1: i64, x2: i64, y2: i64) {
+    let row = y1 >> 8
+    let last = y2 >> 8
+    let x = x1
+    let y = y1
+    while row != last {
+        let next_y = if y2 > y1 { (row + 1) << 8 } else { row << 8 }
+        let next_x = x1 + ((next_y - y1).abs() * (x2 - x1)).div_floor((y2 - y1).abs())
+        c.part(area, row, x, y, next_x, next_y)
+        x = next_x
+        y = next_y
+        row += if y2 > y1 { 1 } else { -1 }
+    }
+    c.part(area, row, x, y, x2, y2)
+}
+
+/// The part of a side in one row, pixel by pixel.
+fn Canvas.part(mut c: Canvas, area: Tiles, row: i64, x1: i64, y1: i64, x2: i64, y2: i64) {
+    if y1 == y2 || row < area.top || row >= area.low { return }
+    let column = x1 >> 8
+    let last = x2 >> 8
+    let x = x1
+    let y = y1
+    while true {
+        let next_x = if column == last { x2 } else if x2 > x1 { (column + 1) << 8 } else { column << 8 }
+        let next_y = if column == last { y2 } else { y1 + ((next_x - x1).abs() * (y2 - y1)).div_floor((x2 - x1).abs()) }
+        if column < area.right {
+            // What climbs to the left of the area does so for its first pixel, too.
+            let i = ((row - area.top) * (area.right - area.left) + std.num.max(column, area.left) - area.left).to_u64()
+            c.climbs[i] += next_y - y
+            if column >= area.left { c.lefts[i] += (x + next_x - 2 * (column << 8)) * (next_y - y) }
+        }
+        if column == last { return }
+        x = next_x
+        y = next_y
+        column += if x2 > x1 { 1 } else { -1 }
+    }
+}
+
+/// Lays `part` of 255 parts of a colour over a pixel.
+fn Canvas.mix(mut c: Canvas, at: u64, colour: u32, part: u32) {
+    for k in 0..3u64 {
+        let new = (colour >> (16 - 8 * k.to_u32())) & 255
+        c.rgb[at + k] = ((new * part + c.rgb[at + k].to_u32() * (255 - part) + 127) / 255).to_u8()
+    }
+}
+
+// ---- lines as outlines ----
+
+/// How far a sharp corner may reach, in halves of the line's width, before it is cut off.
+const SHARPEST: f64 = 4.0
+
+/// The outlines of a line: one that goes there on its right side and back on the left, or two if the line is closed. The width of the pen counts in pixels.
+pub fn stroke(line: Vec<Dot>, closed: bool, pen: Pen) -> Vec<Vec<Dot>> {
+    let points: Vec<Dot> = []
+    for d in line { if points.is_empty() || distance_between(points[points.len() - 1], d) > 0.0 { points.push(d) } }
+    if closed && points.len() > 1 && distance_between(points[0], points[points.len() - 1]) == 0.0 { points.truncate(points.len() - 1) }
+    if points.len() < 2 { return [] }
+    let there: Vec<Dot> = []
+    let back: Vec<Dot> = []
+    right_side(mut there, points, closed, pen)
+    points.reverse()
+    right_side(mut back, points, closed, pen)
+    if closed { return [there, back] }
+    there.append_copy(back)
+    [there]
+}
+
+fn right_side(mut out: Vec<Dot>, points: Vec<Dot>, closed: bool, pen: Pen) {
+    let last = points.len() - 1
+    let half = pen.width / 2.0
+    let longer = match pen.cap { .Butt => 0.0, .Square => half }
+    for i in 0..=last {
+        let here = points[i]
+        if closed || (i > 0 && i < last) { bend(mut out, points[if i == 0 { last } else { i - 1 }], here, points[if i == last { 0 } else { i + 1 }], pen) } else if i == 0 {
+            out.push(towards(here, points[1]).beside(here, -longer, -half))
+        } else { out.push(towards(points[i - 1], here).beside(here, longer, -half)) }
+    }
+}
+
+/// The right side of a line that comes from `a` and bends at `b` towards `c`.
+fn bend(mut out: Vec<Dot>, a: Dot, b: Dot, c: Dot, pen: Pen) {
+    let half = pen.width / 2.0
+    let d = towards(a, b)
+    let e = towards(b, c)
+    let straight = d.x * e.x + d.y * e.y
+    let inner = d.x * e.y - d.y * e.x < 0.0
+    // The sides before and after the bend meet in one point, unless that is too far away. On the outer side of a round bend it only may be so near that nobody sees it.
+    let shorter = std.num.min(distance_between(a, b), distance_between(b, c))
+    let most = if inner { std.num.max(shorter / half, 1.01) } else if pen.sharp { SHARPEST } else { 1.001 }
+    if 2.0 <= most * most * (1.0 + straight) {
+        let far = half / (1.0 + straight)
+        out.push(Dot { x: b.x + (d.y + e.y) * far, y: b.y - (d.x + e.x) * far })
+        return
+    }
+    let steps: u64 = if inner || pen.sharp { 1 } else { 8 }
+    for k in 0..=steps {
+        let u = k.to_f64() / steps.to_f64()
+        let between = towards(Dot { x: 0.0, y: 0.0 }, Dot { x: d.x + (e.x - d.x) * u, y: d.y + (e.y - d.y) * u })
+        out.push(between.beside(b, 0.0, -half))
+    }
+}

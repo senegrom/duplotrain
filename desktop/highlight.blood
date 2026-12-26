@@ -1,0 +1,107 @@
+/// The colours that sentences get without asking: of the rules of the library rich 15 those that this program's own words can meet.
+namespace duplotrain
+
+const NUMBER: Look = Look { colour: 36, on: 1, said: 5 }
+const QUOTED: Look = Look { colour: 32, on: 0, said: 5 }
+const CALL: Look = Look { colour: 35, on: 1, said: 1 }
+const TAG: Look = Look { colour: 95, on: 1, said: 1 }
+const INNER: Look = Look { colour: 39, on: 0, said: 0 }
+
+/// A sentence from its parts. The looks of the parts lie over the colours that numbers, brackets and quotes get.
+pub fn sentence(parts: [(str, Look)]) -> Marked {
+    let own = Marked { chars: [], spans: [] }
+    for (text, look) in parts { own.add(text, look) }
+    let spans: Vec<Span> = []
+    mark_tag(own.chars, mut spans)
+    for i in 0..own.chars.len() {
+        let c = own.chars[i]
+        if c == '[' || c == ']' || c == '{' || c == '}' || c == '(' || c == ')' { spans.push(Span { from: i, to: i + 1, look: BOLD }) }
+    }
+    mark_words(own.chars, mut spans)
+    for s in own.spans { spans.push(s) }
+    Marked { chars: own.chars, spans }
+}
+
+/// From the first `<` to the last `>`: a name behind the bracket has a colour of its own.
+fn mark_tag(text: Vec<u32>, mut spans: Vec<Span>) {
+    let .Some(from) = text.find_index { c => c == '<' } else { return }
+    let to = text.len()
+    while to > from + 1 && text[to - 1] != '>' { to -= 1 }
+    if to == from + 1 { return }
+    let end = from + 1
+    while is_word(text[end]) || text[end] == '-' || text[end] == '.' || text[end] == ':' || text[end] == '|' { end += 1 }
+    spans.push(Span { from, to: from + 1, look: BOLD })
+    if end > from + 1 { spans.push(Span { from: from + 1, to: end, look: TAG }) }
+    if to - 1 > end { spans.push(Span { from: end, to: to - 1, look: INNER }) }
+    spans.push(Span { from: to - 1, to, look: BOLD })
+}
+
+/// Words before a bracket, numbers, and what stands in quotes.
+fn mark_words(text: Vec<u32>, mut spans: Vec<Span>) {
+    let i: u64 = 0
+    while i < text.len() {
+        let end = i
+        while end < text.len() && (is_word(text[end]) || text[end] == '.') { end += 1 }
+        if end < text.len() && text[end] == '(' {
+            if end > i { spans.push(Span { from: i, to: end, look: CALL }) }
+            i = end + 1
+            continue
+        }
+        let after_word = i > 0 && is_word(text[i - 1])
+        if !after_word && number_end(text, i) is .Some(to) {
+            spans.push(Span { from: i, to, look: NUMBER })
+            i = to
+            continue
+        }
+        if !after_word && quote_end(text, i) is .Some(to) {
+            spans.push(Span { from: i, to, look: QUOTED })
+            i = to
+            continue
+        }
+        i += 1
+    }
+}
+
+/// Letters of any script, digits and the underscore.
+fn is_word(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+fn is_edge(text: Vec<u32>, i: u64) -> bool { (i > 0 && is_word(text[i - 1])) != (i < text.len() && is_word(text[i])) }
+
+fn digits_end(text: Vec<u32>, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && is_digit(text[i]) { i += 1 }
+    i
+}
+
+/// The end of a number that begins here, with its sign, point and power of ten. It must not run into a word: of `0.1s` only `0.` counts.
+fn number_end(text: Vec<u32>, from: u64) -> Option<u64> {
+    let first = if text[from] == '-' { from + 1 } else { from }
+    let whole = digits_end(text, first)
+    if whole == first { return .None }
+    let point = if whole < text.len() && text[whole] == '.' { whole + 1 } else { whole }
+    let end = digits_end(text, point)
+    while end > first {
+        if end >= point && end < text.len() && text[end] == 'e' {
+            let mark = end + 1
+            if mark < text.len() && (text[mark] == '+' || text[mark] == '-') { mark += 1 }
+            let last = digits_end(text, mark)
+            for to in mark + 1..=last { if is_edge(text, to) { return .Some(to) } }
+        }
+        if is_edge(text, end) { return .Some(end) }
+        end -= 1
+    }
+    .None
+}
+
+/// The end of a text in quotes that begins here.
+fn quote_end(text: Vec<u32>, from: u64) -> Option<u64> {
+    let quote = text[from]
+    if (quote != '\'' && quote != '"') || (from > 0 && text[from - 1] == '\\') { return .None }
+    for i in from + 1..text.len() {
+        if text[i] == '\n' { break }
+        if text[i] == quote && text[i - 1] != '\\' { return .Some(i + 1) }
+    }
+    .None
+}

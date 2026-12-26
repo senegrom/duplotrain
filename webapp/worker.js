@@ -1,4 +1,4 @@
-/* The track engine: one WebAssembly module built from Blood, whose name build.py stamps. */
+/* The track engine: one WebAssembly module built from Blood, whose name scripts/site.mjs stamps. */
 "use strict";
 const ENGINE = "__ENGINE__", EVENTS = 32;  // EVENTS: search steps or train runs per tick
 const encoder = new TextEncoder(), decoder = new TextDecoder();

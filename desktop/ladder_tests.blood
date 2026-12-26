@@ -1,0 +1,173 @@
+namespace duplotrain
+
+fn end(piece: u64, port: u64) -> duplo.End { duplo.End { piece, port } }
+
+/// What becomes of a train that comes in by `start`. `tongues` are the ports that the switches point to.
+fn driven(all: duplo.Pieces, l: duplo.Layout, start: duplo.End, tongues: Vec<u64>) -> duplo.Run fails { duplo.Refused } {
+    let d = duplo.Drive.new(all, l)
+    let .Some(run) = d.run(all, start, if tongues.len() > 0 { tongues.clone() } else { d.default_tongues() }, 100000) else { fail duplo.Refused { text: "too long" } }
+    run
+}
+
+fn ladder_of(all: duplo.Pieces, l: duplo.Layout) -> (bool, bool, bool, bool) fails { duplo.Refused } {
+    let v = classify(l, all, MOST_RUNS)?
+    (v.locally, v.looping, v.completely, v.perfectly)
+}
+
+const OVAL: str = "S S L*6 S S L*6"
+/// A ring with a switch in it, one of whose branches leads nowhere.
+const RING_WITH_STUB: str = "switch.0.1 L*11"
+/// The teardrop from one switch and twelve curves whose tail hangs off the stem.
+const TEARDROP: str = "switch.0.1 L R*10 L"
+
+test "Drive.run goes round a circle for ever, one way" {
+    let all = duplo.Pieces.new()
+    let run = driven(all, closed(all, "L*12")?, end(0, 0), [])?
+    assert run.outcome == .Endless && run.cycle == .Some(0) && run.passes.len() == 12 && run.reversals == 0
+    assert run.visited(12).all { v => v }
+}
+
+test "Drive.run sets a switch when it comes from a branch" {
+    let all = duplo.Pieces.new()
+    let l = closed(all, TEARDROP)?
+    let tail = l.attach(all, duplo.STRAIGHT, 0, open_end(l, all))?
+    l = with_stone(l, tail, duplo.DIRECTION_STONE, .None)
+    // Out towards the tail's end the stone turns the train back. Then it comes from both branches in turn.
+    let run = driven(all, l, end(tail, 0), [])?
+    assert run.outcome == .Endless && run.reversals >= 2
+    let by: Vec<bool> = [false, false, false]
+    for i in run.cycle ?? 0..run.passes.len() { if run.passes[i].piece == 0 { by[run.passes[i].from] = true } }
+    assert by == [true, true, true]
+}
+
+test "Drive.run falls off a branch that leads nowhere" {
+    let all = duplo.Pieces.new()
+    let l = closed(all, RING_WITH_STUB)?
+    assert driven(all, l, end(0, 1), [])?.outcome == .Endless
+    assert driven(all, l, end(0, 0), [2])?.outcome == .Derailed
+    assert driven(all, l, end(0, 0), [1])?.outcome == .Endless
+    // Coming from the branch that the switch points to is nothing new, so the first lap is the one that repeats.
+    for piece in 0..12u64 {
+        let run = driven(all, l, end(piece, 1), [])?
+        assert run.outcome == .Endless && run.cycle == .Some(0) && run.passes.len() == 12
+    }
+}
+
+test "Drive.run ends at a bumper, and only when it is decided" {
+    let all = duplo.Pieces.new()
+    assert driven(all, laid(all, "S B")?, end(0, 0), [])?.outcome == .Buffered
+    let circle = closed(all, "L*12")?
+    let d = duplo.Drive.new(all, circle)
+    assert d.run(all, end(0, 0), [], 11).is_none()
+    if d.run(all, end(0, 0), [], 12) is .Some(run) { assert run.outcome == .Endless && run.passes.len() == 12 } else { assert false }
+}
+
+test "Drive.run stops at a stone that it meets on its way back" {
+    let all = duplo.Pieces.new()
+    let l = with_stone(closed(all, OVAL)?, 0, duplo.DIRECTION_STONE, .None)
+    for face in 0..2u64 {
+        let both = with_stone(l, 0, duplo.STOP_STONE, .Some(face))
+        assert driven(all, both, end(0, face), [])?.outcome == .Stopped
+        assert !classify(both, all, MOST_RUNS)?.looping
+    }
+}
+
+test "classify finds a plain circle completely but not perfectly looping" {
+    let all = duplo.Pieces.new()
+    assert ladder_of(all, closed(all, "L*12")?)? == (true, true, true, false)
+    assert ladder_of(all, with_stone(closed(all, OVAL)?, 0, duplo.DIRECTION_STONE, .None))? == (true, true, true, true)
+    let parked = with_stone(closed(all, OVAL)?, 0, duplo.STOP_STONE, .None)
+    assert ladder_of(all, parked)? == (false, false, false, false) && driven(all, parked, end(0, 0), [])?.outcome == .Stopped
+}
+
+test "classify finds what has an open end only locally looping" {
+    let all = duplo.Pieces.new()
+    assert ladder_of(all, closed(all, RING_WITH_STUB)?)? == (true, false, false, false)
+    let l = closed(all, TEARDROP)?
+    let tail = l.attach(all, duplo.STRAIGHT, 0, open_end(l, all))?
+    assert ladder_of(all, with_stone(l, tail, duplo.DIRECTION_STONE, .None))? == (true, false, false, false)
+}
+
+test "classify finds a teardrop perfect whose tail ends at a stone before a buffer" {
+    let all = duplo.Pieces.new()
+    let l = closed(all, TEARDROP)?
+    let tail = l.attach(all, duplo.STRAIGHT, 0, open_end(l, all))?
+    let _ = l.attach(all, duplo.BUFFER, 0, end(tail, 1))?
+    assert l.is_closed(all)
+    assert ladder_of(all, with_stone(l, tail, duplo.DIRECTION_STONE, .Some(1)))? == (true, true, true, true)
+    // In the middle of the straight the stone sends a train that sets off beside the buffer into it.
+    assert ladder_of(all, with_stone(l, tail, duplo.DIRECTION_STONE, .None))? == (true, false, false, false)
+}
+
+test "classify finds a shuttle between two guarded buffers perfect" {
+    let all = duplo.Pieces.new()
+    let l = laid(all, "buffer.1.0 S S S B")?
+    l = with_stone(with_stone(l, 1, duplo.DIRECTION_STONE, .Some(0)), 3, duplo.DIRECTION_STONE, .Some(1))
+    assert l.is_closed(all) && ladder_of(all, l)? == (true, true, true, true)
+    let run = driven(all, l, end(2, 0), [])?
+    assert run.outcome == .Endless && run.reversals >= 2
+}
+
+test "classify asks for both halves of a straight" {
+    let all = duplo.Pieces.new()
+    // Between a stone in the middle of the first straight and one at the face of the next, half of the first is never driven.
+    let l = with_stone(with_stone(closed(all, OVAL)?, 0, duplo.DIRECTION_STONE, .None), 1, duplo.DIRECTION_STONE, .Some(0))
+    assert ladder_of(all, l)? == (true, true, true, false)
+}
+
+test "classify names a run that breaks the first promise that does not hold" {
+    let all = duplo.Pieces.new()
+    // One way round the train stops at the stone. The other way it runs for ever, but never both ways: that is not told.
+    for face in 0..2u64 {
+        let v = classify(with_stone(closed(all, OVAL)?, 0, duplo.STOP_STONE, .Some(face)), all, MOST_RUNS)?
+        assert v.locally && !v.looping
+        if v.counterexample is .Some(f) { assert f.outcome == "stopped" && f.tongues.len() == 0 } else { assert false }
+    }
+    if classify(closed(all, "L*12")?, all, MOST_RUNS)?.counterexample is .Some(f) { assert f.start == end(0, 0) && f.outcome == "endless but some tile is never traversed both ways" } else { assert false }
+    if classify(closed(all, RING_WITH_STUB)?, all, MOST_RUNS)?.counterexample is .Some(f) { assert f.tongues == [(0, 2)] && f.outcome == "derailed" } else { assert false }
+    let star = guarded_star(all)?
+    let v = classify(star, all, MOST_RUNS)?
+    assert v.looping && !v.completely
+    if v.counterexample is .Some(f) { assert f.outcome == "endless but does not cover the whole track" } else { assert false }
+}
+
+/// Three arms on one switch, each with a straight, a stone at its far end and a buffer behind that.
+fn guarded_star(all: duplo.Pieces) -> duplo.Layout fails { duplo.Refused } {
+    let l = duplo.Layout.empty(all)
+    let _ = l.put(duplo.SWITCH, duplo.Pose.origin())
+    for port in 0..3u64 {
+        let arm = l.attach(all, duplo.STRAIGHT, 0, end(0, port))?
+        let _ = l.attach(all, duplo.BUFFER, 0, end(arm, 1))?
+        l = with_stone(l, arm, duplo.DIRECTION_STONE, .Some(1))
+    }
+    l
+}
+
+test "classify gives no verdict when it would take too many runs" {
+    let all = duplo.Pieces.new()
+    let l = duplo.Layout.empty(all)
+    for _ in 0..24u64 { let _ = l.put(duplo.SWITCH, duplo.Pose.origin()) }
+    assert refusal(try classify(l, all, MOST_RUNS)) == "classification needs 1,207,959,552 runs, exceeding --max-runs=100,000; increase --max-runs to classify this layout"
+    let one = laid(all, "switch.0.1")?
+    assert refusal(try classify(one, all, 5)) == "classification needs 6 runs, exceeding --max-runs=5; increase --max-runs to classify this layout"
+    let v = classify(one, all, 6)?
+    assert v.runs == 6 && !v.locally
+}
+
+test "classify makes no claim where no train can stand" {
+    let all = duplo.Pieces.new()
+    let v = classify(laid(all, "buffer.1.0 B")?, all, MOST_RUNS)?
+    assert v.runs == 0 && !v.locally && !v.looping && v.counterexample.is_none()
+    assert refusal(try classify(duplo.Layout.empty(all), all, MOST_RUNS)) == "nothing to classify"
+}
+
+test "classify starts no train at a bumper, also where a junction has one" {
+    let kit = kit_with("[{\"id\": \"stub\", \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 30}]}, {\"segments\": [{\"type\": \"straight\", \"run\": 64}]}], \"sealed_ports\": [2]}]")?
+    let v = classify(laid(kit.all, "stub.0.1 S")?, kit.all, MOST_RUNS)?
+    assert v.runs == 8  // two ends of the stub and two of the straight, for two ways to set the stub
+}
+
+test "in_threes puts commas into large numbers" {
+    let numbers: Vec<str> = ["7", "100", "1000", "123456", "1234567"]
+    assert [in_threes(n) for n in numbers] == ["7", "100", "1,000", "123,456", "1,234,567"]
+}

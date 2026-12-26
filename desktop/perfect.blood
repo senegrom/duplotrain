@@ -1,0 +1,121 @@
+/// Perfect track: wherever a train is put down, it runs for ever and sweeps all track, both ways. There are three ways to it: a
+/// loop with a stone that turns the train, two teardrops tail to tail, and track that ends at buffers with a stone before each.
+namespace duplotrain
+
+/// One find, in the words of the list: a ring, a dogbone or a network.
+pub struct Perfect { layout: duplo.Layout, how: str }
+
+/// `cuts` names the searches that a limit stopped, with the limit. `undecided` is how much track had too many switches to try.
+pub struct PerfectTrack { found: Vec<Perfect>, nodes: i64, cuts: Vec<(str, duplo.Stop)>, undecided: u64 }
+
+/// Perfect track from `box` with at most `stones` direction stones, each curve once. The limits are those of every one of the
+/// searches, but for the pieces: only networks need a limit for them.
+pub fn perfect_track(kit: duplo.Kit, box: Vec<(u64, i64)>, stones: u64, limits: NetworkLimits) -> PerfectTrack {
+    let out = PerfectTrack { found: [], nodes: 0, cuts: [], undecided: 0 }
+    let seen: Set<Form> = Set.new()
+    if stones > 0 {
+        // A loop goes in by one end of a piece and out by another, so one with a third end would leave that open.
+        let paired: Vec<(u64, i64)> = [b for b in box if joinable_ports(kit.all.list[b.0]) % 2 == 0]
+        let fewest: i64 = if limits.whole_box { count_of(box) } else { 4 }
+        let loops = out.hunt(kit, paired, "ring", duplo.Wish { fewest }, limits, { f => f.layout.is_closed(kit.all) })
+        for l in out.decided(try perfect_loops(kit.all, loops)) ?? [] { out.add(kit, mut seen, l, "ring") }
+    }
+    // Two straights for the bar of the dogbone, and half of the rest for each of its teardrops.
+    let half: Vec<(u64, i64)> = [(kind, (n + 1 - if kind == duplo.STRAIGHT { 2 } else { 0 }) / 2) for (kind, n) in box]
+    let teardrops = out.hunt(kit, half, "dogbone", duplo.Wish { reversing: true, plain: false, fewest: 4 }, limits, { f => if dogbone(kit.all, f) is .Some(l) { can_build(box, l, limits.whole_box) && !l.overlaps(kit.all, kit.shapes, 0) } else { false } })
+    for t in teardrops {
+        let .Some(l) = dogbone(kit.all, t) else { continue }
+        if out.decided(try classify(l, kit.all, MOST_RUNS)) is .Some(v) { if v.perfectly { out.add(kit, mut seen, l, "dogbone") } }
+    }
+    let networks = find_networks(kit, box, limits, { move l => out.decided(try perfect_network(kit.all, l, stones)) ?? .None })
+    out.nodes += networks.nodes
+    if networks.stop != .Exhausted { out.cuts.push(("network", networks.stop)) }
+    for l in networks.layouts { out.add(kit, mut seen, l, "network") }
+    out
+}
+
+fn joinable_ports(p: duplo.Piece) -> u64 {
+    let out: u64 = 0
+    for q in p.ports { if !q.sealed { out += 1 } }
+    out
+}
+
+fn count_of(box: Vec<(u64, i64)>) -> i64 {
+    let out: i64 = 0
+    for (_, n) in box { out += n }
+    out
+}
+
+/// Loops or teardrops that `accept` takes, as many as the limits say.
+fn PerfectTrack.hunt(mut p: PerfectTrack, kit: duplo.Kit, box: Vec<(u64, i64)>, how: str, wish: duplo.Wish, limits: NetworkLimits, accept: duplo.Found -> bool) -> Vec<duplo.Found> {
+    let search = duplo.Loops.new(kit, box, wish, duplo.Limits { nodes: limits.nodes, results: limits.results, pieces: MOST_PLACED })
+    while search.next(kit) is .Some(f) { if accept(f) { search.keep(move f) } }
+    p.nodes += search.search.nodes()
+    if search.stop != .Exhausted { p.cuts.push((how.clone(), search.stop)) }
+    search.ranked(kit)
+}
+
+fn PerfectTrack.decided<T: std.Clone>(mut p: PerfectTrack, verdict: Result<T, duplo.Refused>) -> Option<T> {
+    if verdict is .Ok(v) { return .Some(v.clone()) }
+    p.undecided += 1
+    .None
+}
+
+fn PerfectTrack.add(mut p: PerfectTrack, kit: duplo.Kit, mut seen: Set<Form>, l: duplo.Layout, how: str) {
+    if seen.insert(Curve.of(l, kit.all).form()) { p.found.push(Perfect { layout: l.clone(), how: how.clone() }) }
+}
+
+/// Whether the box has the pieces for a layout, and nothing more with `whole_box`.
+fn can_build(box: Vec<(u64, i64)>, l: duplo.Layout, whole_box: bool) -> bool {
+    if whole_box && count_of(box) != l.len().to_i64() { return false }
+    l.counts().all { u => (box.any { b => b.0 == u.0 && b.1 >= u.1.to_i64() }) }
+}
+
+// ---- where the direction stones go ----
+
+/// Loops that one direction stone makes perfect, each with its stone. Which straight carries it makes no difference, and of
+/// loops that are the same curve only the first is given.
+pub fn perfect_loops(all: duplo.Pieces, found: Vec<duplo.Found>) -> Vec<duplo.Layout> fails { duplo.Refused } {
+    let seen: Set<Form> = Set.new()
+    let out: Vec<duplo.Layout> = []
+    for f in found {
+        if f.gap != 0.0 || f.reversing || !f.layout.is_closed(all) { continue }
+        let .Some(straight) = f.layout.placed.find_index { p => p.kind == duplo.STRAIGHT } else { continue }
+        let form = Curve.of(f.layout, all).form()
+        if seen.contains(form) { continue }
+        let l = with_turning_stone(f.layout, straight, .None)
+        if !classify(l, all, MOST_RUNS)?.perfectly { continue }
+        seen.insert(form)
+        out.push(l)
+    }
+    out
+}
+
+fn with_turning_stone(l: duplo.Layout, piece: u64, port: Option<u64>) -> duplo.Layout {
+    let out = l.clone()
+    out.stones.push(duplo.Clip { piece, stone: duplo.DIRECTION_STONE, port })
+    out
+}
+
+/// A closed network with direction stones that make it perfect, if at most `stones` of them can. Every buffer needs one where its
+/// neighbour meets it, so that no train runs into the bumper; besides these none or one in the middle of a straight is tried.
+pub fn perfect_network(all: duplo.Pieces, l: duplo.Layout, stones: u64) -> Option<duplo.Layout> fails { duplo.Refused } {
+    let guarded = l.clone()
+    for i in 0..l.len() {
+        let ports = all.list[l.placed[i].kind].ports
+        if !(ports.any { p => p.sealed }) { continue }
+        let .Some(open) = ports.find_index { p => !p.sealed } else { return .None }
+        let .Some(e) = l.joined(duplo.End { piece: i, port: open }) else { return .None }
+        if l.placed[e.piece].kind != duplo.STRAIGHT { return .None }
+        guarded = with_turning_stone(guarded, e.piece, .Some(e.port))
+    }
+    if guarded.stones.len() > stones { return .None }
+    if classify(guarded, all, MOST_RUNS)?.perfectly { return .Some(guarded) }
+    if guarded.stones.len() == stones { return .None }
+    for i in 0..l.len() {
+        if l.placed[i].kind != duplo.STRAIGHT { continue }
+        let more = with_turning_stone(guarded, i, .None)
+        if classify(more, all, MOST_RUNS)?.perfectly { return .Some(more) }
+    }
+    .None
+}

@@ -1,0 +1,101 @@
+/// The command line, held against what click 8 answered.
+namespace duplotrain
+
+fn all_commands() -> Vec<Command> { commands(["straight", "curve", "level_crossing"]) }
+
+/// Everything a command was called with, or how the program ended.
+fn heard(args: [str]) -> str needs { std.sys.Fs } {
+    let call = try { read_call(all_commands(), args.to_vec(), 78)? } catch { Halt { code, text } => return "$code\n$text" }
+    let out = "${call.command.name} ${call.file}"
+    for (name, v) in call.values { out.push(" $name=${match v { .Whole(n) => n.to_str(), .Length(x) => duplo.float_text(x), .Words(w) => w.clone() }}") }
+    for name in call.switches { out.push(" $name") }
+    out
+}
+
+/// The message for wrong use of `solve`.
+fn no_solve(text: str) -> str { "2\nUsage: duplotrain solve [OPTIONS]\nTry 'duplotrain solve --help' for help.\n\nError: $text\n" }
+
+test "options with their values, in every way to write them" {
+    provide { std.sys.MemFs } {
+        assert heard(["solve", "--curve", "12", "--level-crossing=1", "-oout", "--set", "1", "--set=2"]) == "solve  --curve=12 --level-crossing=1 --out=out --set=1 --set=2"
+        assert heard(["solve", "-o=x", "--curve", "1", "--curve", "+1_0", "--slop", " .5"]) == "solve  --out==x --curve=10 --slop=0.5"
+        assert heard(["solve", "--no-reversing", "--use-all", "--reversing"]) == "solve  --reversing --use-all"
+    }
+}
+
+test "a file must be there, and the rest of the words is too much" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("a.json", [])?
+        std.sys.Fs.write("-b", [])?
+        std.sys.Fs.make_dir_all("dir")?
+        assert heard(["check", "a.json", "--slop", "5"]) == "check a.json --slop=5.0"
+        assert heard(["check", "--", "-b"]) == "check -b"
+        let start = "2\nUsage: duplotrain check [OPTIONS] LAYOUT_FILE\nTry 'duplotrain check --help' for help.\n\nError: "
+        assert heard(["check"]) == "${start}Missing argument 'LAYOUT_FILE'.\n"
+        assert heard(["check", "it's"]) == "${start}Invalid value for 'LAYOUT_FILE': File \"it's\" does not exist.\n"
+        assert heard(["check", "dir"]) == "${start}Invalid value for 'LAYOUT_FILE': File 'dir' is a directory.\n"
+        assert heard(["check", "a.json", "x", "y"]) == "${start}Got unexpected extra arguments (x y)\n"
+        assert heard(["solve", "-o", "a.json"]) == no_solve("Invalid value for '-o' / '--out': Directory 'a.json' is a file.")
+    }
+}
+
+test "values that an option does not take" {
+    provide { std.sys.MemFs } {
+        assert heard(["solve", "--curve", "x"]) == no_solve("Invalid value for '--curve': 'x' is not a valid integer range.")
+        assert heard(["solve", "--curve", "-1"]) == no_solve("Invalid value for '--curve': -1 is not in the range 0<=x<=10000.")
+        assert heard(["solve", "--max-results", "0"]) == no_solve("Invalid value for '--max-results': 0 is not in the range x>=1.")
+        assert heard(["solve", "--slop", "-1"]) == no_solve("Invalid value for '--slop': -1.0 is not in the range x>=0.")
+        for word in ["nan", "inf"] { assert heard(["solve", "--slop", word.clone()]) == no_solve("Invalid value for '--slop': must be finite") }
+        assert heard(["solve", "--curve"]) == "2\nError: Option '--curve' requires an argument.\n"
+        assert heard(["solve", "--use-all=1"]) == "2\nError: Option '--use-all' does not take a value.\n"
+    }
+}
+
+test "names that nobody knows, with those that may have been meant" {
+    provide { std.sys.MemFs } {
+        assert heard(["solve", "--curv", "1"]) == no_solve("No such option '--curv'. Did you mean '--curve'?")
+        assert heard(["solve", "--max-node"]) == no_solve("No such option '--max-node'. (Did you mean one of: '--max-nodes', '--max-pieces', '--max-results'?)")
+        assert heard(["solve", "-xo"]) == no_solve("No such option '-x'.")
+        let start = "2\nUsage: duplotrain [OPTIONS] COMMAND [ARGS]...\nTry 'duplotrain --help' for help.\n\nError: "
+        assert heard(["sove"]) == "${start}No such command 'sove'. Did you mean 'solve'?\n"
+        assert heard(["--"]) == "${start}Missing command.\n"
+        assert heard(["-h"]) == "${start}No such option '-h'.\n"
+    }
+}
+
+test "help goes before anything else that is wrong with the values" {
+    provide { std.sys.MemFs } {
+        assert heard(["--version", "nonsense"]).starts_with("0\nduplotrain, version ")
+        assert heard(["render", "--catalog", "gone.json", "--help"]) == """
+            0
+            Usage: duplotrain render [OPTIONS] LAYOUT_FILE
+
+              Render a saved layout JSON to an image.
+
+            Options:
+              --catalog FILE  Extra piece-catalogue JSON, overriding built-ins by id.
+              -o, --out FILE
+              --help          Show this message and exit.
+
+            """
+        assert heard([]).starts_with("2\nUsage: duplotrain [OPTIONS] COMMAND [ARGS]...\n\n  Model DUPLO")
+    }
+}
+
+test "help fits narrow terminals: words are broken at hyphens, and long names have a line of their own" {
+    let page = [c.page(50) for c in all_commands() if c.name == "solve"][0].clone()
+    assert page.contains("""
+          --reversing / --no-reversing    Also propose
+                                          reversing loops:
+                                          stem-tailed
+        """)
+    for line in page.lines() { assert line.len() <= 50 }
+    assert std.text.join(wrapped("built-ins by id, off-ramp", 11), "|") == "built-ins|by id, off-|ramp"
+}
+
+test "whole numbers and floats as Python reads them" {
+    let whole: [(str, str); 8] = [("007", "7"), (" -5 ", "-5"), ("1_000", "1000"), ("1__0", "-"), ("_1", "-"), ("", "-"), ("1.0", "-"), ("99999999999999999999", "99999999999999999999")]
+    for (text, value) in whole { assert (if whole_number(text) is .Some(n) { n.to_str() } else { "-" }) == value }
+    let floats: [(str, str); 9] = [("5.", "5.0"), (".5", "0.5"), ("-1e3", "-1000.0"), ("1_0.2_5", "10.25"), (".", "-"), ("--3", "-"), ("1e", "-"), ("1e999", "inf"), ("Infinity", "inf")]
+    for (text, value) in floats { assert (if float_number(text) is .Some(x) { duplo.float_text(x) } else { "-" }) == value }
+}

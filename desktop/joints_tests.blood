@@ -1,0 +1,49 @@
+/// A joint that a file names is no proof that two connectors meet.
+namespace duplotrain
+
+/// A ring of twelve curves whose first piece lies elsewhere.
+fn ring_with(all: duplo.Pieces, first: duplo.Place) -> duplo.Layout fails { duplo.Refused } {
+    let l = closed(all, "L*12")?
+    l.placed[0].at = duplo.Pose.of(first.clone())
+    l
+}
+
+fn by(x: str, z: i64, heading: i64) -> duplo.Place { duplo.Place { x: duplo.Alg.fraction(part_of(x)), z: duplo.Alg.whole(z), heading, ..duplo.ORIGIN.exact() } }
+
+test "Layout.joint_issues tells what is wrong with a joint" {
+    let all = duplo.Pieces.new()
+    assert closed(all, "L*12")?.joint_issues(all).len() == 0
+    let alone = laid(all, "S")?
+    alone.join(all, end(0, 0), end(0, 1), true)?
+    assert alone.is_closed(all) && alone.joint_issues(all).len() == 1 && alone.joint_issues(all)[0].gap == 128.0
+    let wanted: Vec<(duplo.Place, str)> = [(by("1", 0, 0), "planar gap"), (by("0", 1, 0), "elevation mismatch"), (by("0", 0, 1), "heading mismatch"), (by("1/1000000000000", 0, 0), "planar gap")]
+    for (place, problem) in wanted {
+        let issues = ring_with(all, place)?.joint_issues(all)
+        assert issues.len() == 2 && issues[0].problems.contains(problem)
+    }
+    let forced = ring_with(all, by("1", 0, 0))?.joint_issues(all)
+    assert forced[0].gap + forced[1].gap == 2.0 && forced.all { i => i.is_play() }
+}
+
+test "Layout.joint_issues are the same after a layout has been saved and read, and so are its stones" {
+    let all = duplo.Pieces.new()
+    let l = ring_with(all, by("1/3", 2, 1))?
+    let straight = l.put(duplo.STRAIGHT, spot(900, 0, 0, 3))
+    l = with_stone(with_stone(l, straight, duplo.DIRECTION_STONE, .Some(1)), straight, duplo.STOP_STONE, .None)
+    let read = duplo.Layout.from_json(all, l.to_json(all))?
+    assert read.links() == l.links() && read.stones == l.stones
+    let before = l.joint_issues(all)
+    let after = read.joint_issues(all)
+    for i in 0..before.len() { assert after[i].gap == before[i].gap && after[i].height == before[i].height && after[i].turn == before[i].turn && after[i].problems == before[i].problems }
+}
+
+test "Layout.is_closed takes a bumper for no open end, and plates for no joint" {
+    let all = duplo.Pieces.new()
+    let l = laid(all, "buffer.1.0 S B")?
+    assert l.is_closed(all) && l.joint_issues(all).len() == 0
+    assert !duplo.Layout.empty(all).is_closed(all) && !laid(all, "S")?.is_closed(all)
+    let plates = laid(all, "X")?
+    let second = plates.put(duplo.LEVEL_CROSSING, plates.pose_of(all, end(0, 1)).frame_at(duplo.Pose.origin().reversed()))
+    plates.connect(end(0, 1), end(second, 0))
+    assert plates.joint_issues(all)[0].problems == ["overlapping connector plates"]
+}

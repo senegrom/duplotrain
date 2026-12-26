@@ -104,7 +104,8 @@ def test_workflows_use_read_only_tokens_and_immutable_actions():
         assert "pull_request_target" not in workflow and "workflow_run" not in workflow, path
         actions = re.findall(r"uses:\s*([^\s]+)", workflow)
         assert actions, path
-        assert all(re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", action)
+        # An action of this repository comes with the checkout, whatever commit that is.
+        assert all(re.fullmatch(r"\./\.github/actions/[\w-]+|[\w.-]+/[\w./-]+@[0-9a-f]{40}", action)
                    for action in actions), path
         assert workflow.count("persist-credentials: false") == sum(
             action.startswith("actions/checkout@") for action in actions

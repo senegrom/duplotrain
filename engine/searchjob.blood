@@ -142,7 +142,7 @@ fn SearchJob.accept(mut j: SearchJob, kit: Kit, move offer: Offer) {
 
 fn SearchJob.saveable(j: SearchJob, kit: Kit, layout: Layout) -> bool {
     if layout.len() > MOST_PLACED { return false }
-    let new = Layout.empty()
+    let new = Layout.empty(kit.all)
     for i in j.base.len()..layout.len() { let _ = new.put(layout.placed[i].kind, layout.placed[i].at.clone()) }
     let file = new.to_json(kit.all)
     let good = try {
@@ -373,9 +373,9 @@ pub fn height_gap_reason(kit: Kit, base: Layout, grow: End, close: End, stock: V
     if height <= 0.000000001 { return .None }
     let lift = Sum.new()
     for (kind, n) in placeable(kit, stock, base, base.open_ends(kit.all)) {
-        let most: i64 = 0
-        for m in kit.moves[kind] { most = std.num.max(most, m.step.z.abs()) }
-        lift.add(most.to_f64() / 20.0 * n.to_f64())
+        let most = 0.0
+        for m in kit.about[kind].moves { most = std.num.max(most, m.step.height().to_f64().abs()) }
+        lift.add(most * n.to_f64())
     }
     let climb = lift.get()
     if height <= climb + 0.000001 { return .None }

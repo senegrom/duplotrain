@@ -1,0 +1,112 @@
+/// A picture as the list of what is painted, first things first.
+///
+/// Places and lengths are points, 1/72 inch. x goes to the right and y upwards from the lower left corner of the field. Colours are 0xRRGGBB.
+namespace duplotrain
+
+@derive(Copy)
+pub struct Dot { x: f64, y: f64 }
+
+/// From one measure to another: the place `from` comes to `to`, and `x` and `y` are the scales.
+@derive(Copy)
+pub struct Zoom { from: Dot, to: Dot, x: f64, y: f64 }
+
+pub fn Zoom.of(z: Zoom, d: Dot) -> Dot { Dot { x: z.to.x + (d.x - z.from.x) * z.x, y: z.to.y + (d.y - z.from.y) * z.y } }
+
+pub fn Zoom.all(z: Zoom, dots: Vec<Dot>) -> Vec<Dot> { [z.of(d) for d in dots] }
+
+pub fn distance_between(a: Dot, b: Dot) -> f64 { duplo.hypot(b.x - a.x, b.y - a.y) }
+
+/// The direction from `a` to `b` as a step of length 1, or none at all between two equal places.
+pub fn towards(a: Dot, b: Dot) -> Dot {
+    let long = distance_between(a, b)
+    if long == 0.0 { Dot { x: 0.0, y: 0.0 } } else { Dot { x: (b.x - a.x) / long, y: (b.y - a.y) / long } }
+}
+
+/// The place that lies `along` ahead of `from` and `left` to its left, for somebody who looks in direction `d`.
+pub fn Dot.beside(d: Dot, from: Dot, along: f64, left: f64) -> Dot { Dot { x: from.x + d.x * along - d.y * left, y: from.y + d.y * along + d.x * left } }
+
+/// How a line ends: at its last point, or half its width after it.
+@derive(Copy, Eq)
+pub enum Cap { Butt, Square }
+
+/// The bends of a line are round, or `sharp`.
+@derive(Copy)
+pub struct Pen { colour: u32, width: f64, cap: Cap = .Butt, sharp: bool = false }
+
+pub enum Mark {
+    /// A closed shape with a line round it.
+    Shape { corners: Vec<Dot>, fill: u32, edge: Pen }
+    /// A shape without a line. It may lie next to another one, and no gap shows between them.
+    Patch { corners: Vec<Dot>, fill: u32 }
+    Line { points: Vec<Dot>, pen: Pen }
+    Disc { middle: Dot, radius: f64, fill: u32, edge: Pen }
+    Arrow { from: Dot, to: Dot, colour: u32 }
+    /// `at` is the place where the writing begins, on the line that the letters stand on.
+    Words { at: Dot, text: str, size: f64, colour: u32 }
+}
+
+/// Whether what reaches over the edge of the field is cut off there.
+pub fn Mark.is_inside(m: Mark) -> bool { !(m is .Arrow { .. } | .Words { .. }) }
+
+/// The colour of the field. The page is white.
+pub const GROUND: u32 = 0xf4f2ee
+
+/// The field is the ground that the layout lies on, the page all of the picture.
+pub struct Picture { page: duplo.Rect, field: duplo.Rect, marks: Vec<Mark> }
+
+/// How an arrow keeps clear of its ends, and the measures of its head.
+const ARROW_GAP: f64 = 2.0
+const ARROW_LONG: f64 = 4.0
+const ARROW_HALF: f64 = 2.0
+const ARROW_LINE: f64 = 1.2
+
+/// The corners of the arrow's head, and the line up to its tip. Head and line are drawn with the same pen. An arrow without any length has no head.
+pub fn arrow_parts(from: Dot, to: Dot) -> (Vec<Dot>, Vec<Dot>) {
+    let long = distance_between(from, to)
+    if long == 0.0 { return ([], [from, to]) }
+    // A short arrow has no room for the gaps.
+    let start = if long > ARROW_GAP { ARROW_GAP } else { 0.0 }
+    let end = if long - start > ARROW_GAP { long - ARROW_GAP } else { long }
+    // The tip lies back by as much as the pen reaches over it.
+    let tip = end - ARROW_LINE / 2.0 * duplo.hypot(ARROW_LONG, ARROW_HALF) / ARROW_HALF
+    let d = towards(from, to)
+    let head: Vec<Dot> = [d.beside(from, tip - ARROW_LONG, ARROW_HALF), d.beside(from, tip, 0.0), d.beside(from, tip - ARROW_LONG, -ARROW_HALF)]
+    (move head, [d.beside(from, start, 0.0), d.beside(from, tip, 0.0)])
+}
+
+// ---- files ----
+
+/// Writes a picture in the format that the name ends with. A name without an ending gets `.png`.
+pub fn write_picture(p: Picture, path: str) needs { std.sys.Fs } fails { duplo.Refused } {
+    let ending = std.text.lower(std.path.extension_in(std.path.host_flavor(), path) ?? "")
+    let bytes = match ending {
+        "" | "png" => png_file(p)?
+        "svg" => svg_file(p)
+        "pdf" => pdf_file(p)
+        _ => fail duplo.Refused { text: "Format ${duplo.quoted(ending)} is not supported (supported formats: pdf, png, svg)" }
+    }
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '.' { end -= 1 }
+    let name = if ending.is_empty() { "${path[..end]}.png" } else { path.clone() }
+    try { save(name, bytes)? } catch { std.sys.IoError { kind, .. } => fail duplo.Refused { text: kind.message() } }
+}
+
+/// Writes into the file that is there, or a new one. The library's own `write` puts a new file in the place of the old one, even if that is protected.
+fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    let written = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e }
+}
+
+/// The width of a line round a patch in its own colour, for files whose viewers would show a gap between two patches.
+const HAIRLINE: f64 = 0.3
+
+fn corners_of(r: duplo.Rect) -> Vec<Dot> { [Dot { x: r.left, y: r.low }, Dot { x: r.right, y: r.low }, Dot { x: r.right, y: r.high }, Dot { x: r.left, y: r.high }] }
+
+/// A number with up to 3 decimals.
+fn short(x: f64) -> str {
+    let text = ""
+    std.text.push_f64_trimmed(mut text, x, 3)
+    text
+}

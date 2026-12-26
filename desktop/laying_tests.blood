@@ -1,0 +1,96 @@
+/// Layouts for the tests, laid from a few letters.
+namespace duplotrain
+
+/// S is a straight and X a level crossing, L and R a curve to the left and to the right, U and D a ramp up and down, A and V an
+/// arch up and down, B a buffer. Every other piece is written with its two ports, as `switch.0.2`. `L*6` is six curves.
+fn way_of(all: duplo.Pieces, word: str) -> duplo.Leg {
+    match word {
+        "S" => .Lay { kind: duplo.STRAIGHT, entry: 0, exit: 1 }
+        "X" => .Lay { kind: duplo.LEVEL_CROSSING, entry: 0, exit: 1 }
+        "L" => .Lay { kind: duplo.CURVE, entry: 0, exit: 1 }
+        "R" => .Lay { kind: duplo.CURVE, entry: 1, exit: 0 }
+        "U" => .Lay { kind: duplo.RAMP, entry: 0, exit: 1 }
+        "D" => .Lay { kind: duplo.RAMP, entry: 1, exit: 0 }
+        "A" => .Lay { kind: duplo.SPAN, entry: 0, exit: 1 }
+        "V" => .Lay { kind: duplo.SPAN, entry: 1, exit: 0 }
+        "B" => .Lay { kind: duplo.BUFFER, entry: 0, exit: 1 }
+        _ => {
+            let parts = word.split(".")
+            .Lay { kind: all.find(parts[0]) ?? 0, entry: std.num.parse_u64(parts[1]) ?? 0, exit: std.num.parse_u64(parts[2]) ?? 0 }
+        }
+    }
+}
+
+fn legs_of(all: duplo.Pieces, words: str) -> Vec<duplo.Leg> {
+    let out: Vec<duplo.Leg> = []
+    for word in words.split(" ") {
+        let parts = word.split("*")
+        let times = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 1 }
+        for _ in 0..times { out.push(way_of(all, parts[0])) }
+    }
+    out
+}
+
+/// One piece after the other, from `start` on.
+fn laid_from(all: duplo.Pieces, words: str, start: duplo.Pose) -> duplo.Layout fails { duplo.Refused } {
+    let l = duplo.Layout.empty(all)
+    let at = duplo.End { piece: 0, port: 0 }
+    for leg in legs_of(all, words) {
+        let .Lay { kind, entry, exit } = leg else { continue }
+        let piece = if l.len() == 0 { l.put(kind, start.frame_at(all.list[kind].ports[entry].at)) } else { l.attach(all, kind, entry, at)? }
+        at = duplo.End { piece, port: exit }
+    }
+    l
+}
+
+fn laid(all: duplo.Pieces, words: str) -> duplo.Layout fails { duplo.Refused } { laid_from(all, words, duplo.Pose.origin())? }
+
+/// The same with all ends joined that meet.
+fn closed(all: duplo.Pieces, words: str) -> duplo.Layout fails { duplo.Refused } {
+    let l = laid(all, words)?
+    for (a, b) in l.joinable_pairs(all) { l.join(all, a, b, false)? }
+    l
+}
+
+/// With a stone in the middle of a piece, or at one of its ports.
+fn with_stone(l: duplo.Layout, piece: u64, stone: u64, port: Option<u64>) -> duplo.Layout {
+    let out = l.clone()
+    out.stones.push(duplo.Clip { piece, stone, port })
+    out
+}
+
+fn spot(x: i64, y: i64, z: i64, heading: i64) -> duplo.Pose { duplo.Pose.of(duplo.Place { x: duplo.Alg.whole(x), y: duplo.Alg.whole(y), z: duplo.Alg.whole(z), heading }) }
+
+/// The end that is open, for layouts with one.
+fn open_end(l: duplo.Layout, all: duplo.Pieces) -> duplo.End { l.open_ends(all)[0] }
+
+/// The whole layout turned by steps of 15 degrees about the origin, and moved.
+fn moved(l: duplo.Layout, turn: i64, by: duplo.Place) -> duplo.Layout {
+    let out = l.clone()
+    for i in 0..out.placed.len() {
+        let p = l.placed[i].at.exact()
+        let (x, y) = duplo.turned(p.x, p.y, turn)
+        out.placed[i].at = duplo.Pose.of(duplo.Place { x: x.add(by.x), y: y.add(by.y), z: p.z.add(by.z), heading: duplo.floor_rem(p.heading + turn, 24) })
+    }
+    out
+}
+
+/// The words "a piece" and so on that a refusal says.
+fn refusal<T>(r: Result<T, duplo.Refused>) -> str { if r is .Err(e) { e.text.clone() } else { "" } }
+
+fn about_equal(x: f64, y: f64) -> bool { (x - y).abs() < 0.000001 }
+
+/// The pieces of the box and those that a catalogue file describes.
+fn kit_with(specs: str) -> duplo.Kit fails { duplo.Refused } {
+    let c = duplo.Catalogue.new()
+    c.add("test.json", duplo.Json.read(specs)?)?
+    let all = c.pieces()?
+    let every: Vec<u64> = [i for i in 0..all.list.len()]
+    duplo.Kit.of(move all, every)
+}
+
+/// What a search says that has found this.
+fn found(l: duplo.Layout, gap: f64) -> duplo.Found { duplo.Found { layout: l.clone(), legs: [], gap, reversing: false, marks: [] } }
+
+/// A teardrop as a search finds it: the last of its pieces is joined to an open port of an earlier one.
+fn teardrop(all: duplo.Pieces, words: str) -> duplo.Found fails { duplo.Refused } { duplo.Found { layout: closed(all, words)?, legs: legs_of(all, words), gap: 0.0, reversing: true, marks: [] } }

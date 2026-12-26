@@ -1,0 +1,104 @@
+/// Pictures are still those of the Python program that this one has replaced. It drew them with the library matplotlib, and tests/data/pictures.json.gz keeps what that
+/// painted: for every layout all marks in their order, with places in points, and some cuts out of the finished pictures. `most` tells how far the colours of ours may
+/// be from a cut on average: letters lie a pixel higher here.
+namespace duplotrain
+
+fn recorded() -> Vec<duplo.Json> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.compress.gzip.Error, duplo.Refused } {
+    let packed: Vec<u8> = []
+    for folder in ["tests/data", "../tests/data"] { if std.sys.Fs.exists("$folder/pictures.json.gz")? { packed = std.sys.Fs.read("$folder/pictures.json.gz")? } }
+    let text = std.text.from_utf8_slice(std.compress.gzip.decompress(packed, 1 << 26)?)?
+    if duplo.Json.read(text)? is .List(pictures) { pictures.clone() } else { [] }
+}
+
+fn text_at(j: duplo.Json, key: str) -> Option<str> { if j.get(key) is .Some(v) && v is .Text(s) { .Some(s.clone()) } else { .None } }
+
+fn list_at(j: duplo.Json, key: str) -> Vec<duplo.Json> { if j.get(key) is .Some(v) && v is .List(items) { items.clone() } else { [] } }
+
+fn whole_at(j: duplo.Json, key: str) -> Vec<i64> { [v.whole() ?? -1 for v in list_at(j, key)] }
+
+/// A mark as it is written down: what it is and its colours and sizes, and its places.
+fn told_as(m: Mark) -> (str, Vec<Dot>) {
+    match m {
+        .Shape { corners, fill, edge } => ("deck ${hex(fill)} ${hex(edge.colour)} ${edge.width}", corners.clone())
+        .Patch { corners, fill } => ("bare ${hex(fill)}", corners.clone())
+        .Line { points, pen } => ("line ${hex(pen.colour)} ${pen.width} ${if pen.cap == .Square { "projecting" } else { "butt" }}", points.clone())
+        .Disc { middle, radius, fill, edge } => ("disc ${hex(fill)} $radius ${hex(edge.colour)} ${edge.width}", [middle])
+        .Arrow { from, to, colour } => ("arrow ${hex(colour)} $ARROW_LINE", [from, to])
+        .Words { at, text, size, colour } => ("words ${hex(colour)} $size $text", [Dot { x: at.x + text_width(text, size) / 2.0, y: at.y }])
+    }
+}
+
+/// The same from a line of the file. Places are pairs with a comma; the one of a text comes before it.
+fn read_mark(line: str) -> (str, Vec<Dot>) {
+    let rest: Vec<str> = []
+    let dots: Vec<Dot> = []
+    for word in line.split(" ") {
+        let pair = word.split(",")
+        let place: Option<f64> = if pair.len() == 2 && !(line.starts_with("words ") && dots.len() == 1) { (try std.num.parse_f64(pair[0])).ok() } else { .None }
+        if place is .Some(x) { dots.push(Dot { x, y: std.num.parse_f64(pair[1]) ?? -999.0 }) } else { rest.push(word.clone()) }
+    }
+    (std.text.join(rest, " "), dots)
+}
+
+@timeout(secs: 120)
+test "every mark of the recorded pictures is painted as it was" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let kit = duplo.Kit.new()
+        let count = 0u64
+        let wrong = 0u64
+        for picture in recorded()? {
+            let name = text_at(picture, "name") ?? ""
+            let .Some(layout) = picture.get("layout") else { continue }
+            let p = draw_layout(kit, duplo.Layout.from_json(kit.all, layout)?, text_at(picture, "title"))?
+            let marks: Vec<(str, Vec<Dot>)> = [("field", [Dot { x: p.field.right, y: p.field.high }])]
+            for m in p.marks { marks.push(told_as(m)) }
+            let lines = list_at(picture, "marks")
+            assert "$name: ${marks.len()} marks" == "$name: ${lines.len()} marks"
+            for i in 0..lines.len() {
+                let .Text(line) = lines[i] else { continue }
+                let (what, dots) = read_mark(line)
+                let mine = marks[i]
+                let same = what == mine.0 && dots.len() == mine.1.len()
+                if same { for k in 0..dots.len() { same = same && (dots[k].x - mine.1[k].x).abs() < 0.0011 && (dots[k].y - mine.1[k].y).abs() < 0.0011 } }
+                count += 1
+                if !same {
+                    wrong += 1
+                    if wrong < 6 { std.sys.Stdio.eprintln("$name, mark $i: ${mine.0} with ${mine.1.len()} places, not $line") }
+                }
+            }
+        }
+        assert wrong == 0 && count > 1000
+    }
+}
+
+@timeout(secs: 120)
+test "the finished pictures look as they did" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let kit = duplo.Kit.new()
+        let cuts = 0u64
+        for picture in recorded()? {
+            let size = whole_at(picture, "size")
+            let .Some(layout) = picture.get("layout") else { continue }
+            if size.len() == 0 { continue }
+            let p = draw_layout(kit, duplo.Layout.from_json(kit.all, layout)?, text_at(picture, "title"))?
+            let c = painted(p, ((p.page.right - p.page.left) * FINE).to_i64(), ((p.page.high - p.page.low) * FINE).to_i64())
+            assert (c.wide - size[0]).abs() <= 1 && (c.high - size[1]).abs() <= 1
+            for cut in list_at(picture, "cuts") {
+                let at = whole_at(cut, "at")  // the lower left corner of the cut, from that of the picture, and its size
+                let rgb = std.enc.base64_decode_vec(std.bytes.of_str(text_at(cut, "rgb") ?? ""), .Standard)?
+                let most = if cut.get("most") is .Some(v) && v is .Float(x) { x } else { 0.0 }
+                assert rgb.len().to_i64() == 3 * at[2] * at[3]
+                let off: i64 = 0
+                for y in 0..at[3] {
+                    let from = 3 * ((c.high - at[1] - at[3] + y) * c.wide + at[0])
+                    for i in 0..3 * at[2] { off += (c.rgb[(from + i).to_u64()].to_i64() - rgb[(3 * at[2] * y + i).to_u64()].to_i64()).abs() }
+                }
+                let mean = off.to_f64() / rgb.len().to_f64()
+                if mean > most { std.sys.Stdio.eprintln("${text_at(picture, "name") ?? ""}, cut at ${at[0]} ${at[1]}: the colours differ by $mean, not at most $most") }
+                assert mean <= most
+                cuts += 1
+            }
+        }
+        assert cuts >= 6
+    }
+}

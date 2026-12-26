@@ -1,0 +1,297 @@
+/// Closed networks: track of which every end is joined to another or is the bumper of a buffer. Unlike a loop, which is one walk
+/// round, a network may use all branches of its switches.
+///
+/// The search always goes on at the first open end: it joins it to another that lies there already, or lays a piece. Every
+/// network can be built in this order. Each kind of piece gets one turn to be the first piece, and is not used in the turns
+/// after its own, for by then all that contains it has been found.
+namespace duplotrain
+
+/// Between `least` and `most` pieces; with `whole_box` every piece must be used.
+@derive(Copy)
+pub struct NetworkLimits { least: i64 = 2, most: i64 = 18, results: u64 = 200, nodes: i64 = 2000000, whole_box: bool = false }
+
+const MOST_PLACED: i64 = 400  // whatever the limits say
+
+pub struct FoundNetworks {
+    layouts: Vec<duplo.Layout>
+    nodes: i64  // steps of the search
+    dead_ends: i64  // those of them after which the tables knew that no network could follow
+    stop: duplo.Stop  // whether a limit kept it from finding everything
+}
+
+/// All closed networks that can be built from `box`, each curve once. `accept` may change a layout or refuse it; then another
+/// with the same curve may still be taken.
+pub fn find_networks(kit: duplo.Kit, box: Vec<(u64, i64)>, limits: NetworkLimits, accept: (move duplo.Layout) -> Option<duplo.Layout>) -> FoundNetworks {
+    // On the grid if all pieces are made for it, else with exact numbers, which is slow.
+    let fast = Networks.new<duplo.Spot, duplo.Reach<duplo.Spot, duplo.Spot, duplo.Span>>(kit, box, limits, { at => duplo.grid_place(at) }, { moves, origin => duplo.Reach.new<duplo.Spot, duplo.Spot, duplo.Span>(duplo.on_grid(moves), duplo.grid_zeros(), origin, 0.0, limits.nodes, []) })
+    if fast is .Some(s) { return s.run(kit, accept) }
+    let slow = Networks.new<duplo.Place, duplo.Reach<duplo.Place, duplo.Pose, duplo.WideSpan>>(kit, box, limits, { at => duplo.any_place(at) }, { moves, origin => duplo.Reach.new<duplo.Place, duplo.Pose, duplo.WideSpan>(moves, duplo.all_zeros(), origin, 0.0, limits.nodes, []) })
+    if slow is .Some(s) { return s.run(kit, accept) }
+    FoundNetworks { layouts: [], nodes: 0, dead_ends: 0, stop: .Exhausted }
+}
+
+/// The search. `P` is the kind of place it works with, and `T` the tables for it.
+struct Networks<P, T> {
+    limits: NetworkLimits
+    stock: Vec<u64>  // the kinds of pieces in the box, by the letters of their names
+    counts: Vec<i64>  // how many of each are left
+    total: i64  // all pieces of the box
+    usable: i64  // those that this turn may use
+    local: Vec<duplo.Local<P>>  // the pieces in places of this kind
+    ways: Vec<(u64, u64)>  // the different ways to join a piece to an end: its kind and its port
+    capping: Vec<u64>  // the kinds with a port that needs no neighbour
+    returns: Vec<(u64, P)>  // for each junction from where one of its ends could be met, if the walk goes on from another at `origin`
+    origin: P
+    tables: T
+    placed: Vec<(u64, P)>
+    joints: Vec<(duplo.End, duplo.End)>
+    field: duplo.Field
+    open: Map<duplo.End, P>
+    stack: Vec<Visit<P>>
+    turn: u64  // how many kinds have had their turn
+    seen: Set<Form>
+    out: FoundNetworks
+}
+
+/// A layout on the way to a network, with its first open end and what has been tried there.
+struct Visit<P> {
+    came_by: Step<P>
+    used: i64  // pieces
+    entered: bool = false
+    end: duplo.End
+    at: P
+    others: Vec<(duplo.End, P)> = []  // the ends it can be joined to, and
+    ways: u64 = 0  // how many of the ways to lay a piece are left
+}
+
+/// What led there.
+enum Step<P> { First, Laid, Joined { other: duplo.End, at: P } }
+
+/// Nothing if `convert` cannot make a place in one of the pieces such as this search works with. `prepare` makes the tables from the moves of all pieces.
+fn Networks.new<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(kit: duplo.Kit, box: Vec<(u64, i64)>, limits: NetworkLimits, convert: duplo.Pose -> Option<P>, prepare: (Vec<duplo.Pose>, P) -> T) -> Option<Networks<P, T>> {
+    let .Some(origin) = convert(duplo.Pose.origin()) else { return .None }
+    let counts: Vec<i64> = Vec.filled(kit.all.list.len(), 0)
+    let total: i64 = 0
+    for (kind, n) in box {
+        counts[kind] += n
+        total += n
+    }
+    let stock: Vec<u64> = [k for k in kit.order if counts[k] > 0]
+    let local: Vec<duplo.Local<P>> = []
+    for _ in counts { local.push(duplo.Local { steps: [], frames: [], ports: [] }) }
+    let moves: Vec<duplo.Pose> = []
+    let ways: Vec<(u64, u64)> = []
+    let capping: Vec<u64> = []
+    let returns: Vec<(u64, P)> = []
+    for kind in stock {
+        let piece = kit.all.list[kind]
+        let about = kit.about[kind]
+        for entry in about.entries { ways.push((kind, entry)) }
+        for f in about.frames {
+            let .Some(frame) = convert(f) else { return .None }
+            local[kind].frames.push(frame)
+        }
+        let caps = false
+        for port in 0..piece.ports.len() {
+            let .Some(at) = convert(piece.ports[port].at) else { return .None }
+            local[kind].ports.push(at)
+            caps = caps || piece.ports[port].sealed || piece.exits(port).len() == 0
+        }
+        if caps { capping.push(kind) }
+        for m in about.moves {
+            let .Some(step) = convert(m.step) else { return .None }
+            if !step.is_short() { return .None }
+            moves.push(m.step.clone())
+            if caps || !piece.is_junction() { continue }
+            let frame = origin.laid(local[kind].frames[m.entry])
+            let out = origin.laid(step)
+            for port in 0..piece.ports.len() {
+                if port == m.entry || port == m.exit { continue }
+                let from = out.onto(frame.laid(local[kind].ports[port]).turned_round(), origin)
+                if !(returns.any { r => r.0 == kind && r.1 == from }) { returns.push((kind, from)) }
+            }
+        }
+    }
+    let tables = prepare(moves, origin)
+    .Some(Networks {
+        limits, stock, counts, total, usable: total, local, ways, capping, returns, origin, tables, placed: [], joints: [], field: duplo.Field { bodies: [] }, open: Map.new(), stack: [], turn: 0
+        seen: Set.new(), out: FoundNetworks { layouts: [], nodes: 0, dead_ends: 0, stop: .Exhausted }
+    })
+}
+
+fn Networks.most<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(s: Networks<P, T>) -> i64 { std.num.min(s.limits.most, MOST_PLACED) }
+
+fn Networks.run<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(move s: Networks<P, T>, kit: duplo.Kit, accept: (move duplo.Layout) -> Option<duplo.Layout>) -> FoundNetworks {
+    while s.stack.len() > 0 || s.begin(kit) {
+        let t = s.stack.len() - 1
+        if s.stack[t].entered {
+            if !s.join_next(t) && !s.lay_next(kit, t) { s.leave(kit) }
+            continue
+        }
+        s.stack[t].entered = true
+        if s.out.layouts.len() >= s.limits.results { break }
+        if s.out.nodes >= s.limits.nodes {
+            s.out.stop = .NodeLimit
+            return s.out.clone()
+        }
+        s.out.nodes += 1
+        let used = s.stack[t].used
+        if s.open.len() == 0 { s.close(kit, used, accept) } else if s.may_close(used) { s.look_round(kit, t) } else { s.out.dead_ends += 1 }
+    }
+    s.out.stop = if s.out.layouts.len() >= s.limits.results { .ResultLimit } else if s.most() < s.total { .PieceLimit } else { .Exhausted }
+    s.out.clone()
+}
+
+/// Lays the first piece of the next turn. False if every kind has had its turn.
+fn Networks.begin<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit) -> bool {
+    if s.turn > 0 {
+        let last = s.stock[s.turn - 1]
+        s.usable -= s.counts[last]
+        s.counts[last] = 0
+    }
+    if s.turn == s.stock.len() || s.turn > 0 && s.limits.whole_box { return false }
+    let kind = s.stock[s.turn]
+    s.turn += 1
+    let frame = s.origin.laid(s.local[kind].frames[kit.about[kind].entries[0]])
+    s.put(kit, kind, frame, .None)
+    s.visit(.First, 1)
+    true
+}
+
+/// Goes on with the layout as it is now.
+fn Networks.visit<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, move came_by: Step<P>, used: i64) {
+    let end = duplo.End { piece: std.u64.MAX, port: 0 }
+    for e in s.open.keys_view() { end = std.num.min(end, e) }
+    let at = s.open.get_cloned(end) ?? s.origin.clone()
+    s.stack.push(Visit { came_by, used, end, at })
+}
+
+/// Lays a piece. All its ports but `joined` become open ends.
+fn Networks.put<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit, kind: u64, frame: P, joined: Option<u64>) {
+    let ports = kit.all.list[kind].ports
+    let piece = s.placed.len()
+    for port in 0..ports.len() { if !ports[port].sealed && joined != .Some(port) { s.open.insert(duplo.End { piece, port }, frame.laid(s.local[kind].ports[port])) } }
+    s.field.bodies.push(duplo.lying(kit, kind, frame, piece))
+    s.placed.push((kind, frame.clone()))
+    s.counts[kind] -= 1
+}
+
+/// Whether every open end may still meet another, or a port of a junction that is yet to come. No is certain.
+fn Networks.may_close<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, used: i64) -> bool {
+    let left = std.num.min(s.usable, s.most()) - used
+    if left > 0 {
+        for i in 0..s.returns.len() {
+            let (kind, from) = s.returns[i].clone()
+            if s.counts[kind] > 0 && s.tables.allows(from, (left - 1).to_u64(), .None, s.out.nodes) { return true }
+        }
+    }
+    // Two walks can end in one new junction whose third port a buffer closes, so with a buffer left no end is lost.
+    if (s.capping.any { kind => s.counts[kind] > 0 }) { return true }
+    let ends = s.open.values()
+    for i in 0..ends.len() {
+        let met = false
+        for j in 0..ends.len() {
+            if j == i { continue }
+            let from = ends[i].onto(ends[j].turned_round(), s.origin)
+            met = s.tables.allows(from, left.to_u64(), .None, s.out.nodes)
+            if met { break }
+        }
+        if !met { return false }
+    }
+    true
+}
+
+fn Networks.look_round<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit, t: u64) {
+    let end = s.stack[t].end
+    let facing = s.stack[t].at.turned_round()
+    let (kind, plate) = s.connector(kit, end)
+    let others: Vec<(duplo.End, P)> = []
+    s.open.for_each { e, at => {
+        let (other, wide) = s.connector(kit, e)
+        if e != end && at == facing && !(plate && wide) && kind.mates(other) { others.push((e, at.clone())) }
+    } }
+    others.sort_by { a, b => b.0.cmp(a.0) }  // the first one last, where it is taken from
+    s.stack[t].others = others
+    s.stack[t].ways = if s.stack[t].used < s.most() { s.ways.len() } else { 0 }
+}
+
+/// The kind of a connector, and whether its piece is a road plate.
+fn Networks.connector<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(s: Networks<P, T>, kit: duplo.Kit, e: duplo.End) -> (duplo.Kind, bool) {
+    let piece = kit.all.list[s.placed[e.piece].0]
+    (piece.ports[e.port].kind, piece.overhang > 0.0)
+}
+
+/// Joins the end to the next of the others. False if there are no more.
+fn Networks.join_next<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, t: u64) -> bool {
+    let .Some((other, at)) = s.stack[t].others.try_pop() else { return false }
+    let end = s.stack[t].end
+    let used = s.stack[t].used
+    let _ = s.open.shift_remove(end)
+    let _ = s.open.shift_remove(other)
+    s.joints.push((end, other))
+    s.visit(.Joined { other, at }, used)
+    true
+}
+
+/// Lays the next piece that fits at the end. False if there are no more.
+fn Networks.lay_next<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit, t: u64) -> bool {
+    if s.stack[t].ways == 0 { return false }
+    let end = s.stack[t].end
+    let at = s.stack[t].at.clone()
+    let used = s.stack[t].used
+    let (mine, plate) = s.connector(kit, end)
+    while s.stack[t].ways > 0 {
+        let (kind, entry) = s.ways[s.ways.len() - s.stack[t].ways]
+        s.stack[t].ways -= 1
+        let piece = kit.all.list[kind]
+        if s.counts[kind] == 0 || plate && piece.overhang > 0.0 || !mine.mates(piece.ports[entry].kind) { continue }
+        let frame = at.laid(s.local[kind].frames[entry])
+        // It may touch the piece it is laid onto, and those that it could still be joined to. Whether it was is seen at the end.
+        let near: Vec<u64> = [end.piece]
+        for port in 0..piece.ports.len() {
+            if port == entry || piece.ports[port].sealed { continue }
+            let facing = frame.laid(s.local[kind].ports[port]).turned_round()
+            s.open.for_each { e, q => if e != end && q == facing { near.push(e.piece) } }
+        }
+        let discs = kit.about[kind].discs[frame.facing()]
+        if s.field.blocked(discs, frame.shift(), kit.shapes.body[kind][0].radius, piece.underpass, near) { continue }
+        let _ = s.open.shift_remove(end)
+        s.joints.push((end, duplo.End { piece: s.placed.len(), port: entry }))
+        s.put(kit, kind, frame, .Some(entry))
+        s.visit(.Laid, used + 1)
+        return true
+    }
+    false
+}
+
+/// Takes back what led to the last layout.
+fn Networks.leave<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit) {
+    let .Some(gone) = s.stack.try_pop() else { return }
+    let laid = if gone.came_by is .Joined { .. } { false } else { true }
+    if laid {
+        let _ = s.field.bodies.try_pop()
+        let .Some((kind, _)) = s.placed.try_pop() else { return }
+        s.counts[kind] += 1
+        for port in 0..kit.all.list[kind].ports.len() { let _ = s.open.shift_remove(duplo.End { piece: s.placed.len(), port }) }
+    }
+    if s.stack.len() == 0 { return }
+    let _ = s.joints.try_pop()
+    let before = s.stack.len() - 1
+    s.open.insert(s.stack[before].end, s.stack[before].at.clone())
+    if gone.came_by is .Joined { other, at } { s.open.insert(other, at.clone()) }
+}
+
+/// No end is open any more: this may be a network.
+fn Networks.close<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.Tables<P> + std.Storable>(mut s: Networks<P, T>, kit: duplo.Kit, used: i64, accept: (move duplo.Layout) -> Option<duplo.Layout>) {
+    if used < s.limits.least || s.limits.whole_box && used < s.total { return }
+    let l = duplo.Layout.empty(kit.all)
+    for (kind, frame) in s.placed { let _ = l.put(kind, frame.pose()) }
+    for (a, b) in s.joints { l.connect(a, b) }
+    if l.overlaps(kit.all, kit.shapes, 0) { return }
+    let form = Curve.of(l, kit.all).form()
+    if s.seen.contains(form) { return }
+    if accept(move l) is .Some(good) {
+        s.out.layouts.push(good)
+        let _ = s.seen.insert(form)
+    }
+}

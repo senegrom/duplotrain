@@ -1,4 +1,4 @@
-/* Bridge the editor to the worker; webapp/build.py stamps the build into it. */
+/* Bridge the editor to the worker; scripts/site.mjs stamps the build into it. */
 "use strict";
 window.duplotrainBuild = "__BUILD__";
 

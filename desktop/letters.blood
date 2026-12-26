@@ -1,0 +1,70 @@
+/// Text as outlines, so that a picture looks the same everywhere and needs no font.
+namespace duplotrain
+
+/// A closed curve. Each part goes on to `to`, straight or pulled towards `by`.
+pub struct Contour { start: Dot, parts: Vec<Pull> }
+
+@derive(Copy)
+pub struct Pull { by: Option<Dot>, to: Dot }
+
+/// The size of a text in the units of its letters.
+const UNITS: f64 = 2048.0
+
+/// The room that every text gets above and below the line that it stands on, for a text of size 1: as much as an `l` and a `p` need.
+pub const TEXT_UP: f64 = 1556.0 / 2048.0
+pub const TEXT_DOWN: f64 = 426.0 / 2048.0
+
+/// Where the letter stands in `LETTERS`. Number 0 is the box for a character that is not there.
+fn letter(c: u32) -> u64 {
+    for i in 0..LETTERS.len() { if LETTERS[i].0 == c { return i } }
+    0
+}
+
+pub fn text_width(text: str, size: f64) -> f64 {
+    let sum: i64 = 0
+    for c in text.chars() { sum += LETTERS[letter(c)].1 }
+    sum.to_f64() * size / UNITS
+}
+
+/// The outlines of a text that begins at `at`. `high` stretches the letters upwards.
+pub fn text_contours(text: str, at: Dot, size: f64, high: f64) -> Vec<Contour> {
+    let out: Vec<Contour> = []
+    let wide = size / UNITS
+    let long: i64 = 0
+    for c in text.chars() {
+        let i = letter(c)
+        let place = Zoom { from: Dot { x: 0.0, y: 0.0 }, to: Dot { x: at.x + long.to_f64() * wide, y: at.y }, x: wide, y: wide * high }
+        for contour in contours(LETTERS[i].2) {
+            out.push(Contour { start: place.of(contour.start), parts: [Pull { by: if b.by is .Some(d) { .Some(place.of(d)) } else { .None }, to: place.of(b.to) } for b in contour.parts] })
+        }
+        long += LETTERS[i].1
+    }
+    out
+}
+
+/// Reads the curves of a letter. Between two points off the curve lies one on it.
+fn contours(text: str) -> Vec<Contour> {
+    let out: Vec<Contour> = []
+    if text.is_empty() { return out }
+    for curve in text.split(";") {
+        let points: Vec<(Dot, bool)> = []
+        let words = curve.split(" ")
+        for i in 0..words.len() / 2 {
+            let off = words[2 * i].starts_with("~")
+            let from: u64 = if off { 1 } else { 0 }
+            points.push((Dot { x: number(words[2 * i][from..]), y: number(words[2 * i + 1]) }, off))
+        }
+        points.push(points[0])
+        let contour = Contour { start: points[0].0, parts: [] }
+        let by: Option<Dot> = .None
+        for i in 1..points.len() {
+            let (at, off) = points[i]
+            if !off { contour.parts.push(Pull { by, to: at }) } else if by is .Some(b) { contour.parts.push(Pull { by, to: Dot { x: (b.x + at.x) / 2.0, y: (b.y + at.y) / 2.0 } }) }
+            by = if off { .Some(at) } else { .None }
+        }
+        out.push(move contour)
+    }
+    out
+}
+
+fn number(text: str) -> f64 { (std.num.parse_i64(text) ?? 0).to_f64() }

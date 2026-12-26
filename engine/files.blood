@@ -124,7 +124,7 @@ fn axis(frame: Json, name: str) -> Alg fails { Refused } {
 /// The layout that a file describes.
 pub fn Layout.from_json(all: Pieces, data: Json) -> Layout fails { Refused } {
     let read = read_layout(data)?
-    let out = Layout.empty()
+    let out = Layout.empty(all)
     for i in 0..read.names.len() {
         let .Some(kind) = all.find(read.names[i]) else { fail Refused { text: "layout uses unknown piece ${quoted(read.names[i])}" } }
         let _ = out.put(kind, read.frames[i].clone())

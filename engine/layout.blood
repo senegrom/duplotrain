@@ -22,35 +22,60 @@ pub const STONES: [str; 5] = ["stone_stop", "stone_direction", "stone_refuel", "
 pub const STOP_STONE: u64 = 0
 pub const DIRECTION_STONE: u64 = 1
 
-const MOST_PORTS: u64 = 4
-
 pub struct Layout {
     placed: Vec<Placed>
-    joints: Vec<Option<End>>  // for every piece one entry for each of four ports, in both directions
+    joints: Vec<Option<End>>  // for every piece as many entries as `ports` says, in both directions
+    ports: u64
     stones: Vec<Clip>
 }
 
-pub fn Layout.empty() -> Layout { Layout { placed: [], joints: [], stones: [] } }
+pub fn Layout.empty(all: Pieces) -> Layout { Layout { placed: [], joints: [], ports: all.ports, stones: [] } }
 
 pub fn Layout.len(l: Layout) -> u64 { l.placed.len() }
 
-/// What a layout needs to know about the pieces. There is one of these for the whole program.
-pub struct Pieces { list: Vec<Piece> }
+/// What a layout needs to know about the pieces: those of the box, or a catalogue.
+pub struct Pieces {
+    list: Vec<Piece>
+    real: u64  // so many of them can stand in a layout, the first ones
+    ports: u64  // the most that one of them has
+    low: Vec<Alg>  // the lowest point of each above its origin
+    under_top: Option<Alg>  // how far below an open connector of a bridge the piece reaches that goes there: below the top of a ramp,
+    under_foot: Option<Alg>  // and below the foot of an arch
+}
 
-pub fn Pieces.new() -> Pieces { Pieces { list: box_of_pieces() } }
+/// The pieces of the box.
+pub fn Pieces.new() -> Pieces { Pieces.of(box_of_pieces(), REAL_PIECES) }
+
+pub fn Pieces.of(move list: Vec<Piece>, real: u64) -> Pieces {
+    let ports: u64 = 0
+    let low: Vec<Alg> = []
+    let under_top: Option<Alg> = .None
+    let under_foot: Option<Alg> = .None
+    for p in list {
+        let deepest = p.lowest()
+        ports = std.num.max(ports, p.ports.len())
+        for q in p.ports {
+            let deep = deepest.sub(q.at.height())
+            if q.kind == .ArchFoot { under_top = .Some(lower(under_top, deep)) }
+            if q.kind == .RampTop { under_foot = .Some(lower(under_foot, deep)) }
+        }
+        low.push(deepest)
+    }
+    Pieces { list, real, ports, low, under_top, under_foot }
+}
 
 pub fn Pieces.find(all: Pieces, id: str) -> Option<u64> {
-    for i in 0..REAL_PIECES { if all.list[i].id == id { return .Some(i) } }
+    for i in 0..all.real { if all.list[i].id == id { return .Some(i) } }
     .None
 }
 
 // ---- looking ----
 
-pub fn Layout.joined(l: Layout, e: End) -> Option<End> { l.joints[e.piece * MOST_PORTS + e.port] }
+pub fn Layout.joined(l: Layout, e: End) -> Option<End> { l.joints[e.piece * l.ports + e.port] }
 
 pub fn Layout.pose_of(l: Layout, all: Pieces, e: End) -> Pose {
     let p = l.placed[e.piece]
-    p.at.then_spot(all.list[p.kind].ports[e.port].at)
+    p.at.then(all.list[p.kind].ports[e.port].at)
 }
 
 fn Layout.port(l: Layout, all: Pieces, e: End) -> (Kind, bool, bool) {
@@ -106,7 +131,7 @@ pub fn Layout.is_closed(l: Layout, all: Pieces) -> bool { l.placed.len() > 0 && 
 pub fn Layout.links(l: Layout) -> Vec<(End, End)> {
     let out: Vec<(End, End)> = []
     for i in 0..l.joints.len() {
-        let a = End { piece: i / MOST_PORTS, port: i % MOST_PORTS }
+        let a = End { piece: i / l.ports, port: i % l.ports }
         if l.joints[i] is .Some(b) && a < b { out.push((a, b)) }
     }
     out
@@ -169,51 +194,54 @@ pub fn Layout.bounds(l: Layout, prints: Footprints) -> Rect {
     box
 }
 
-/// The height the layout stands on: its lowest track. An open foot of a bridge's arch rests on a ramp, so there the floor lies
-/// as deep as the ramp reaches.
+/// The height the layout stands on: its lowest track. An open connector of a bridge rests on the piece that goes there, not on the floor, so there the
+/// floor lies as deep as that piece reaches.
 pub fn Layout.floor(l: Layout, all: Pieces) -> Alg {
     let low: Option<Alg> = .None
     for i in 0..l.placed.len() {
-        let p = l.placed[i]
-        let piece = all.list[p.kind]
-        let deepest = piece.lowest()
-        for port in 0..piece.ports.len() {
-            if piece.ports[port].kind == .ArchFoot && l.joined(End { piece: i, port }).is_none() { deepest = std.num.min(deepest, piece.ports[port].at.z - 1152) }
+        let z = l.placed[i].at.height()
+        let kind = l.placed[i].kind
+        low = .Some(lower(low, z.add(all.low[kind])))
+        for port in 0..all.list[kind].ports.len() {
+            let q = all.list[kind].ports[port]
+            if q.kind == .Track || q.sealed || l.joined(End { piece: i, port }).is_some() { continue }
+            if (if q.kind == .RampTop { all.under_top } else { all.under_foot }) is .Some(deep) { low = .Some(lower(low, z.add(q.at.height()).add(deep))) }
         }
-        let z = p.at.height().add(Alg.fraction(part(deepest, 20)))
-        let lower = if low is .Some(known) { z.sub(known).sign() < 0 } else { true }
-        if lower { low = .Some(z) }
     }
     low ?? Alg.whole(0)
 }
 
-/// The footprint of every piece at every heading, worked out once.
-pub struct Footprints { list: Vec<Rect> }
+/// The footprint of pieces at every heading, worked out once.
+pub struct Footprints { list: Vec<Vec<Rect>> }
 
-pub fn Footprints.new(all: Pieces) -> Footprints {
-    let list: Vec<Rect> = []
-    for k in 0..REAL_PIECES { for h in 0..HEADINGS { list.push(all.list[k].footprint(h)) } }
+pub fn Footprints.new(all: Pieces, used: Vec<u64>) -> Footprints {
+    let list: Vec<Vec<Rect>> = []
+    for kind in 0..all.list.len() {
+        let row: Vec<Rect> = []
+        if used.contains(kind) { for h in 0..HEADINGS { row.push(all.list[kind].footprint(h)) } }
+        list.push(row)
+    }
     Footprints { list }
 }
 
 @inline
-pub fn Footprints.of(f: Footprints, kind: u64, heading: i64) -> Rect { f.list[kind * 24 + heading.to_u64()] }
+pub fn Footprints.of(f: Footprints, kind: u64, heading: i64) -> Rect { f.list[kind][heading.to_u64()] }
 
 // ---- building ----
 
 /// Adds a piece that touches nothing yet, and tells its number.
 pub fn Layout.put(mut l: Layout, kind: u64, move at: Pose) -> u64 {
     l.placed.push(Placed { kind, at })
-    for _ in 0..MOST_PORTS { l.joints.push(.None) }
+    for _ in 0..l.ports { l.joints.push(.None) }
     l.placed.len() - 1
 }
 
-fn Layout.connect(mut l: Layout, a: End, b: End) {
-    l.joints[a.piece * MOST_PORTS + a.port] = .Some(b)
-    l.joints[b.piece * MOST_PORTS + b.port] = .Some(a)
+pub fn Layout.connect(mut l: Layout, a: End, b: End) {
+    l.joints[a.piece * l.ports + a.port] = .Some(b)
+    l.joints[b.piece * l.ports + b.port] = .Some(a)
 }
 
-const BRIDGE_JOINT: str = "a ramp's top takes only an arch's foot, and an arch's foot only a ramp's top"
+pub const BRIDGE_JOINT: str = "a ramp's top takes only an arch's foot, and an arch's foot only a ramp's top"
 
 /// Joins port `entry` of a new piece to the open end `at`, and tells its number.
 pub fn Layout.attach(mut l: Layout, all: Pieces, kind: u64, entry: u64, at: End) -> u64 fails { Refused } {
@@ -249,7 +277,7 @@ pub fn Layout.join(mut l: Layout, all: Pieces, a: End, b: End, forced: bool) fai
 
 /// Takes a piece off the floor, with its stones. Its neighbours become open ends, and later pieces move down by one number.
 pub fn Layout.remove(l: Layout, index: u64) -> Layout {
-    let out = Layout.empty()
+    let out = Layout { placed: [], joints: [], ports: l.ports, stones: [] }
     for i in 0..l.placed.len() { if i != index { let _ = out.put(l.placed[i].kind, l.placed[i].at.clone()) } }
     let down = Shift { gone: index }
     for (a, b) in l.links() {

@@ -1,0 +1,66 @@
+/// What the shells of other systems do before a program starts, and those of Windows do not: `~` becomes the home folder, and a pattern
+/// like `out\*.json` the files that it stands for.
+namespace duplotrain
+
+/// The words of a command line for Windows. A pattern that no file fits stays as it is.
+fn expanded(words: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for word in words {
+        let path = word.clone()
+        if word == "~" || word.starts_with("~/") || word.starts_with("~\\") { path = "${std.sys.Env.var("USERPROFILE") ?? "~"}${word[1..]}" }
+        let found = if is_pattern(path) { files_like(path) } else { [] }
+        if found.is_empty() { found.push(path) }
+        out.append_move(move found)
+    }
+    out
+}
+
+fn is_pattern(text: str) -> bool { text.contains("*") || text.contains("?") }
+
+/// The files and folders that a pattern stands for, in the order of the alphabet.
+fn files_like(pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let steps = pattern.replace("/", "\\").split("\\")
+    let found: Vec<str> = [""]
+    for i in 0..steps.len() {
+        let next: Vec<str> = []
+        for front in found {
+            if !is_pattern(steps[i]) {
+                let path = "$front${steps[i]}"
+                if i + 1 < steps.len() { next.push("$path\\") } else if std.sys.Fs.exists(path) ?? false { next.push(path) }
+                continue
+            }
+            let there = std.sys.Fs.list(if front.is_empty() { "." } else { front }) ?? []
+            for e in there {
+                // Hidden files must be asked for with their dot.
+                if e.name.starts_with(".") && !steps[i].starts_with(".") { continue }
+                if !fits(duplo.python_chars(e.name.lower()), duplo.python_chars(steps[i].lower())) { continue }
+                if i + 1 == steps.len() { next.push("$front${e.name}") } else if e.kind is .Dir { next.push("$front${e.name}\\") }
+            }
+        }
+        found = next
+    }
+    found.sort()
+    found
+}
+
+/// Whether a name fits a pattern: `?` is any character, `*` any number of them.
+fn fits(name: [u32], pattern: [u32]) -> bool {
+    let i: u64 = 0
+    let p: u64 = 0
+    let star: Option<(u64, u64)> = .None  // the last `*`, and where in the name what follows it was tried last
+    while i < name.len() {
+        if p < pattern.len() && pattern[p] == '*' {
+            star = .Some((p, i))
+            p += 1
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[i]) {
+            i += 1
+            p += 1
+        } else {
+            let .Some((at, from)) = star else { return false }
+            star = .Some((at, from + 1))
+            i = from + 1
+            p = at + 1
+        }
+    }
+    pattern[p..].all { c => c == '*' }
+}

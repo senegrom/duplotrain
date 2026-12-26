@@ -1,0 +1,61 @@
+namespace duplotrain.http
+
+/// Reads one head from text that comes in pieces, and says all there is to say about it.
+fn read(text: str, piece: u64) -> str {
+    let bytes = std.bytes.of_str(text)
+    let r = Reader.new()
+    let at: u64 = 0
+    while true {
+        match r.next() {
+            .More => {
+                if at == bytes.len() { r.ended = true }
+                let to = std.num.min(at + piece, bytes.len())
+                r.input.push_bytes(bytes.view_of()[at..to])
+                at = to
+            }
+            .Nothing => return "nothing"
+            .Broken(b) => return "${b.code} ${b.text}"
+            .Whole(h) => {
+                let fields = std.text.join([" ${f.0}=${f.1}" for f in h.fields], ";")
+                return "${h.method} ${h.path} ${h.version}$fields and ${r.input.len() + bytes.len() - at} more"
+            }
+        }
+    }
+    ""
+}
+
+test "a head reads the same however it is cut" {
+    let heads: [(str, str); 9] = [
+        ("GET / HTTP/1.1\r\nHost: a\r\nX:  b c \r\n\r\nbody", "GET / HTTP/1.1 host=a; x=b c  and 4 more")
+        ("POST //x?y HTTP/1.0\nA: 1\n more\r\n\tand more\nB:\n\n", "POST /x?y HTTP/1.0 a=1\n more\r\n\tand more; b= and 0 more")
+        ("GET / HTTP/1.1\r\nA: 1\rB: 2\r\nno field\r\nC: 3\r\n\r\n", "GET / HTTP/1.1 a=1; b=2 and 0 more")
+        ("GET / HTTP/1.1\r\n lost\r\nFrom me\r\n: none\r\nA: 1\r\n\r\n", "GET / HTTP/1.1 a=1 and 0 more")
+        ("GET /  HTTP/1.1 \r\nA: 1", "GET / HTTP/1.1 a=1 and 0 more")
+        ("GET /x", "GET /x  and 0 more")
+        ("\r\nGET / HTTP/1.1\r\n\r\n", "nothing")
+        ("GET / HTTP/1.x\r\n\r\n", "400 Bad request version ('HTTP/1.x')")
+        ("GET / HTTP/2.0\r\n\r\n", "505 Invalid HTTP version (2.0)")
+    ]
+    for (text, wanted) in heads { for piece in [1u64, 2, 3, 7, 1000] { assert read(text, piece) == wanted } }
+}
+
+test "a line and a head have their limits" {
+    let long = "x".repeat(65536 - "GET / HTTP/1.1\n".len())
+    assert read("GET /$long HTTP/1.1\n\n", 5000).starts_with("GET /xxx")
+    assert read("GET /x$long HTTP/1.1\n\n", 5000) == "414 URI Too Long"
+    let field = "x".repeat(65536 - "A: \r\n".len())
+    assert read("GET / HTTP/1.1\r\nA: $field\r\n\r\n", 5000).starts_with("GET / HTTP/1.1 a=xxx")
+    assert read("GET / HTTP/1.1\r\nA: x$field\r\n\r\n", 5000) == "431 Line too long"
+    assert read("GET / HTTP/1.1\r\n${"A: 1\r\n".repeat(99)}\r\n", 5000).ends_with("a=1 and 0 more")
+    assert read("GET / HTTP/1.1\r\n${"A: 1\r\n".repeat(100)}\r\n", 5000) == "431 Too many headers"
+}
+
+fn from(host: str) -> Head { Head { method: "GET", path: "/", version: "HTTP/1.1", fields: [("host", host.clone())] } }
+
+test "on port 80 the address may stand without its number" {
+    for host in ["127.0.0.1", "LOCALHOST", "localhost:80"] { assert (try from(host).check(80)).is_ok() }
+    for (host, port) in [("127.0.0.1", 8137u16), ("example.org", 80), ("127.0.0.1:8137", 80)] {
+        let told = try { from(host).check(port)?; "" } catch { Refusal { text, .. } => text }
+        assert told == "invalid local editor host"
+    }
+}

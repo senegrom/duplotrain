@@ -1,0 +1,40 @@
+/// The program `duplotrain`: the command line and the editor on the desktop.
+namespace duplotrain
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, WindowsConsole } {
+        let ended = try {
+            let words = std.os.args()
+            run(Screen.new(), if on_windows() { expanded(words) } else { words })?
+            Halt { code: 0, text: "" }
+        } catch { Halt { code, text } => Halt { code, text }, std.sys.IoError { .. } => return 1 }  // nobody reads the output any more
+        let _ = try { if ended.code == 0 { std.sys.Stdio.write_out(ended.text)? } else { std.sys.Stdio.write_err_bytes(ended.text)? } }
+        ended.code
+    }
+}
+
+/// The commands, `solve` with an option for each of the box's pieces.
+fn usual_commands() -> Vec<Command> {
+    let box = duplo.box_of_pieces()
+    commands([box[i].id.clone() for i in 0..duplo.REAL_PIECES])
+}
+
+/// Does what the command line asks for.
+fn run(s: Screen, args: Vec<str>) needs { std.sys.Host } fails { Halt, std.sys.IoError } {
+    let call = read_call(usual_commands(), args, s.help)?
+    match call.command.name {
+        "check" => check_command(s, call)?
+        "classify" => classify_command(s, call)?
+        "demo" => demo_command(s, call)?
+        "gui" => {
+            let code = run_editor(call.whole("--port", 8137).to_u64_wrapping().to_u16(), !call.has("--no-browser"))
+            if code > 0 { fail Halt { code, text: "" } }
+        }
+        "networks" => networks_command(s, call)?
+        "perfect" => perfect_command(s, call)?
+        "pieces" => pieces_command(s, call)?
+        "render" => render_command(s, call)?
+        "sets" => sets_command(s)?
+        _ => solve_command(s, call)?
+    }
+}

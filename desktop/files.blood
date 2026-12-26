@@ -1,0 +1,88 @@
+/// Reads JSON files, in any of the encodings that a text editor may give them.
+namespace duplotrain
+
+const MOST_BYTES: u64 = 2097152
+
+/// What a JSON file holds.
+pub fn read_json(path: str) -> duplo.Json needs { std.sys.Fs } fails { duplo.Refused } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        while bytes.len() <= MOST_BYTES && std.sys.Fs.read_some(file, mut bytes)? > 0 {}
+    } catch { std.sys.IoError { kind, .. } => fail duplo.Refused { text: "$kind: ${duplo.quoted(path)}" } }
+    if bytes.len() > MOST_BYTES { fail duplo.Refused { text: "$path is larger than 2 MB" } }
+    let text = decoded(bytes)?
+    duplo.check_depth(text)?
+    duplo.Json.read(text)?
+}
+
+/// The text that these bytes stand for: in UTF-8, -16 or -32. Without a mark at the beginning the zeros in it tell which.
+fn decoded(b: [u8]) -> str fails { duplo.Refused } {
+    let n = b.len()
+    if b.starts_with(b"\x00\x00\xfe\xff") { return from_units(b, 4, 4, true)? }
+    if b.starts_with(b"\xff\xfe\x00\x00") { return from_units(b, 4, 4, false)? }
+    if b.starts_with(b"\xfe\xff") { return from_units(b, 2, 2, true)? }
+    if b.starts_with(b"\xff\xfe") { return from_units(b, 2, 2, false)? }
+    if b.starts_with(b"\xef\xbb\xbf") { return from_utf8(b[3..])? }
+    if (n == 2 || n >= 4) && b[0] == 0 { return from_units(b, 0, if n > 2 && b[1] == 0 { 4 } else { 2 }, true)? }
+    if (n == 2 || n >= 4) && b[1] == 0 { return from_units(b, 0, if n > 2 && b[2] == 0 && b[3] == 0 { 4 } else { 2 }, false)? }
+    from_utf8(b)?
+}
+
+/// Why bytes are no text, in the words of Python: it names the codec and the bytes from `from` up to `to`.
+fn not_text(codec: str, b: [u8], from: u64, to: u64, why: str) -> duplo.Refused {
+    let which = if to == from + 1 { "byte 0x${std.text.fmt_hex_u64(b[from].to_u64(), 2)} in position $from" } else { "bytes in position $from-${to - 1}" }
+    duplo.Refused { text: "'$codec' codec can't decode $which: $why" }
+}
+
+/// Text in units of two or four bytes, `large` ones first or last. Half a pair of surrogates may stand alone, as in JSON.
+fn from_units(b: [u8], from: u64, size: u64, large: bool) -> str fails { duplo.Refused } {
+    let codec = "utf-${8 * size}-${if large { "be" } else { "le" }}"
+    let out = std.bytes.Bytes.new()
+    let high: u32 = 0
+    let at = from
+    while at < b.len() {
+        if at + size > b.len() { fail not_text(codec, b, at, b.len(), "truncated data") }
+        let code: u32 = 0
+        for i in 0..size { code = code << 8 | b[if large { at + i } else { at + size - 1 - i }].to_u32() }
+        if code >= 0x110000 { fail not_text(codec, b, at, at + size, "code point not in range(0x110000)") }
+        at += size
+        if size == 2 && high > 0 && code >= 0xdc00 && code < 0xe000 {
+            duplo.push_char(mut out, 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00))
+            high = 0
+            continue
+        }
+        if high > 0 { duplo.push_char(mut out, high) }
+        high = if size == 2 && code >= 0xd800 && code < 0xdc00 { code } else { 0 }
+        if high == 0 { duplo.push_char(mut out, code) }
+    }
+    if high > 0 { duplo.push_char(mut out, high) }
+    duplo.text_of(out)
+}
+
+fn from_utf8(b: [u8]) -> str fails { duplo.Refused } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < b.len() {
+        let first = b[at]
+        if first < 0x80 {
+            out.push_byte(first)
+            at += 1
+            continue
+        }
+        let more: u64 = if first >= 0xc2 && first < 0xe0 { 1 } else if first >= 0xe0 && first < 0xf0 { 2 } else if first >= 0xf0 && first < 0xf5 { 3 } else { fail not_text("utf-8", b, at, at + 1, "invalid start byte") }
+        let code = first.to_u32() & (0x3fu32 >> more.to_u32())
+        for i in at + 1..=at + more {
+            if i == b.len() { fail not_text("utf-8", b, at, i, "unexpected end of data") }
+            // After these four the second byte must be neither too low nor too high.
+            let low: u8 = if i > at + 1 { 0x80 } else if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
+            let high: u8 = if i == at + 1 && first == 0xf4 { 0x8f } else { 0xbf }
+            if b[i] < low || b[i] > high { fail not_text("utf-8", b, at, i, "invalid continuation byte") }
+            code = code << 6 | (b[i] & 0x3f).to_u32()
+        }
+        duplo.push_char(mut out, code)
+        at += more + 1
+    }
+    duplo.text_of(out)
+}

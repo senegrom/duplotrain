@@ -1,0 +1,139 @@
+/// A picture as a PDF file of one page.
+namespace duplotrain
+
+pub fn pdf_file(p: Picture) -> Vec<u8> {
+    let place = Zoom { from: Dot { x: p.page.left, y: p.page.low }, to: Dot { x: 0.0, y: 0.0 }, x: 1.0, y: 1.0 }
+    let size = place.of(Dot { x: p.page.right, y: p.page.high })
+    let o = Pdf { out: std.bytes.Bytes.new() }
+    let ground = place.all(corners_of(p.field))
+    o.colour(GROUND, "rg")
+    o.dots(ground)
+    o.text("f\n")
+    let inside = false
+    for m in p.marks {
+        if m.is_inside() != inside {
+            inside = !inside
+            if inside {
+                o.text("q\n")
+                o.dots(ground)
+                o.text("W n\n")
+            } else { o.text("Q\n") }
+        }
+        match m {
+            .Shape { corners, fill, edge } => {
+                o.colour(fill, "rg")
+                o.pen(edge)
+                o.dots(place.all(corners))
+                o.text("b\n")
+            }
+            .Patch { corners, fill } => {
+                // A hairline of its own colour closes the gap to the next one.
+                o.colour(fill, "rg")
+                o.pen(Pen { colour: fill, width: HAIRLINE, sharp: true })
+                o.dots(place.all(corners))
+                o.text("b\n")
+            }
+            .Line { points, pen } => {
+                o.pen(pen)
+                o.dots(place.all(points))
+                o.text("S\n")
+            }
+            .Disc { middle, radius, fill, edge } => {
+                o.colour(fill, "rg")
+                o.pen(edge)
+                o.circle(place.of(middle), radius)
+                o.text("b\n")
+            }
+            .Arrow { from, to, colour } => {
+                let (head, shaft) = arrow_parts(from, to)
+                o.colour(colour, "rg")
+                o.pen(Pen { colour, width: ARROW_LINE })
+                o.dots(place.all(shaft))
+                o.text("S\n")
+                o.dots(place.all(head))
+                o.text("b\n")
+            }
+            .Words { at, text, size, colour } => {
+                o.colour(colour, "rg")
+                for l in text_contours(text, place.of(at), size, 1.0) { o.contour(l) }
+                o.text("f\n")
+            }
+        }
+    }
+    one_page(o.out, size)
+}
+
+/// What is painted, in the words of PDF.
+struct Pdf { out: std.bytes.Bytes }
+
+fn Pdf.text(mut o: Pdf, text: str) { o.out.push_str(text) }
+
+/// Numbers and the word that uses them.
+fn Pdf.put(mut o: Pdf, numbers: [f64], word: str) {
+    for x in numbers {
+        o.text(short(x))
+        o.text(" ")
+    }
+    o.text(word)
+    o.text("\n")
+}
+
+fn Pdf.colour(mut o: Pdf, colour: u32, word: str) { o.put([((colour >> 16) & 255).to_f64() / 255.0, ((colour >> 8) & 255).to_f64() / 255.0, (colour & 255).to_f64() / 255.0], word) }
+
+fn Pdf.pen(mut o: Pdf, pen: Pen) {
+    o.colour(pen.colour, "RG")
+    o.put([pen.width], "w")
+    o.text(match pen.cap { .Butt => "0 J ", .Square => "2 J " })
+    o.text(if pen.sharp { "0 j\n" } else { "1 j\n" })
+}
+
+fn Pdf.dots(mut o: Pdf, dots: Vec<Dot>) { for i in 0..dots.len() { o.put([dots[i].x, dots[i].y], if i == 0 { "m" } else { "l" }) } }
+
+/// Four curves that no eye can tell from a circle.
+fn Pdf.circle(mut o: Pdf, c: Dot, r: f64) {
+    let k = 0.5523 * r
+    o.put([c.x + r, c.y], "m")
+    o.put([c.x + r, c.y + k, c.x + k, c.y + r, c.x, c.y + r], "c")
+    o.put([c.x - k, c.y + r, c.x - r, c.y + k, c.x - r, c.y], "c")
+    o.put([c.x - r, c.y - k, c.x - k, c.y - r, c.x, c.y - r], "c")
+    o.put([c.x + k, c.y - r, c.x + r, c.y - k, c.x + r, c.y], "c")
+}
+
+/// PDF pulls its curves from two points: each lies two thirds of the way to the one of the letter.
+fn Pdf.contour(mut o: Pdf, l: Contour) {
+    let from = l.start
+    o.put([from.x, from.y], "m")
+    for part in l.parts {
+        let to = part.to
+        if part.by is .Some(by) {
+            o.put([from.x + (by.x - from.x) * 2.0 / 3.0, from.y + (by.y - from.y) * 2.0 / 3.0, to.x + (by.x - to.x) * 2.0 / 3.0, to.y + (by.y - to.y) * 2.0 / 3.0, to.x, to.y], "c")
+        } else { o.put([to.x, to.y], "l") }
+        from = to
+    }
+    o.text("h\n")
+}
+
+/// The file: a catalogue with one page, what is painted on it, and the table of where each of these parts begins.
+fn one_page(paint: std.bytes.Bytes, size: Dot) -> Vec<u8> {
+    let packed = std.compress.deflate.deflate_zlib(paint)
+    let content = std.bytes.Bytes.from_vec(std.bytes.of_str("<</Length ${packed.len()}/Filter/FlateDecode>>\nstream\n"))
+    content.push_bytes(packed)
+    content.push_str("\nendstream")
+    let page = "<</Type/Page/Parent 2 0 R/Resources<<>>/Contents 4 0 R/MediaBox[0 0 ${short(size.x)} ${short(size.y)}]>>"
+    let parts = [std.bytes.of_str("<</Type/Catalog/Pages 2 0 R>>"), std.bytes.of_str("<</Type/Pages/Kids[3 0 R]/Count 1>>"), std.bytes.of_str(page), content.into_vec()]
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    let table = "0000000000 65535 f \n"
+    for i in 0..parts.len() {
+        let start = "${out.len()}"
+        for _ in start.len()..10 { table.push("0") }
+        table.push("$start 00000 n \n")
+        out.push_str("${i + 1} 0 obj\n")
+        out.push_bytes(parts[i])
+        out.push_str("\nendobj\n")
+    }
+    let end = out.len()
+    out.push_str("xref\n0 5\n${table}trailer\n<</Size 5/Root 1 0 R>>\nstartxref\n$end\n%%EOF\n")
+    out.into_vec()
+}

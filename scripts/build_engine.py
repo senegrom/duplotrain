@@ -30,9 +30,11 @@ SETTINGS = {"BLOOD_QUERY_V2_COLD": "1", "BLOOD_CPU": "-mno-simd128"}
 
 
 def source_digest(folder: Path = ENGINE) -> str:
-    """One digest over the package's files, by name and LF content."""
+    """One digest over the package's files but its tests, by name and LF content."""
     digest = hashlib.sha256()
-    for path in sorted([*folder.glob("*.blood"), folder / "package.lock"]):
+    sources = (p for p in folder.glob("*.blood")
+               if p.is_file() and not p.name.endswith("_tests.blood"))
+    for path in sorted([*sources, folder / "package.lock"]):
         payload = path.read_bytes().replace(b"\r\n", b"\n")
         digest.update(f"{path.name}\n{len(payload)}\n".encode() + payload)
     return digest.hexdigest()
@@ -50,7 +52,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # The compiler keeps a store beside the sources: give it a folder of its own.
         work = Path(tmp) / "engine"
-        shutil.copytree(ENGINE, work, ignore=shutil.ignore_patterns("*.wasm"))
+        shutil.copytree(ENGINE, work, ignore=shutil.ignore_patterns(
+            "*.wasm", ".blood", "*_tests.blood"))
         sources = source_digest(work)  # of what is compiled, whatever is edited meanwhile
         subprocess.run([args.blood, "build", "duplo.web", *OPTIONS, "-o", "engine.wasm"],
                        cwd=work, env={**os.environ, **SETTINGS}, check=True)

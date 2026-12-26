@@ -81,17 +81,17 @@ pub fn Placed.clouds(p: Placed, all: Pieces, owner: u64, shapes: [Cloud]) -> Vec
     out
 }
 
-/// The bodies of every kind of piece, worked out once.
+/// The bodies of pieces, worked out once.
 pub struct Shapes { body: Vec<Vec<Cloud>>, swept: Vec<Vec<Cloud>> }
 
-pub fn Shapes.new(all: Pieces) -> Shapes {
-    let body: Vec<Vec<Cloud>> = []
-    let swept: Vec<Vec<Cloud>> = []
-    for p in all.list {
-        body.push(p.body())
-        swept.push(p.swept())
+pub fn Shapes.new(all: Pieces, used: Vec<u64>) -> Shapes {
+    let out = Shapes { body: [], swept: [] }
+    for kind in 0..all.list.len() {
+        let wanted = used.contains(kind)
+        out.body.push(if wanted { all.list[kind].body() } else { [] })
+        out.swept.push(if wanted { all.list[kind].swept() } else { [] })
     }
-    Shapes { body, swept }
+    out
 }
 
 /// Whether a piece from number `first` on overlaps an earlier piece that it is not joined to.
@@ -119,6 +119,6 @@ fn Layout.overlap_among(l: Layout, all: Pieces, shapes: Vec<Vec<Cloud>>, first: 
 /// The pieces that piece `i` is joined to.
 pub fn Layout.neighbours(l: Layout, i: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for port in 0..MOST_PORTS { if l.joints[i * MOST_PORTS + port] is .Some(e) { out.push(e.piece) } }
+    for port in 0..l.ports { if l.joints[i * l.ports + port] is .Some(e) { out.push(e.piece) } }
     out
 }

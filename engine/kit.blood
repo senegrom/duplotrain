@@ -1,0 +1,230 @@
+/// What a search has to know about the pieces, worked out once for all searches.
+namespace duplo
+
+/// A way to lay a piece: the open end after it as seen from the one before, and the side it leads to: 1 is left, -1 right, 0 straight on.
+pub struct Move { entry: u64, exit: u64, step: Pose, side: i64 }
+
+/// The first cloud of a piece's body, turned.
+pub struct Discs { points: Vec<Point>, hull: Hull }
+
+/// One kind of piece. Turns are in steps of 15 degrees.
+pub struct Traits {
+    moves: Vec<Move> = []  // the different ways to lay it
+    frames: Vec<Pose> = []  // where it lies with this port joined to an open end, as seen from that end
+    ways: Vec<Way> = []
+    entries: Vec<u64> = []  // the ports that make a difference when it is joined by one of them
+    discs: Vec<Discs> = []  // turned by twelve steps of 30 degrees, then by 24 of 15 with exact sines
+    span: f64 = 0.0  // the largest distance between two of its ports
+    turn: i64 = 0  // the most that one of its routes turns
+    circle: i64 = 0  // the most that a closed walk can turn in it, in degrees
+    rank: u64 = 0  // plain track goes first where moves are as good as each other
+    passes: i64 = 0  // how often a walk can drive through it again,
+    returns: i64 = 0  // and how often after one of the moves
+    spare: i64 = 0  // the ports that are left open when a walk has laid it
+    lines: Vec<Vec<Point>> = []  // the middle of its routes, every 4 mm
+    drawn: Vec<Vec<Point>> = []  // and every 10 mm
+}
+
+pub struct Kit {
+    all: Pieces
+    about: Vec<Traits>  // per piece
+    shapes: Shapes
+    prints: Footprints
+    order: Vec<u64>  // the pieces by the letters of their names,
+    letter: Vec<u64>  // and the place of each in that order
+}
+
+/// For the pieces of the box.
+pub fn Kit.new() -> Kit {
+    let all = Pieces.new()
+    let used: Vec<u64> = [i for i in 0..all.list.len()]
+    Kit.of(all, used)
+}
+
+/// For any catalogue. It serves only for layouts and searches with the pieces in `used`.
+pub fn Kit.of(move all: Pieces, used: Vec<u64>) -> Kit {
+    let n = all.list.len()
+    let order: Vec<u64> = [i for i in 0..n]
+    order.sort_by { a, b => all.list[a].id.cmp(all.list[b].id) }
+    let letter: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n { letter[order[i]] = i }
+    let shapes = Shapes.new(all, used)
+    let prints = Footprints.new(all, used)
+    let about: Vec<Traits> = []
+    for kind in 0..n { about.push(if used.contains(kind) { all.list[kind].traits(shapes.body[kind]) } else { Traits {} }) }
+    Kit { all, about, shapes, prints, order, letter }
+}
+
+/// The ports in `open`, one bit for each, that a route joins to another one of them.
+fn Piece.paired(p: Piece, open: u64) -> u64 {
+    let out: u64 = 0
+    for r in p.routes {
+        let both = 1u64 << r.from | 1u64 << r.to
+        if open & both == both { out |= both }
+    }
+    out
+}
+
+/// Its ports that something can join, but for two.
+fn Piece.others(p: Piece, one: u64, two: u64) -> u64 {
+    let out: u64 = 0
+    for port in 0..p.ports.len() { if port != one && port != two && !p.ports[port].sealed { out |= 1u64 << port } }
+    out
+}
+
+fn Piece.traits(p: Piece, body: Vec<Cloud>) -> Traits {
+    let t = Traits { ways: p.ways(), entries: p.entries(), lines: p.centrelines(4.0), drawn: p.centrelines(10.0) }
+    let ports = p.ports.len()
+    let climbs = false
+    for entry in 0..ports {
+        t.frames.push(p.frame(entry))
+        for other in entry + 1..ports { t.span = std.num.max(t.span, p.ports[entry].at.distance(p.ports[other].at)) }
+    }
+    for w in t.ways {
+        if w.same != (w.entry, w.exit) || p.ports[w.entry].sealed || p.ports[w.exit].sealed { continue }
+        let step = p.step(w.entry, w.exit)
+        let turn = step.heading()
+        climbs = climbs || !step.height().is_zero()
+        let side = if turn == 0 || turn == 12 { step.exact().y.sign() } else if turn < 12 { 1 } else { -1 }
+        t.moves.push(Move { entry: w.entry, exit: w.exit, step, side })
+        if ports > 2 { t.returns = std.num.max(t.returns, p.paired(p.others(w.entry, w.exit)).popcount().to_i64() / 2) }
+    }
+    for r in p.routes {
+        let turn = floor_rem(p.ports[r.to].at.heading() - p.ports[r.from].at.heading() - 12, HEADINGS)
+        t.turn = std.num.max(t.turn, std.num.min(turn, HEADINGS - turn))
+        if ports > 2 { t.passes = std.num.max(t.passes, p.paired(p.others(r.from, r.to)).popcount().to_i64() / 2) }
+        let degrees: i64 = 0
+        for s in r.segments { if s is .Arc { degrees: d, .. } { degrees += d.abs() } }
+        t.circle = std.num.max(t.circle, degrees * (ports / 2).to_i64())
+    }
+    if ports > 2 {
+        t.spare = -2
+        for q in p.ports { if !q.sealed { t.spare += 1 } }
+        t.spare = std.num.max(0i64, t.spare)
+    }
+    t.rank = if ports > 2 || climbs { 2 } else if p.overhang > 0.0 { 1 } else { 0 }
+    for h in 0..36i64 {
+        let (cos, sin) = if h < 12 { direction(2 * h) } else { (cosine(h - 12).to_f64(), sine(h - 12).to_f64()) }
+        let points: Vec<Point> = []
+        for q in body[0].points { points.push(Point { x: cos * q.x - sin * q.y, y: sin * q.x + cos * q.y, z: q.z }) }
+        let hull = Hull.of(points)
+        t.discs.push(Discs { points, hull })
+    }
+    t
+}
+
+// ---- which pieces of a box a walk can use ----
+
+/// Sets of kinds of connectors have one bit for each: this one, and those it goes together with.
+fn Kind.bit(k: Kind) -> u8 { match k { .Track => 1, .RampTop => 2, .ArchFoot => 4 } }
+
+fn Kind.partners(k: Kind) -> u8 { match k { .Track => 1, .RampTop => 4, .ArchFoot => 2 } }
+
+/// The connectors that the pieces of a box offer each other. Every entry stands for one piece of the box.
+struct Market {
+    box: Vec<(u64, i64)>
+    fixed: u8  // offered by the track that lies already
+    joints: Vec<bool>  // whether it can lie between two joints,
+    tips: Vec<bool>  // and whether at the tip of a tail
+    open: Vec<u8>  // all its connectors
+    leaving: Vec<u8>  // at a tip: those by which the tail goes on,
+    left: Vec<u8>  // and those that stay open for the end of the lobe
+}
+
+/// What is on offer to piece `i`, also by pieces at a tip, which offer less.
+fn Market.offers(m: Market, i: u64, at_tips: Option<view Vec<u8>>) -> u8 {
+    let out = m.fixed
+    for k in 0..m.box.len() {
+        if k == i && m.box[k].1 == 1 { continue }
+        if m.joints[k] { out |= m.open[k] }
+        if m.tips[k] && at_tips is .Some(tips) { out |= tips[k] }
+    }
+    out
+}
+
+/// Whether a piece fits between two joints this way.
+fn Market.passes(m: Market, p: Piece, i: u64, way: Move) -> bool {
+    p.ports[way.entry].kind.partners() & m.offers(i, .Some(m.leaving)) != 0 && p.ports[way.exit].kind.partners() & m.offers(i, .Some(m.left)) != 0
+}
+
+/// Whether the last piece of a lobe could close into one of these ports.
+fn Market.closes(m: Market, p: Piece, i: u64, ports: u64) -> bool {
+    let offered = m.offers(i, .None)
+    for k in 0..p.ports.len() { if ports >> k & 1 == 1 && p.ports[k].kind.partners() & offered != 0 { return true } }
+    false
+}
+
+const NO_PORT: u64 = 64
+
+/// The pieces of a box that a walk can lay between two joints, in the order of the box. All others would only slow it down: a buffer has one open end, and
+/// without an arch in the box a ramp's top stays open. `fixed` are connectors to join that lie there already. With `tails` also the pieces that only the tip of
+/// a teardrop's tail takes, where nothing joins them: such a ramp, for example, but never the foot of an arch, which would stand on nothing. The two kinds of place
+/// are settled together: a tip is a partner to the piece after it, and to no other.
+pub fn usable(kit: Kit, box: Vec<(u64, i64)>, fixed: Vec<Kind>, tails: bool) -> (Vec<(u64, i64)>, Vec<u64>) {
+    let m = Market { box: [], fixed: 0, joints: [], tips: [], open: [], leaving: [], left: [] }
+    for k in fixed { m.fixed |= k.bit() }
+    for (kind, n) in box {
+        if n <= 0 || kit.about[kind].moves.len() == 0 { continue }
+        let p = kit.all.list[kind]
+        let open: u8 = 0
+        let leaving: u8 = 0
+        let left: u8 = 0
+        for q in p.ports { if !q.sealed { open |= q.kind.bit() } }
+        for way in kit.about[kind].moves {
+            if p.ports[way.entry].kind == .ArchFoot { continue }
+            leaving |= p.ports[way.exit].kind.bit()
+            for k in 0..p.ports.len() { if k != way.exit && !p.ports[k].sealed { left |= p.ports[k].kind.bit() } }
+        }
+        m.box.push((kind, n))
+        m.joints.push(true)
+        m.tips.push(tails)
+        m.open.push(open)
+        m.leaving.push(leaving)
+        m.left.push(left)
+    }
+    while true {
+        let lobe = false  // some junction on the way that a lobe can close into
+        let joints: Vec<bool> = []
+        for i in 0..m.box.len() {
+            let p = kit.all.list[m.box[i].0]
+            let fits = false
+            for way in kit.about[m.box[i].0].moves {
+                if !m.joints[i] || !m.passes(p, i, way) { continue }
+                fits = true
+                lobe = lobe || m.closes(p, i, p.others(way.entry, way.exit))
+            }
+            joints.push(fits)
+        }
+        let tips: Vec<bool> = []
+        for i in 0..m.box.len() {
+            let p = kit.all.list[m.box[i].0]
+            let offered = m.offers(i, .None)
+            tips.push(m.tips[i] && (kit.about[m.box[i].0].moves.any { way =>
+                p.ports[way.entry].kind != .ArchFoot && p.ports[way.exit].kind.partners() & offered != 0 && (lobe || m.closes(p, i, p.others(way.exit, NO_PORT)))
+            }))
+        }
+        if joints == m.joints && tips == m.tips { break }
+        m.joints = joints
+        m.tips = tips
+    }
+    let kept: Vec<(u64, i64)> = []
+    let only_tips: Vec<u64> = []
+    for i in 0..m.box.len() { if m.joints[i] { kept.push(m.box[i]) } else if m.tips[i] { only_tips.push(m.box[i].0) } }
+    (kept, only_tips)
+}
+
+/// The same for a walk between ends of a layout.
+pub fn placeable(kit: Kit, box: Vec<(u64, i64)>, base: Layout, ends: [End]) -> Vec<(u64, i64)> { usable(kit, box, base.kinds_of(kit.all, ends), false).0 }
+
+fn Layout.kinds_of(l: Layout, all: Pieces, ends: [End]) -> Vec<Kind> {
+    let out: Vec<Kind> = []
+    for e in ends { out.push(all.list[l.placed[e.piece].kind].ports[e.port].kind) }
+    out
+}
+
+/// The open ends of a layout that a walk from one to the other can join: these two, and those of junctions.
+pub fn walk_ends(kit: Kit, base: Layout, grow: End, target: End) -> Vec<End> {
+    let out: Vec<End> = []
+    for e in base.open_ends(kit.all) { if e == grow || e == target || kit.all.list[base.placed[e.piece].kind].is_junction() { out.push(e) } }
+    out
+}

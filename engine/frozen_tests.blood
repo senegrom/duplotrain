@@ -1,0 +1,687 @@
+/// The engine still gives the answers that are written down in tests/data. The first of them were those of the Python program that it has replaced.
+///
+/// A line of a file there holds a question and its answers. A test finds the answers of every line anew. Where they are others it leaves NAME.new beside
+/// the file, with the engine's answers: after a change that was meant, that is the new file.
+///
+/// catalogues.jsonl: files with pieces of one's own, and what follows from each piece, or the message; layouts.jsonl: layouts with their ends, joints and
+/// overlaps; searches.jsonl: loops from a box, and ways to close a gap; numbers.txt: arithmetic. Of a text over sixty characters there is only # and the
+/// first twelve digits of its SHA-256. In a layout a piece is `heading x y z id`, and a coordinate up to four fractions, for 1, √2, √3 and √6.
+namespace duplo
+
+/// A file of answers, and the same with those that the engine gives now.
+struct Held { path: str, lines: Vec<str>, pieces: Vec<Json>, now: std.bytes.Bytes, wrong: u64 }
+
+/// Tests run in the folder of the package or in that of the repository. The first line may hold pieces that the others name by their number.
+fn Held.open(name: str) -> Held needs { std.sys.Fs, std.sys.Stdio } {
+    let h = Held { path: name.clone(), lines: [], pieces: [], now: std.bytes.Bytes.new(), wrong: 0 }
+    for folder in ["../tests/data", "tests/data"] {
+        let path = "$folder/$name"
+        let text = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
+        h.lines = [line.clone() for line in text.lines()]
+        h.path = path
+        break
+    }
+    if h.lines.len() > 0 && h.lines[0].starts_with("{\"pieces\":") {
+        let first = h.lines[0].clone()
+        h.pieces = read(first).list_at("pieces")
+        h.hold(0, first)
+    }
+    h
+}
+
+/// Takes a line as the engine would write it now.
+fn Held.hold(mut h: Held, i: u64, line: str) needs { std.sys.Stdio } {
+    h.now.push_str(line)
+    h.now.push_byte('\n')
+    if line == h.lines[i] { return }
+    h.wrong += 1
+    if h.wrong <= 12 { note(h.lines[i], line) }
+}
+
+/// Shows where two lines part.
+fn note(wanted: str, got: str) needs { std.sys.Stdio } {
+    let at: u64 = 0
+    while at < wanted.len() && at < got.len() && wanted.byte(at) == got.byte(at) { at += 1 }
+    let from = at - std.num.min(at, 60u64)
+    std.sys.Stdio.eprintln("${piece_of(wanted, 0, 100)}\n    wanted ${piece_of(wanted, from, 200)}\n    got    ${piece_of(got, from, 200)}")
+}
+
+fn piece_of(text: str, from: u64, most: u64) -> str {
+    let end = text.floor_char_boundary(std.num.min(from + most, text.len()))
+    text[text.floor_char_boundary(from)..end].clone()
+}
+
+fn Held.is_good(h: Held, fewest: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if h.wrong > 0 {
+        std.sys.Stdio.eprintln("${h.wrong} of ${h.lines.len()} answers are others: ${h.path}.new has them")
+        try { std.sys.write_text("${h.path}.new", text_of(h.now))? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("which cannot be written") }
+    }
+    h.wrong == 0 && h.lines.len() >= fewest
+}
+
+/// The box's pieces and those of `pieces` that a line names.
+fn Held.catalogue(h: Held, row: Json) -> Pieces fails { Refused } {
+    let c = Catalogue.new()
+    let own: Vec<Json> = [h.pieces[(n.whole() ?? 0).to_u64()].clone() for n in row.list_at("own")]
+    c.add("own", .List(own))?
+    c.pieces()?
+}
+
+/// The line with other answers: its question as it stands, up to the answer `first`, which is a text, and then what `answers` holds, an object.
+fn again(line: str, first: str, answers: Out) -> str {
+    let end = line.find(",\"$first\":\"") ?? 0  // a piece in a box may be called the same, but there a number follows
+    let told = text_of(answers.bytes)
+    "${line[0..end].clone()},${told[1..told.len()].clone()}"
+}
+
+fn read(line: str) -> Json { try { Json.read(line)? } catch { Refused { .. } => .Null } }
+
+fn short(text: str) -> str { shorter(text, 60) }
+
+fn shorter(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let digest = std.crypto.sha256(std.bytes.of_str(text).view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_byte('#')
+    for i in 0..6u64 { out.push_hex(digest[i].to_u64(), 2, .Lower) }
+    text_of(out)
+}
+
+/// What stands under a key, as text: "" if there is nothing.
+fn Json.words_at(j: Json, key: str) -> str { if j.get(key) is .Some(v) && v is .Text(s) { s.clone() } else { "" } }
+
+fn Json.list_at(j: Json, key: str) -> Vec<Json> { if j.get(key) is .Some(v) && v is .List(items) { items.clone() } else { [] } }
+
+fn Json.number_at(j: Json, key: str) -> i64 { if j.get(key) is .Some(v) { v.whole() ?? 0 } else { 0 } }
+
+fn Json.is_set(j: Json, key: str) -> bool { if j.get(key) is .Some(v) && v is .Bool(on) { on } else { false } }
+
+/// An answer that is kept in short: JSON as a text.
+fn Out.put(mut o: Out, key: str, text: str) {
+    o.key(key)
+    o.text(text)
+}
+
+/// JSON that `write` puts together, in short.
+fn made(o: Out) -> str { short(text_of(o.bytes)) }
+
+// ---- catalogues ----
+
+test "a catalogue file gives the pieces, or the message, that are written down" {
+    provide { std.sys.Host } {
+        let h = Held.open("catalogues.jsonl")
+        for i in 0..h.lines.len() {
+            let now = file_again(h.lines[i])
+            h.hold(i, now)
+        }
+        assert h.is_good(150)
+    }
+}
+
+fn file_again(line: str) -> str {
+    let row = read(line)
+    let files: Vec<str> = [row.words_at("file")]
+    for more in row.list_at("then") { if more is .Text(s) { files.push(s.clone()) } }
+    let first = if row.get("error").is_some() { "error" } else { "ids" }
+    let o = Out.new()
+    o.open('{')
+    let all = try { pieces_of(files)? } catch { Refused { text } => {
+        o.put("error", text)
+        o.close('}')
+        return again(line, first, o)
+    } }
+    let ids = Out.new()
+    ids.open('[')
+    for p in all.list { ids.text(p.id) }
+    ids.close(']')
+    o.put("ids", made(ids))
+    o.key("pieces")
+    o.open('[')
+    for item in row.list_at("pieces") {
+        let .List(pair) = item else { continue }
+        let .Text(id) = pair[0] else { continue }
+        let .Some(kind) = all.find(id) else { continue }
+        let .Table(facts) = pair[1] else { continue }
+        o.open('[')
+        o.text(id)
+        o.open('{')
+        for f in facts { o.put(f.key, short(fact(all, kind, f.key))) }
+        o.close('}')
+        o.close(']')
+    }
+    o.close(']')
+    o.close('}')
+    again(line, first, o)
+}
+
+fn pieces_of(files: Vec<str>) -> Pieces fails { Refused } {
+    let c = Catalogue.new()
+    for i in 0..files.len() {
+        check_depth(files[i])?
+        c.add(if i == 0 { "cat.json" } else { "cat${i + 1}.json" }, Json.read(files[i])?)?
+    }
+    c.pieces()?
+}
+
+/// One thing that follows from the description of a piece, as JSON.
+fn fact(all: Pieces, kind: u64, key: str) -> str {
+    let p = all.list[kind]
+    let ports = p.ports.len()
+    let o = Out.new()
+    match key {
+        "head" => {
+            o.open('[')
+            o.text(p.name)
+            o.text(p.category)
+            o.float(p.width)
+            o.float(p.overhang)
+            let sealed: Vec<u64> = [i for i in 0..ports if p.ports[i].sealed]
+            o.indices(sealed)
+            o.flag(p.underpass)
+            o.open('[')
+            for part in p.parts { o.text(part) }
+            o.close(']')
+            o.text(p.notes)
+            o.flag(p.provisional)
+            o.flag(p.is_junction())
+            o.close(']')
+        }
+        "ports" => {
+            o.open('[')
+            for q in p.ports {
+                let at = q.at.exact()
+                o.open('{')
+                o.key("name")
+                o.text(q.name)
+                o.key("kind")
+                o.text(q.kind.name())
+                o.key("sealed")
+                o.flag(q.sealed)
+                for (name, x) in [("x", at.x), ("y", at.y), ("z", at.z)] {
+                    o.key(name)
+                    o.json(parts(x))
+                }
+                o.key("heading")
+                o.whole(at.heading)
+                o.close('}')
+            }
+            o.close(']')
+        }
+        "routes" => {
+            o.open('[')
+            for i in 0..p.routes.len() { o.indices([p.routes[i].from, p.routes[i].to, i]) }
+            o.close(']')
+        }
+        "minimum_z" => o.json(parts(all.low[kind]))
+        "transit" => {
+            o.open('[')
+            for entry in 0..ports {
+                o.open('[')
+                for i in 0..p.routes.len() {
+                    let r = p.routes[i]
+                    if r.from == entry { o.indices([r.to, i]) } else if r.to == entry { o.indices([r.from, i]) }
+                }
+                o.close(']')
+            }
+            o.close(']')
+        }
+        "exit_delta" => {
+            o.open('[')
+            for entry in 0..ports { for exit in p.exits(entry) {
+                o.open('[')
+                o.index(entry)
+                o.index(exit)
+                o.place(p.step(entry, exit))
+                o.close(']')
+            } }
+            o.close(']')
+        }
+        "frames" => {
+            o.open('[')
+            for entry in 0..ports {
+                o.open('[')
+                o.place(p.frame(entry))
+                o.close(']')
+            }
+            o.close(']')
+        }
+        "canonical" => {
+            o.open('[')
+            for w in p.ways() { o.indices([w.entry, w.exit, w.same.0, w.same.1]) }
+            o.close(']')
+        }
+        "mirror" => {
+            o.open('[')
+            for w in p.ways() {
+                o.open('[')
+                o.index(w.entry)
+                o.index(w.exit)
+                if w.twin is .Some(twin) {
+                    o.index(twin.0)
+                    o.index(twin.1)
+                } else {
+                    o.null()
+                    o.null()
+                }
+                o.close(']')
+            }
+            o.close(']')
+        }
+        "landings" => {
+            o.open('[')
+            for w in p.ways() {
+                o.open('[')
+                o.index(w.entry)
+                o.index(w.exit)
+                o.indices(w.ports)
+                if w.twin.is_some() { o.indices(w.mirrored) } else { o.null() }
+                o.close(']')
+            }
+            o.close(']')
+        }
+        "distinct_entries" => o.indices(p.entries())
+        "max_span" => o.float(p.traits(p.body()).span)
+        "turn_capacity" => o.whole(p.traits(p.body()).turn)
+        "spare_passes" => o.whole(p.traits(p.body()).passes)
+        "circle_turn" => o.whole(p.traits(p.body()).circle)
+        "on_grid" => {
+            let on = p.ports.all { q => q.at is .Grid(_) }
+            for entry in 0..ports {
+                on = on && (p.ports[entry].sealed || p.frame(entry) is .Grid(_))
+                for exit in p.exits(entry) { on = on && p.step(entry, exit) is .Grid(_) }
+            }
+            o.flag(on)
+        }
+        "path_lengths" => {
+            o.open('[')
+            for r in p.routes {
+                let sum = Sum.new()
+                for s in r.segments { sum.add(s.length()) }
+                o.float(sum.get())
+            }
+            o.close(']')
+        }
+        "body_radius" => o.float(p.radius())
+        "body" => o.clouds(p.body())
+        "swept" => o.clouds(p.swept())
+        "footprints" => {
+            o.open('[')
+            for h in 0..HEADINGS { o.rect(p.footprint(h)) }
+            o.close(']')
+        }
+        "centrelines" => {
+            o.open('{')
+            for (name, spacing) in [("4", 4.0f64), ("6", 6.0), ("8", 8.0), ("10", 10.0)] {
+                o.key(name)
+                o.open('[')
+                for line in p.centrelines(spacing) { o.points(line) }
+                o.close(']')
+            }
+            o.close('}')
+        }
+        _ => o.text("nothing is known of this")
+    }
+    text_of(o.bytes)
+}
+
+fn Out.place(mut o: Out, p: Pose) {
+    let at = p.exact()
+    for x in [at.x, at.y, at.z] { o.json(parts(x)) }
+    o.whole(at.heading)
+}
+
+fn Out.points(mut o: Out, list: Vec<Point>) {
+    o.open('[')
+    for p in list { for x in [p.x, p.y, p.z] { o.float(x) } }
+    o.close(']')
+}
+
+fn Out.clouds(mut o: Out, list: Vec<Cloud>) {
+    o.open('[')
+    for c in list {
+        o.open('[')
+        o.float(c.radius)
+        o.points(c.points)
+        o.close(']')
+    }
+    o.close(']')
+}
+
+fn Out.rect(mut o: Out, r: Rect) {
+    o.open('[')
+    for x in [r.left, r.low, r.right, r.high] { o.float(x) }
+    o.close(']')
+}
+
+// ---- layouts ----
+
+test "layouts have the ends, joints, bounds and overlaps that are written down" {
+    provide { std.sys.Host } {
+        let h = Held.open("layouts.jsonl")
+        for i in 1..h.lines.len() {
+            let row = read(h.lines[i])
+            let now = try { layout_again(h.lines[i], row, h.catalogue(row)?)? } catch { Refused { text } => text }
+            h.hold(i, now)
+        }
+        assert h.is_good(200)
+    }
+}
+
+/// The layout that is described under `lay`, `joints` and `stones`.
+fn laid(all: Pieces, row: Json) -> Layout fails { Refused } {
+    let l = Layout.empty(all)
+    for item in row.list_at("lay") {
+        let .Text(text) = item else { continue }
+        let words = text.split(" ")
+        let id = std.text.join([words[i].clone() for i in 4..words.len()], " ")
+        let .Some(kind) = all.find(id) else { fail Refused { text: "no piece $id" } }
+        let _ = l.put(kind, Pose.of(Place { x: number(words[1]), y: number(words[2]), z: number(words[3]), heading: int_of(words[0]) }))
+    }
+    for joint in row.words_at("joints").split(" ") {
+        if joint.is_empty() { continue }
+        let ends = joint.split("-")
+        l.connect(end_of(ends[0]), end_of(ends[1]))
+    }
+    for item in row.list_at("stones") {
+        let .List(s) = item else { continue }
+        let .Text(id) = s[1] else { continue }
+        let port: Option<u64> = if s.len() > 2 { .Some((s[2].whole() ?? 0).to_u64()) } else { .None }
+        l.stones.push(Clip { piece: (s[0].whole() ?? 0).to_u64(), stone: find_stone(id) ?? 0, port })
+    }
+    l
+}
+
+fn int_of(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+
+fn fraction(text: str) -> rational.Rational { rational.Rational.parse(text) ?? rational.Rational.zero() }
+
+fn number(text: str) -> Alg {
+    let p = text.split(",")
+    let at: Vec<rational.Rational> = [if i < p.len() { fraction(p[i]) } else { rational.Rational.zero() } for i in 0..4u64]
+    Alg { a: at[0].clone(), b: at[1].clone(), c: at[2].clone(), d: at[3].clone() }
+}
+
+fn end_of(text: str) -> End {
+    let p = text.split(".")
+    End { piece: int_of(p[0]).to_u64(), port: int_of(p[1]).to_u64() }
+}
+
+fn Out.pairs(mut o: Out, list: Vec<(End, End)>) {
+    o.open('[')
+    for (a, b) in list { o.indices([a.piece, a.port, b.piece, b.port]) }
+    o.close(']')
+}
+
+fn layout_again(line: str, row: Json, all: Pieces) -> str fails { Refused } {
+    let l = laid(all, row)?
+    let used: Vec<u64> = [p.kind for p in l.placed]
+    let shapes = Shapes.new(all, used)
+    let o = Out.new()
+    o.open('{')
+    let file = std.bytes.Bytes.new()
+    l.to_json(all).write(mut file, false)
+    o.put("json", short(text_of(file)))
+    let open = Out.new()
+    open.open('[')
+    for e in l.open_ends(all) { open.end(e) }
+    open.close(']')
+    o.put("open", made(open))
+    let meet = Out.new()
+    meet.pairs(l.meeting_pairs(all))
+    o.put("meet", made(meet))
+    let mate = Out.new()
+    mate.pairs(l.joinable_pairs(all))
+    o.put("mate", made(mate))
+    o.key("closed")
+    o.flag(l.is_closed(all))
+    let issues = Out.new()
+    issues.open('[')
+    for i in l.joint_issues(all) {
+        issues.open('[')
+        for n in [i.a.piece, i.a.port, i.b.piece, i.b.port] { issues.index(n) }
+        issues.float(i.gap)
+        issues.float(i.height)
+        issues.whole(i.turn)
+        issues.open('[')
+        for text in i.problems { issues.text(text) }
+        issues.close(']')
+        issues.close(']')
+    }
+    issues.close(']')
+    o.put("issues", made(issues))
+    let bounds = Out.new()
+    bounds.rect(l.bounds(Footprints.new(all, used)))
+    o.put("bounds", shorter(text_of(bounds.bytes), 90))
+    let floor = Out.new()
+    floor.json(parts(l.floor(all)))
+    o.put("floor", made(floor))
+    let counts = Out.new()
+    counts.open('[')
+    for (kind, n) in l.counts() {
+        counts.open('[')
+        counts.text(all.list[kind].id)
+        counts.index(n)
+        counts.close(']')
+    }
+    counts.close(']')
+    o.put("counts", made(counts))
+    // For some pieces: whether it or one behind it overlaps another. The two ways to find out have to agree.
+    o.key("overlaps")
+    o.open('[')
+    for item in row.list_at("overlaps") {
+        let .List(pair) = item else { continue }
+        let first = (pair[0].whole() ?? 0).to_u64()
+        let over = l.overlaps(all, shapes, first)
+        if over != l.bodies_overlap(all, shapes, first) { fail Refused { text: "overlaps and bodies_overlap differ from piece $first on: $line" } }
+        o.open('[')
+        o.index(first)
+        o.flag(over)
+        o.close(']')
+    }
+    o.close(']')
+    o.close('}')
+    again(line, "json", o)
+}
+
+// ---- searches ----
+
+test "searches find what is written down, in this order and after as many steps" {
+    provide { std.sys.Host } {
+        let h = Held.open("searches.jsonl")
+        for i in 1..h.lines.len() {
+            let row = read(h.lines[i])
+            let now = try { search_again(h.lines[i], row, h.catalogue(row)?)? } catch { Refused { text } => text }
+            h.hold(i, now)
+        }
+        assert h.is_good(150)
+    }
+}
+
+/// What a search has told so far.
+struct Told { lines: Vec<str>, files: std.bytes.Bytes }
+
+fn search_again(line: str, row: Json, move all: Pieces) -> str fails { Refused } {
+    let box: Vec<(u64, i64)> = []
+    if row.get("box") is .Some(b) && b is .Table(items) {
+        for item in items { box.push((all.find(item.key) ?? 0, item.value.whole() ?? 0)) }
+    }
+    let floor = row.get("floor")
+    let base = if floor is .Some(f) { laid(all, f)? } else { Layout.empty(all) }
+    let used: Vec<u64> = [p.kind for p in base.placed]
+    for (kind, n) in box { if n > 0 { used.push(kind) } }
+    let kit = Kit.of(move all, used)
+    let wish = Wish {}
+    if row.get("wish") is .Some(w) {
+        if w.get("slop") is .Some(s) { wish.slop = if s is .Float(x) { x } else { (s.whole() ?? 0).to_f64() } }
+        wish.reversing = w.is_set("reversing")
+        wish.plain = w.get("plain").is_none()
+        wish.fewest = w.number_at("fewest")
+        wish.use_all = w.is_set("use_all")
+    }
+    let most = row.list_at("limits")
+    let limits = Limits { nodes: most[0].whole() ?? 1, results: (most[1].whole() ?? 1).to_u64(), pieces: most[2].whole() ?? 1 }
+    let odd = row.words_at("filter") == "odd_count"
+    let told = Told { lines: [], files: std.bytes.Bytes.new() }
+    let o = Out.new()
+    o.open('{')
+    if floor.is_none() {
+        let s = Loops.new(kit, box, wish, limits)
+        while true {
+            let .Some(found) = s.next(kit) else { break }
+            if !odd || found.layout.len() % 2 == 1 { s.keep(found) }
+        }
+        for found in s.ranked(kit) { told.add(kit, found, "") }
+        o.put("stop", s.stop.name())
+        o.key("nodes")
+        o.whole(s.search.nodes())
+        o.key("longest")
+        o.whole(s.longest)
+    } else {
+        let ends = row.list_at("ends")
+        let s = Search.new(kit, base, box, .Some((end_at(ends[0]), end_at(ends[1]))), wish, limits, limits.nodes)
+        let stop = "exhausted"
+        while true {
+            let event = s.next(kit)
+            if event is .Progress { continue }
+            if event is .Candidate(found) {
+                if !odd || found.layout.len() % 2 == 1 {
+                    let _ = s.keep()
+                    told.add(kit, found, "${s.nodes()} ")
+                }
+                continue
+            }
+            if event is .NodeLimit { stop = "node_limit" }
+            if event is .ResultLimit { stop = "result_limit" }
+            if event is .PieceLimit { stop = "piece_limit" }
+            if event is .WalkLimit { stop = "walk_limit" }
+            break
+        }
+        o.put("stop", stop)
+        o.key("nodes")
+        o.whole(s.nodes())
+    }
+    // Of many results the first 24 and how many there are; `layouts` is a digest of all as saved files.
+    if told.lines.len() > 24 {
+        o.key("results")
+        o.index(told.lines.len())
+    }
+    o.key("found")
+    o.open('[')
+    for i in 0..std.num.min(24u64, told.lines.len()) { o.text(told.lines[i]) }
+    o.close(']')
+    o.put("layouts", shorter(text_of(told.files), 0))
+    o.close('}')
+    again(line, "stop", o)
+}
+
+fn end_at(j: Json) -> End { if j is .List(v) { End { piece: (v[0].whole() ?? 0).to_u64(), port: (v[1].whole() ?? 0).to_u64() } } else { NOWHERE } }
+
+/// `curve 0>1 *6, @3 2>1`: the pieces laid, @ for a junction driven through, * for as many alike.
+fn Told.add(mut t: Told, kit: Kit, found: Found, before: str) {
+    let legs: Vec<str> = []
+    let last = ""
+    let n: u64 = 0
+    for leg in found.legs {
+        let text = match leg {
+            .Lay { kind, entry, exit } => "${kit.all.list[kind].id} $entry>$exit"
+            .Through { piece, entry, exit } => "@$piece $entry>$exit"
+        }
+        if text == last { n += 1 } else {
+            if n > 0 { legs.push(if n == 1 { last } else { "$last *$n" }) }
+            last = text
+            n = 1
+        }
+    }
+    if n > 0 { legs.push(if n == 1 { last } else { "$last *$n" }) }
+    let what = if found.reversing { "teardrop" } else { "loop" }
+    t.lines.push("$before$what ${float_text(found.gap)} ${found.layout.open_ends(kit.all).len()}: ${std.text.join(legs, ", ")}")
+    found.layout.to_json(kit.all).write(mut t.files, false)
+    t.files.push_byte('\n')
+}
+
+// ---- numbers ----
+
+test "arithmetic gives the numbers that are written down, to the last bit" {
+    provide { std.sys.Host } {
+        let h = Held.open("numbers.txt")
+        for i in 0..h.lines.len() {
+            let sides = h.lines[i].split(" = ")
+            let now = "${sides[0]} = ${answer(sides[0].split(" "))}"
+            h.hold(i, now)
+        }
+        assert h.is_good(250)
+    }
+}
+
+fn answer(words: Vec<str>) -> str {
+    match words[0] {
+        "add" => four(field_at(words, 1).add(field_at(words, 5)))
+        "sub" => four(field_at(words, 1).sub(field_at(words, 5)))
+        "mul" => four(field_at(words, 1).mul(field_at(words, 5)))
+        "sign" => "${field_at(words, 1).sign()}"
+        "float" => bits(field_at(words, 1).to_f64())
+        "turn" => {
+            let h = int_of(words[1])
+            let (cos, sin) = direction(h)
+            "${four(cosine(h))} ${four(sine(h))} ${bits(cos)} ${bits(sin)}"
+        }
+        "then" => {
+            let p = Pose.of(place_at(words, 1))
+            let q = p.then(Pose.of(place_at(words, 14)))
+            let (x, y, z) = q.xyz()
+            "${pose_text(q)} ${q.show()} ${bits(p.distance(q))} ${bits(x)} ${bits(y)} ${bits(z)} ${p.meets(q)}"
+        }
+        "grid" => if place_at(words, 1).on_lattice() is .Some(s) { spot_text(s) } else { "off" }
+        "lay" => {
+            let p = spot_at(words, 1)
+            let q = p.then(spot_at(words, 7))
+            let (x, y) = p.search_xy()
+            "${pose_text(.Grid(q))} ${spot_text(q)} ${bits(x)} ${bits(y)}"
+        }
+        "hypot" => bits(hypot(float_at(words[1]), float_at(words[2])))
+        "text" => float_text(float_at(words[1]))
+        "round" => bits(rounded(float_at(words[1]), int_of(words[2]).to_u64()))
+        "three" => three_places(float_at(words[1]))
+        "four" => four_digits(float_at(words[1]))
+        "total" => {
+            let items: Vec<f64> = [float_at(words[i]) for i in 1..words.len()]
+            bits(total(items))
+        }
+        "floordiv" => bits(floor_div(float_at(words[1]), float_at(words[2])))
+        "sine" => "${bits(sin_of(float_at(words[1])))} ${bits(cos_of(float_at(words[1])))}"
+        _ => "?"
+    }
+}
+
+fn field_at(words: Vec<str>, at: u64) -> Alg { Alg { a: fraction(words[at]), b: fraction(words[at + 1]), c: fraction(words[at + 2]), d: fraction(words[at + 3]) } }
+
+fn place_at(words: Vec<str>, at: u64) -> Place { Place { x: field_at(words, at), y: field_at(words, at + 4), z: field_at(words, at + 8), heading: int_of(words[at + 12]) } }
+
+fn spot_at(words: Vec<str>, at: u64) -> Spot {
+    Spot { a: int_of(words[at]), b: int_of(words[at + 1]), c: int_of(words[at + 2]), d: int_of(words[at + 3]), z: int_of(words[at + 4]), h: int_of(words[at + 5]) }
+}
+
+fn four(x: Alg) -> str { "${x.a.to_str()} ${x.b.to_str()} ${x.c.to_str()} ${x.d.to_str()}" }
+
+fn pose_text(p: Pose) -> str {
+    let q = p.exact()
+    "${four(q.x)} ${four(q.y)} ${four(q.z)} ${q.heading}"
+}
+
+fn spot_text(s: Spot) -> str { "${s.a} ${s.b} ${s.c} ${s.d} ${s.z} ${s.h}" }
+
+/// The sixteen hex digits of a float.
+fn bits(x: f64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(x.to_bits(), 16, .Lower)
+    text_of(out)
+}
+
+fn float_at(text: str) -> f64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        n = n << 4 | (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u64()
+    }
+    std.f64.from_bits(n)
+}

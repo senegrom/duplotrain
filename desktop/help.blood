@@ -1,0 +1,172 @@
+/// Pages of help and messages about wrong use, laid out as the library click 8 does it.
+namespace duplotrain
+
+/// Why the program ends before a command has done its work, or instead of it. The text goes to standard output with the exit
+/// code 0, else to standard error.
+pub struct Halt { code: u8, text: str }
+
+/// Something went wrong that is not a matter of how the command was called.
+pub fn trouble(text: str) -> Halt { Halt { code: 1, text: "Error: $text\n" } }
+
+/// Something that was asked for cannot be: a file that cannot be read, an option without its value.
+pub fn wrong_use(text: str) -> Halt { Halt { code: 2, text: "Error: $text\n" } }
+
+const MAIN_ABOUT: str = "Model DUPLO train track and find layouts that loop nicely."
+
+fn main_usage() -> str { "Usage: duplotrain [OPTIONS] COMMAND [ARGS]...\n" }
+
+fn Command.usage(c: Command) -> str { "Usage: duplotrain ${c.name} [OPTIONS]${if c.reads { " LAYOUT_FILE" } else { "" }}\n" }
+
+/// Wrong use of the program itself.
+fn main_misuse(text: str) -> Halt { Halt { code: 2, text: "${main_usage()}Try 'duplotrain --help' for help.\n\nError: $text\n" } }
+
+/// Wrong use of a command.
+pub fn Command.misuse(c: Command, text: str) -> Halt { Halt { code: 2, text: "${c.usage()}Try 'duplotrain ${c.name} --help' for help.\n\nError: $text\n" } }
+
+/// Without an option: the page of the program.
+fn main_page(all: Vec<Command>, width: u64) -> str {
+    let out = main_usage()
+    out.push(paragraphs(MAIN_ABOUT, width))
+    out.push(listing("Options", [("--version", "Show the version and exit."), ("--help", "Show this message and exit.")], width))
+    let longest: u64 = 0
+    for c in all { longest = std.num.max(longest, c.name.len()) }
+    out.push(listing("Commands", [(c.name.clone(), in_short(c.about, width - 6 - longest)) for c in all], width))
+    out
+}
+
+fn Command.page(c: Command, width: u64) -> str {
+    let rows: Vec<(str, str)> = [(o.call(), o.explained()) for o in c.options]
+    rows.push(("--help", "Show this message and exit."))
+    "${c.usage()}${paragraphs(c.about, width)}${listing("Options", rows, width)}"
+}
+
+/// How an option is written: `-o, --out DIRECTORY`.
+fn Opt.call(o: Opt) -> str {
+    let out = if o.short.is_empty() { o.name.clone() } else { "${o.short}, ${o.name}" }
+    match o.takes {
+        .Nothing => {}
+        .OnOff(off) => out.push(" / $off")
+        .Whole { .. } => out.push(" INTEGER RANGE")
+        .Length => out.push(" FLOAT RANGE")
+        .Words => out.push(" TEXT")
+        .Source | .Target => out.push(" FILE")
+        .Folder => out.push(" DIRECTORY")
+    }
+    out
+}
+
+/// The numbers an option takes, as a condition.
+fn Takes.range(t: Takes) -> str {
+    match t {
+        .Whole { low, high } => if high is .Some(h) { "$low<=x<=$h" } else { "x>=$low" }
+        .Length => "x>=0"
+        _ => ""
+    }
+}
+
+/// The help of an option, with its default and its range.
+fn Opt.explained(o: Opt) -> str {
+    let notes: Vec<str> = []
+    if !o.shown.is_empty() { notes.push("default: ${o.shown}") }
+    if !o.takes.range().is_empty() { notes.push(o.takes.range()) }
+    if notes.is_empty() { return o.help.clone() }
+    let note = "[${std.text.join(notes, "; ")}]"
+    if o.help.is_empty() { note } else { "${o.help}  $note" }
+}
+
+/// The first sentence of a text, or as many of its words as fit.
+fn in_short(text: str, most: u64) -> str {
+    let first = text[..text.find("\n\n") ?? text.len()].clone()
+    let words = first.split(" ")
+    let size: u64 = 0
+    let count: u64 = 0
+    while count < words.len() {
+        size += words[count].len() + if count > 0 { 1 } else { 0 }
+        if size > most || (size == most && count + 1 < words.len() && !words[count].ends_with(".")) { break }
+        count += 1
+        if words[count - 1].ends_with(".") { return std.text.join(words.view_of()[..count].to_vec(), " ") }
+    }
+    if count == words.len() { return first }
+    size += 3
+    while count > 0 {
+        size -= words[count].len() + 1
+        if size <= most { break }
+        count -= 1
+    }
+    "${std.text.join(words.view_of()[..count].to_vec(), " ")}..."
+}
+
+/// A text of several paragraphs, two blanks from the left, after an empty line.
+fn paragraphs(text: str, width: u64) -> str {
+    let out = ""
+    for part in text.split("\n\n") {
+        out.push("\n")
+        for line in wrapped(part, width - 2) { out.push("  $line\n") }
+    }
+    out
+}
+
+/// Two columns under a title. The left one is at most 30 wide; what is longer has a line of its own.
+fn listing(title: str, rows: Vec<(str, str)>, width: u64) -> str {
+    let left: u64 = 0
+    for (name, _) in rows { left = std.num.max(left, name.len()) }
+    left = std.num.min(left, 30u64) + 2
+    let out = "\n$title:\n"
+    for (name, text) in rows {
+        out.push("  $name")
+        let lines = wrapped(text, std.num.max(width - left - 2, 10u64))
+        if lines.is_empty() {
+            out.push("\n")
+            continue
+        }
+        if name.len() + 2 <= left { out.push(" ".repeat(left - name.len())) } else { out.push("\n${" ".repeat(left + 2)}") }
+        for i in 0..lines.len() {
+            if i > 0 { out.push(" ".repeat(left + 2)) }
+            out.push("${lines[i]}\n")
+        }
+    }
+    out
+}
+
+/// Breaks a text of plain letters into lines, between words and behind the hyphens in them, as Python's `textwrap` does.
+fn wrapped(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let left = pieces_of(text)
+    left.reverse()
+    while left.try_pop() is .Some(piece) {
+        let blank = piece.starts_with(" ")
+        if line.len() + piece.len() <= width {
+            if !(blank && line.is_empty()) { line.push(piece) }
+            continue
+        }
+        if !blank && piece.len() > width {
+            let free = std.num.max(width - line.len(), 1u64)
+            line.push(piece[..free])
+            left.push(piece[free..].clone())
+        } else { left.push(piece) }
+        out.push(line.trim_end())
+        line = ""
+    }
+    if !line.trim().is_empty() { out.push(line.trim_end()) }
+    out
+}
+
+/// The words of a text and the blanks between them. A hyphen with two letters at each side ends a piece as well.
+fn pieces_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = std.bytes.of_str(text)
+    let from: u64 = 0
+    if t.is_empty() { return out }
+    for i in 1..=t.len() {
+        let ends = i == t.len() || (t[i] == ' ') != (t[i - 1] == ' ') || (t[i - 1] == '-' && between_letters(t, i - 1))
+        if !ends { continue }
+        out.push(text[from..i].clone())
+        from = i
+    }
+    out
+}
+
+fn between_letters(t: Vec<u8>, at: u64) -> bool {
+    at >= 2 && at + 2 < t.len() && std.text.is_ascii_alpha(t[at - 2]) && std.text.is_ascii_alpha(t[at - 1]) && std.text.is_ascii_alpha(t[at + 1]) && std.text.is_ascii_alpha(t[at + 2])
+}

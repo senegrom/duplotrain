@@ -1,0 +1,66 @@
+/// `duplotrain gui`: serves the editor and shows it in the browser.
+namespace duplotrain
+
+/// Serves the editor on this computer until Ctrl+C. Port 0 lets the system choose one. The result is the program's exit status.
+pub fn run_editor(port: u16, open_browser: bool) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    try { serve_editor(port, open_browser)? } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Error: cannot serve on port $port: $kind")
+            return 1
+        }
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("Error: cannot serve on port $port: ${(std.os.Errno { code }).message()}")
+            return 1
+        }
+    }
+    0
+}
+
+fn serve_editor(port: u16, open_browser: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let host = duplotrain.host.Host.open(port)?
+    defer duplotrain.host.Host.close(move host)
+    let keys = std.sys.Signals.open([std.sys.Signal.Int])?
+    defer close_keys(move keys)
+    let url = "http://127.0.0.1:${host.port}/"
+    std.sys.Stdio.write_out(std.bytes.of_str("duplotrain editor at $url  (Ctrl+C to stop)\n"))?
+    if open_browser { open_page(url) }
+    while std.sys.Signals.try_recv(keys)? is .None { host.turn(250_000_000)? }  // looks for Ctrl+C four times a second
+}
+
+fn close_keys(move keys: std.sys.SignalWatcher) needs { std.sys.Signals } { std.sys.Signals.close(move keys) ?? () }
+
+/// Shows the page in the browser. Nobody waits for that, and if it does not work, the address stands in the terminal.
+fn open_page(url: str) needs { std.sys.Process, std.sys.Env } {
+    for command in browser_commands(url) { if start_browser(command) { return } }
+}
+
+/// The commands that may show the page, the first that can be started does: those in $BROWSER, then the system's own.
+fn browser_commands(url: str) -> Vec<Vec<str>> needs { std.sys.Env } {
+    let out: Vec<Vec<str>> = []
+    let chosen = std.sys.Env.var("BROWSER") ?? ""
+    for way in chosen.split(if std.os.target() is .Windows { ";" } else { ":" }) {
+        if way.contains("%s") { out.push([word.replace("%s", url) for word in way.split(" ") if word.len() > 0]) } else if way.len() > 0 { out.push([way.clone(), url.clone()]) }
+    }
+    out.push(match std.os.target() {
+        .Windows => ["${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\rundll32.exe", "url.dll,FileProtocolHandler", url.clone()]
+        .MacOs => ["open", url.clone()]
+        _ => ["xdg-open", url.clone()]
+    })
+    out
+}
+
+/// Starts a program that lives on its own, without this one's terminal.
+fn start_browser(words: Vec<str>) -> bool needs { std.sys.Process } {
+    let command = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut command, words[i]) }
+    let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(command, quiet)? } catch { std.sys.IoError { .. } => return false }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error: _ } = move e
+            std.sys.IoChild.abort(move child)
+            false
+        }
+    }
+}

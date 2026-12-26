@@ -1,0 +1,123 @@
+namespace duplotrain
+
+fn part_of(text: str) -> rational.Rational { rational.Rational.parse(text) ?? rational.Rational.zero() }
+
+fn stretch(ahead: str, up: str) -> duplo.Segment { .Ramp { run: duplo.Alg.fraction(part_of(ahead)), rise: duplo.Alg.fraction(part_of(up)) } }
+
+fn arc(degrees: i64) -> duplo.Segment { .Arc { radius: duplo.Alg.whole(128), degrees } }
+
+/// Track that no piece needs to have: routes, each with the place of its piece.
+fn curve_of(routes: Vec<Vec<duplo.Segment>>, frames: Vec<duplo.Place>) -> Curve {
+    let h = Heap { lines: Map.new(), rings: Map.new() }
+    for i in 0..routes.len() { h.add(duplo.Route { start: duplo.ORIGIN.exact(), segments: routes[i].clone() }, frames[i]) }
+    h.sorted()
+}
+
+fn one_after_the_other(segments: Vec<duplo.Segment>) -> Curve { curve_of([segments.clone()], [duplo.ORIGIN.exact()]) }
+
+/// The same track turned over, turned round and moved by a distance that is no fraction.
+fn elsewhere(segments: Vec<duplo.Segment>, turn: i64, over: bool) -> Curve {
+    let same: Vec<duplo.Segment> = []
+    for s in segments { same.push(match s { .Arc { radius, degrees } => .Arc { radius: radius.clone(), degrees: if over { -degrees } else { degrees } }, _ => s.clone() }) }
+    let frame = duplo.Place { x: duplo.Alg { c: part_of("2"), ..duplo.Alg.whole(431) }, y: duplo.Alg.whole(-781), z: duplo.Alg.whole(19), heading: turn }
+    curve_of([same], [frame])
+}
+
+test "Curve.form does not see where one segment ends and the next begins" {
+    let pairs: Vec<(Vec<duplo.Segment>, Vec<duplo.Segment>)> = [
+        ([stretch("256", "0")], [stretch("73/3", "0"), stretch("695/3", "0")])
+        ([stretch("2559/10", "0")], [stretch("73/3", "0"), stretch("6947/30", "0")])
+        ([arc(-105)], [arc(-15), arc(-30), arc(-60)])
+        ([stretch("256", "28")], [stretch("67", "469/64"), stretch("189", "1323/64")])
+        ([stretch("96", "19"), arc(90), stretch("128", "0")], [stretch("48", "19/2"), stretch("48", "19/2"), arc(45), arc(45), stretch("1", "0"), stretch("127", "0")])
+    ]
+    for (whole, split) in pairs {
+        let form = one_after_the_other(whole).form()
+        for turn in 0..24i64 { for over in [false, true] { assert elsewhere(split, turn, over).form() == form } }
+    }
+}
+
+test "Curve.form counts track that lies twice once, whatever its order" {
+    let all = duplo.Pieces.new()
+    let l = laid(all, "S S L U A L")?
+    let form = Curve.of(l, all).form()
+    let twice = l.clone()
+    for i in 0..l.len() { let _ = twice.put(l.placed[l.len() - 1 - i].kind, l.placed[l.len() - 1 - i].at.clone()) }
+    for turn in 0..24i64 { assert Curve.of(moved(twice, turn, duplo.ORIGIN.exact()), all).form() == form }
+}
+
+test "Curve.form is the same for a layout built from the other end, and as its mirror image" {
+    let all = duplo.Pieces.new()
+    let form = Curve.of(laid(all, "S L L R S switch.0.1 X R crossing.0.1 L S S")?, all).form()
+    for words in ["S S R crossing.1.0 L X switch.1.0 S L R R S", "S R R L S switch.0.2 X L crossing.2.3 R S S"] { assert Curve.of(laid(all, words)?, all).form() == form }
+    assert Curve.of(laid(all, "S L L R S switch.0.1 X R crossing.0.1 L S L")?, all).form() != form
+}
+
+test "Curve.form tells track apart that differs in its gaps, its grade or by a hair" {
+    let whole = one_after_the_other([stretch("201", "0")]).form()
+    let after = duplo.Place { x: duplo.Alg.whole(101), ..duplo.ORIGIN.exact() }
+    assert curve_of([[stretch("100", "0")], [stretch("100", "0")]], [duplo.ORIGIN.exact(), after.clone()]).form() != whole
+    assert curve_of([[stretch("101", "0")], [stretch("100", "0")]], [duplo.ORIGIN.exact(), after]).form() == whole
+    assert one_after_the_other([stretch("128", "28"), stretch("128", "0")]).form() != one_after_the_other([stretch("256", "28")]).form()
+    let beside = duplo.Place { y: duplo.Alg.whole(200), ..duplo.ORIGIN.exact() }
+    let further = duplo.Place { y: duplo.Alg.fraction(part_of("200000001/1000000")), ..duplo.ORIGIN.exact() }
+    let two: Vec<Vec<duplo.Segment>> = [[stretch("128", "0")], [stretch("128", "0")]]
+    assert curve_of(two, [duplo.ORIGIN.exact(), beside]).form() != curve_of(two, [duplo.ORIGIN.exact(), further]).form()
+}
+
+test "Curve.form makes one run of parts that overlap" {
+    let inside = duplo.Place { x: duplo.Alg.whole(33), ..duplo.ORIGIN.exact() }
+    assert curve_of([[stretch("256", "0")], [stretch("96", "0")]], [duplo.ORIGIN.exact(), inside]).form() == one_after_the_other([stretch("256", "0")]).form()
+    let half = duplo.Place { x: duplo.Alg.whole(64), ..duplo.ORIGIN.exact() }
+    assert curve_of([[stretch("128", "0")], [stretch("128", "0")]], [duplo.ORIGIN.exact(), half]).form() == one_after_the_other([stretch("192", "0")]).form()
+}
+
+test "Curve.form sees no difference between a level crossing and a straight" {
+    let all = duplo.Pieces.new()
+    let oval = Curve.of(closed(all, "S S L*6 S S L*6")?, all).form()
+    assert Curve.of(closed(all, "X S L*6 S S L*6")?, all).form() == oval
+    assert Curve.of(closed(all, "L*12")?, all).form() != oval
+    assert Curve.of(laid_from(all, "L*12", spot(500, -321, 0, 5))?, all).form() == Curve.of(laid(all, "R*12")?, all).form()
+}
+
+test "in_order is exact where floats have the wrong sign" {
+    let tiny = duplo.Alg { a: part_of("4114"), b: part_of("11592"), c: part_of("10472"), d: part_of("-15777") }  // -3.2e-14
+    assert tiny.to_f64() > 0.0
+    assert in_order(tiny, duplo.Alg.whole(0)) == .Less && in_order(duplo.Alg.whole(0), tiny) == .Greater && in_order(tiny, tiny) == .Equal
+}
+
+test "Curve.length counts every route of a piece" {
+    let kit = duplo.Kit.new()
+    let bend = 256.0 * std.f64.PI / 6.0
+    let ramp = (320.0f64 * 320.0 + 57.6 * 57.6).sqrt()
+    let arch = (192.0f64 * 192.0 + 19.2 * 19.2).sqrt()
+    let slope = (256.0f64 * 256.0 + 5.6 * 5.6).sqrt()
+    let wanted: [f64; 10] = [128.0, bend, 2.0 * bend, 256.0, 128.0, 64.0, 96.0, slope, ramp, arch]
+    for kind in 0..duplo.REAL_PIECES {
+        let l = duplo.Layout.empty(kit.all)
+        let _ = l.put(kind, duplo.Pose.origin())
+        assert about_equal(Curve.of(l, kit.all).length(), wanted[kind])
+    }
+    assert about_equal(Curve.of(laid(kit.all, "L*12")?, kit.all).length(), 512.0 * std.f64.PI)
+}
+
+test "Curve.length counts what several routes share once" {
+    let origin = duplo.ORIGIN.exact()
+    assert about_equal(curve_of([[stretch("64", "0"), arc(30)], [stretch("64", "0"), arc(-30)]], [origin.clone(), origin.clone()]).length(), 64.0 + 128.0 * std.f64.PI / 3.0)
+    for turn in 0..24i64 {
+        let frame = duplo.Place { x: duplo.Alg { c: part_of("2"), ..duplo.Alg.whole(431) }, heading: turn, ..duplo.ORIGIN.exact() }
+        assert about_equal(curve_of([[arc(90)], [arc(15), arc(30), arc(45)]], [frame.clone(), frame.clone()]).length(), 64.0 * std.f64.PI)
+        assert about_equal(curve_of([[stretch("256", "28")], [stretch("67", "469/64"), stretch("189", "1323/64")]], [frame.clone(), frame.clone()]).length(), (256.0f64 * 256.0 + 28.0 * 28.0).sqrt())
+        assert about_equal(curve_of([[stretch("2559/10", "0")], [stretch("73/3", "0"), stretch("6947/30", "0")]], [frame.clone(), frame]).length(), 255.9)
+    }
+}
+
+test "Curve.length bridges no gap, and layers count for themselves" {
+    let origin = duplo.ORIGIN.exact()
+    let beside: Vec<Vec<duplo.Segment>> = [[stretch("100", "0")], [stretch("100", "0")]]
+    assert curve_of(beside, [origin.clone(), duplo.Place { x: duplo.Alg.whole(60), ..duplo.ORIGIN.exact() }]).length() == 160.0
+    assert curve_of(beside, [origin.clone(), duplo.Place { x: duplo.Alg.whole(101), ..duplo.ORIGIN.exact() }]).length() == 200.0
+    assert curve_of(beside, [origin.clone(), duplo.Place { z: duplo.Alg.whole(1), ..duplo.ORIGIN.exact() }]).length() == 200.0
+    assert curve_of(beside, [origin.clone(), origin.clone()]).length() == 100.0
+    assert one_after_the_other([]).length() == 0.0
+}

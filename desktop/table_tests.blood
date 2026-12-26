@@ -1,0 +1,64 @@
+/// Tables, held against what rich 15 drew.
+namespace duplotrain
+
+/// A screen that shows no colours, or all of them.
+fn a_screen(width: u64, looks: bool) -> Screen { Screen { width, help: 78, looks, colours: true, live: false } }
+
+fn lines_of(t: Table, width: u64) -> str { duplo.text_of(a_screen(width, false).painted(t.lines(width))) }
+
+fn track_pieces() -> Table {
+    Table {
+        title: "Track pieces"
+        columns: [Column { title: "id", bold: true }, Column { title: "ports", right: true }, Column { title: "notes", most: 12 }]
+        rows: [
+            [plain("straight"), plain("2"), plain("Connection pitch 128 mm")]
+            [plain("日本語 rail"), plain("12"), plain("one\ttab, one\nline")]
+        ]
+    }
+}
+
+test "a table is as wide as its contents, a column no wider than it may be" {
+    assert lines_of(track_pieces(), 60) == """
+                     Track pieces             
+        ┏━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━┓
+        ┃ id          ┃ ports ┃ notes        ┃
+        ┡━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━┩
+        │ straight    │     2 │ Connection   │
+        │             │       │ pitch 128 mm │
+        │ 日本語 rail │    12 │ one     tab, │
+        │             │       │ one          │
+        │             │       │ line         │
+        └─────────────┴───────┴──────────────┘
+
+        """
+}
+
+test "the widest columns give way first, and words that do not fit end in dots" {
+    assert lines_of(track_pieces(), 24) == """
+              Track pieces      
+        ┏━━━━━━━┳━━━━━━━┳━━━━━━┓
+        ┃ id    ┃ ports ┃ not… ┃
+        ┡━━━━━━━╇━━━━━━━╇━━━━━━┩
+        │ stra… │     2 │ Con… │
+        │       │       │ pit… │
+        │       │       │ 128  │
+        │       │       │ mm   │
+        │ 日本… │    12 │ one  │
+        │ rail  │       │ tab, │
+        │       │       │ one  │
+        │       │       │ line │
+        └───────┴───────┴──────┘
+
+        """
+}
+
+test "a terminal too narrow for any text still gets the frame" {
+    let t = Table { title: "Track pieces", columns: [Column { title: "id" }, Column { title: "ports" }], rows: [[plain("straight"), plain("2")]] }
+    assert lines_of(t, 7) == " Track \npieces \n┏━━┳━━┓\n┃  ┃  ┃\n┡━━╇━━┩\n│  │  │\n└──┴──┘\n"
+    assert lines_of(t, 2) == "Tr\nck\npi\nce\n┏┳\n┃┃\n┡╇\n││\n└┴\n"
+}
+
+test "titles are bold, and so is a column that says so" {
+    let t = Table { title: "T", columns: [Column { title: "id", bold: true }], rows: [[plain("a")]] }
+    assert duplo.text_of(a_screen(30, true).painted(t.lines(30))) == "\u{1b}[3m  T   \u{1b}[0m\n┏━━━━┓\n┃\u{1b}[1m \u{1b}[0m\u{1b}[1mid\u{1b}[0m\u{1b}[1m \u{1b}[0m┃\n┡━━━━┩\n│\u{1b}[1m \u{1b}[0m\u{1b}[1ma \u{1b}[0m\u{1b}[1m \u{1b}[0m│\n└────┘\n"
+}

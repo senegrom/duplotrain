@@ -38,7 +38,8 @@ pub fn Session.new(instance: str) -> Session {
     let first = Edit { inventory: inventory.clone(), stones: stones.clone(), unlimited: false, label: "layout change" }
     let palette = palette_json(kit)
     let boxes = sets_json(kit, sets)
-    Session { kit, sets, palette, boxes, inventory, stones, history: [Layout.empty()], edits: [first], instance: instance.clone() }
+    let empty = Layout.empty(kit.all)
+    Session { kit, sets, palette, boxes, inventory, stones, history: [empty], edits: [first], instance: instance.clone() }
 }
 
 fn Session.layout(s: Session) -> view Layout { s.history[s.history.len() - 1] }
@@ -435,7 +436,7 @@ fn Session.serve(mut s: Session, path: str, text: str, mut o: Out) fails { Refus
         "/api/undo" => s.undo()
         "/api/redo" => s.redo()
         "/api/remove" => s.remove(body)?
-        "/api/clear" => { if s.layout().len() > 0 { s.push(Layout.empty(), "clear layout")? } }
+        "/api/clear" => { if s.layout().len() > 0 { s.push(Layout.empty(s.kit.all), "clear layout")? } }
         "/api/inventory" => s.count(body)?
         "/api/unlimited" => s.set_unlimited(body)?
         "/api/add_set" => s.add_set(body)?

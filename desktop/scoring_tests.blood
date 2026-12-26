@@ -1,0 +1,63 @@
+namespace duplotrain
+
+test "score puts a loop first that uses most of the box" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 4)]
+    let search = duplo.Loops.new(kit, box, duplo.Wish { fewest: 4 }, duplo.Limits { nodes: 2000000, results: 50, pieces: 16 })
+    while search.next(kit) is .Some(f) { search.keep(move f) }
+    let best: Option<Score> = .None
+    let length: u64 = 0
+    for f in search.kept {
+        let s = score(kit, f, box)
+        assert s.total() >= 0.0
+        if (if best is .Some(b) { s.total() > b.total() } else { true }) {
+            best = .Some(s)
+            length = f.layout.len()
+        }
+    }
+    assert search.kept.len() == 7 && length == 16
+}
+
+test "score takes eight points for each millimetre that a loop has to be forced" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 2)]
+    let oval = closed(kit.all, "S L*6 S L*6")?
+    let exact = score(kit, found(oval, 0.0), box)
+    let forced = score(kit, found(oval, 2.0), box)
+    assert exact.exactness == 40.0 && forced.exactness == 24.0 && about_equal(exact.total() - forced.total(), 16.0)
+    assert forced.usage == exact.usage && forced.variety == exact.variety
+    assert score(kit, found(oval, 7.0), box).exactness == 0.0
+}
+
+test "score takes three points for a branch that leads nowhere, but none for a teardrop's tail" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.SWITCH, 1)]
+    let ring = score(kit, found(closed(kit.all, RING_WITH_STUB)?, 0.0), box)
+    assert ring.stubs == 1 && ring.stub_penalty == 3.0
+    assert about_equal(ring.total(), ring.exactness + ring.usage + ring.compactness + ring.squareness + ring.variety - 3.0)
+    let tear = score(kit, teardrop(kit.all, TEARDROP)?, box)
+    assert tear.stubs == 0 && tear.stub_penalty == 0.0
+}
+
+test "raised_pieces counts what stands on bricks, but not a bridge that carries itself" {
+    let all = duplo.Pieces.new()
+    let wanted: Vec<(str, u64)> = [
+        ("U A", 0), ("U A S", 1), ("S U A", 0), ("V D S", 0)
+        ("U A U A S", 3)  // the second ramp stands on bricks, and so does its arch
+        ("slope.0.1 S", 0), ("slope.0.1*4 S", 1)  // four slight slopes lift track by more than a brick
+        ("slope.0.1 U A", 0), ("V D slope.1.0", 0), ("slope.0.1*4 U A", 2)
+    ]
+    for (words, count) in wanted { assert raised_pieces(laid(all, words)?, all) == count }
+    let kit = kit_with("[{\"id\": \"dip\", \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 128, \"rise\": -40}, {\"type\": \"ramp\", \"run\": 128, \"rise\": 40}]}]}]")?
+    assert raised_pieces(laid(kit.all, "S dip.0.1 S")?, kit.all) == 2  // on the dip's lowest point stands everything
+}
+
+test "Score.rank puts a loop on the floor before a nicer one on bricks" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.RAMP, 2), (duplo.SPAN, 2), (duplo.STRAIGHT, 1)]
+    let up = score(kit, found(laid(kit.all, "U A S")?, 0.0), box)
+    let flat = score(kit, found(laid(kit.all, "U A")?, 0.0), box)
+    assert up.total() > flat.total() && flat.rank(up) == .Less && up.rank(flat) == .Greater && up.rank(up) == .Equal
+    let forced = score(kit, found(laid(kit.all, "U A")?, 1.0), box)
+    assert flat.rank(forced) == .Less
+}

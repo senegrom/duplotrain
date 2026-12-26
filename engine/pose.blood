@@ -164,7 +164,7 @@ pub fn Place.inverse(p: Place) -> Place {
 // ---- either ----
 
 /// The pose that `p` is seen from as the origin.
-pub fn Pose.exact_inverse(p: Pose) -> Pose { match p { .Grid(s) => .Grid(s.inverse()), .Free(q) => Pose.of(q.view().inverse()) } }
+pub fn Pose.inverse(p: Pose) -> Pose { match p { .Grid(s) => .Grid(s.inverse()), .Free(q) => Pose.of(q.view().inverse()) } }
 
 pub fn Pose.origin() -> Pose { .Grid(ORIGIN) }
 
@@ -178,8 +178,6 @@ pub fn Pose.then(p: Pose, q: Pose) -> Pose {
     if p is .Grid(s) && q is .Grid(t) { return .Grid(s.then(t)) }
     Pose.of(p.exact().then(q.exact()))
 }
-
-pub fn Pose.then_spot(p: Pose, q: Spot) -> Pose { match p { .Grid(s) => .Grid(s.then(q)), .Free(r) => Pose.of(r.view().then(q.exact())) } }
 
 pub fn Pose.reversed(p: Pose) -> Pose { match p { .Grid(s) => .Grid(s.reversed()), .Free(q) => .Free(Box.new(q.view().reversed())) } }
 
@@ -220,7 +218,7 @@ pub fn Pose.distance(p: Pose, q: Pose) -> f64 {
 }
 
 /// Where a piece lies whose connector `port` (as seen from the piece) meets the end `at`.
-pub fn Pose.frame_at(at: Pose, port: Spot) -> Pose { at.reversed().then_spot(port.inverse()) }
+pub fn Pose.frame_at(at: Pose, port: Pose) -> Pose { at.reversed().then(port.inverse()) }
 
 /// As error messages show it, for example `Pose(494.9, 166.9, 30deg)`.
 pub fn Pose.show(p: Pose) -> str {

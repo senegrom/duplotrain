@@ -1,0 +1,51 @@
+/// Near misses: open ends that could join and lie close to each other.
+namespace duplotrain
+
+/// Two open ends and how far apart they lie on the floor, in millimetres.
+pub struct Gap { a: duplo.End, b: duplo.End, size: f64 }
+
+/// Whether two open ends could join if they met. A piece never joins itself.
+pub fn could_join(l: duplo.Layout, all: duplo.Pieces, a: duplo.End, b: duplo.End) -> bool {
+    a.piece != b.piece && !l.plates_clash(all, a, b) && l.kinds_mate(all, a, b)
+}
+
+/// The `most` closest pairs, the closest first. Of equal gaps the one that comes first in the layout is the first.
+pub fn closest_gaps(l: duplo.Layout, all: duplo.Pieces, most: u64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    if most == 0 { return out }
+    let ends = l.open_ends(all)
+    let poses: Vec<duplo.Pose> = [l.pose_of(all, e) for e in ends]
+    // With floats first: only what may be among the closest is worth the exact numbers.
+    let spots: Vec<Rough> = [Rough.of(p) for p in poses]
+    let near: Vec<f64> = []
+    for i in 0..ends.len() {
+        for j in i + 1..ends.len() { if could_join(l, all, ends[i], ends[j]) { near.insert_top_k(spots[i].at_most(spots[j]), most, { x, y => x < y }) } }
+    }
+    let bound = if near.len() < most { std.f64.INFINITY } else { near[most - 1] }
+    for i in 0..ends.len() {
+        for j in i + 1..ends.len() {
+            if spots[i].at_least(spots[j]) <= bound && could_join(l, all, ends[i], ends[j]) { out.push(Gap { a: ends[i], b: ends[j], size: poses[i].distance(poses[j]) }) }
+        }
+    }
+    out.sort_by { a, b => if a.size < b.size { .Less } else if a.size > b.size { .Greater } else { .Equal } }
+    out.truncate(most)
+    out
+}
+
+/// A place on the floor in floats, and how far off they may be: they are sums of up to four rounded numbers.
+@derive(Copy)
+struct Rough { x: f64, y: f64, error: f64 }
+
+fn Rough.of(p: duplo.Pose) -> Rough {
+    let at = p.exact()
+    let (x, y, _) = p.xyz()
+    let size = 0.0
+    for n in [at.x.a.clone(), at.x.b.clone(), at.x.c.clone(), at.x.d.clone(), at.y.a.clone(), at.y.b.clone(), at.y.c.clone(), at.y.d.clone()] { size += n.to_f64().abs() }
+    Rough { x, y, error: size * 0.00000000000005 }
+}
+
+fn Rough.apart(p: Rough, q: Rough) -> f64 { ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).sqrt() }
+
+fn Rough.at_least(p: Rough, q: Rough) -> f64 { p.apart(q) * 0.999999999999 - p.error - q.error }
+
+fn Rough.at_most(p: Rough, q: Rough) -> f64 { p.apart(q) * 1.000000000001 + p.error + q.error }

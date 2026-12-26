@@ -1,0 +1,327 @@
+/// The editor's server. One thread serves everybody, so nothing comes between a request and the session. It never waits for
+/// one client: each has a phase, and a time at which that phase is over, whatever has come by then.
+namespace duplotrain.host
+
+const SECOND: u64 = 1_000_000_000
+const PATIENCE: u64 = 10 * SECOND  // with a head, with a body, with an answer that has to leave, and with a kept connection
+const DRAIN: u64 = SECOND / 4  // for the body of a refused request
+const LINGER: u64 = SECOND / 2  // for the client to close after the last answer
+const MOST_DISCARDED: u64 = 65536  // bytes, in each of these two phases
+const MOST_BODY: u64 = 2097152
+const PIECE: u64 = 65536  // the most that is read at once
+/// Callers the system keeps while the server does not get to run. A browser comes with six connections at a time.
+const BACKLOG: i32 = 64
+const LISTENER: u64 = 0  // its number at the poller; callers have those from 1 on
+const JSON: str = "application/json"
+
+@derive(Copy, Eq)
+enum Phase {
+    Head  // waits for a request, or for the rest of its head
+    Body  // waits for the rest of its body
+    Drain  // has the answer ready and takes in what is left of a refused body
+    Answer  // sends
+    Linger  // has said that no more will come, and waits for the client to close
+    Over
+}
+
+linear struct Caller {
+    fd: std.os.Fd
+    number: u64
+    phase: Phase = .Head
+    until: u64  // when the phase is over
+    reader: duplotrain.http.Reader
+    head: duplotrain.http.Head = duplotrain.http.Head {}  // of the request that is being answered
+    left: u64 = 0  // bytes that are still to come of a body, or to be discarded
+    out: std.bytes.Bytes  // what is to be sent
+    sent: u64 = 0  // how much of that has left
+    keep: bool = false  // the connection stays after this answer
+    watched: std.sys.Interest  // what the poller looks out for
+}
+
+pub linear struct Host {
+    listener: std.os.Fd
+    port: u16
+    poller: std.sys.Poller
+    events: Vec<std.sys.PollEvent> = []
+    callers: Vec<Caller>
+    came: u64 = 0  // callers so far
+    session: duplo.Session
+}
+
+/// A server that listens. Port 0 lets the system choose one.
+pub fn Host.open(port: u16) -> Host needs { std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let session = duplo.Session.new(std.enc.hex_str(std.sys.Random.bytes(8)?))
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: BACKLOG })?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let chosen = std.sys.Net.local_port(listener)?
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    Host { listener, port: chosen, poller, callers: Vec.new_linear<Caller>(), session }
+}
+
+pub fn Host.close(move h: Host) needs { std.sys.Net, std.sys.Poll } {
+    let Host { listener, port: _, poller, events: _, callers, came: _, session: _ } = move h
+    callers.drain_with { move c => c.hang_up() }
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move listener)
+}
+
+fn Caller.hang_up(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Waits until something happens, at most `most` nanoseconds, and deals with it.
+pub fn Host.turn(mut h: Host, most: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    let wait = most
+    for i in 0..h.callers.len_linear() {
+        let until = h.callers[i].until
+        wait = std.num.min(wait, if until > now { until - now } else { 0 })
+    }
+    let _ = std.sys.Poll.wait(mut h.poller, mut h.events, .Some(wait))?
+    let knocks = false
+    for k in 0..h.events.len() {
+        let number = h.events[k].token.raw
+        if number == LISTENER { knocks = true }
+        for i in 0..h.callers.len_linear() { if h.callers[i].number == number { h.serve(i) } }
+    }
+    let after = std.sys.Clock.now()
+    let i = h.callers.len_linear()
+    while i > 0 {
+        i -= 1
+        if h.callers[i].until <= after { h.time_over(i) }
+        if h.callers[i].phase != .Over { h.watch(i) }
+        if h.callers[i].phase == .Over { if (try h.callers.swap_remove(i)) is .Ok(c) { c.hang_up() } }
+    }
+    if knocks { h.let_in() }
+}
+
+/// Tells the poller what this caller waits for.
+fn Host.watch(mut h: Host, i: u64) needs { std.sys.Poll } {
+    let wish = std.sys.Interest.of(if h.callers[i].phase == .Answer { .Writable } else { .Readable })
+    if wish == h.callers[i].watched { return }
+    h.callers[i].watched = wish
+    try { std.sys.Poll.modify_fd(mut h.poller, h.callers[i].fd.borrow(), std.sys.Token { raw: h.callers[i].number }, wish)? } catch { std.sys.IoError { .. } => h.callers[i].phase = .Over }
+}
+
+fn Host.let_in(mut h: Host) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for _ in 0..BACKLOG {
+        let fd = try { std.sys.Net.accept_nonblocking(h.listener)? } catch {
+            std.sys.IoError { kind, .. } => {
+                // Too many connections are open. The poller would report the one that waits again and again.
+                if !(kind is .WouldBlock) { std.sys.Clock.sleep(std.time.millis(10)) }
+                return
+            }
+        }
+        h.came += 1
+        let watched = std.sys.Interest.of(.Readable)
+        let known = try { std.sys.Poll.register_fd(mut h.poller, fd.borrow(), std.sys.Token { raw: h.came }, watched)?; true } catch { std.sys.IoError { .. } => false }
+        if known {
+            h.callers.push_linear(Caller { fd, number: h.came, until: std.sys.Clock.now() + PATIENCE, reader: duplotrain.http.Reader.new(), out: std.bytes.Bytes.new(), watched })
+        } else { std.sys.Net.close_quiet(move fd) }
+    }
+}
+
+// ---- one caller ----
+
+/// The poller has something for this caller.
+fn Host.serve(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    if h.callers[i].phase != .Answer { if !h.callers[i].receive() { h.callers[i].phase = .Over } }
+    h.go_on(i)
+}
+
+/// Takes in what has come. False if the connection is lost.
+fn Caller.receive(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let waited = c.phase == .Head && c.reader.is_idle()
+    let most = if c.phase == .Drain || c.phase == .Linger { c.left } else { PIECE }
+    let count = try { std.sys.Net.recv_upto(c.fd, mut c.reader.input, most)? } catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+    if count == 0 { c.reader.ended = true }
+    if waited { c.until = std.sys.Clock.now() + PATIENCE }  // a request begins
+    true
+}
+
+/// Does all that can be done with what has come.
+fn Host.go_on(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    while true {
+        match h.callers[i].phase {
+            .Head => {
+                match h.callers[i].reader.next() {
+                    .More => return
+                    .Nothing => h.callers[i].part()
+                    .Broken(b) => h.callers[i].show(b)
+                    .Whole(head) => {
+                        h.callers[i].head = head
+                        h.begin(i)
+                    }
+                }
+            }
+            .Body => {
+                if h.callers[i].reader.input.len() >= h.callers[i].left { h.ask(i) } else if h.callers[i].reader.ended { h.callers[i].refuse("409 Conflict", "incomplete request body") } else { return }
+            }
+            .Drain => {
+                if !h.callers[i].discard() { return }
+                h.callers[i].phase = .Answer
+                h.callers[i].until = std.sys.Clock.now() + PATIENCE
+            }
+            .Answer => {
+                match h.callers[i].send() {
+                    .Lost => h.callers[i].phase = .Over
+                    .Stuck => return
+                    .Sent => {
+                        if !h.callers[i].keep { h.callers[i].part() } else {
+                            h.callers[i].phase = .Head
+                            h.callers[i].until = std.sys.Clock.now() + PATIENCE
+                        }
+                    }
+                }
+            }
+            .Linger => {
+                if !h.callers[i].discard() { return }
+                h.callers[i].phase = .Over
+            }
+            .Over => return
+        }
+    }
+}
+
+/// The caller's time is over.
+fn Host.time_over(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    match h.callers[i].phase {
+        .Head | .Answer => h.callers[i].part()
+        .Body => h.callers[i].refuse("408 Request Timeout", "request body timed out")
+        .Drain => h.callers[i].left = 0
+        .Linger | .Over => h.callers[i].phase = .Over
+    }
+    h.go_on(i)
+}
+
+/// Throws away what has come. True when that is all there will be, or enough.
+fn Caller.discard(mut c: Caller) -> bool {
+    c.left -= std.num.min(c.left, c.reader.input.len())
+    c.reader.input.clear()
+    c.left == 0 || c.reader.ended
+}
+
+enum Sending { Sent, Stuck, Lost }
+
+fn Caller.send(mut c: Caller) -> Sending needs { std.sys.Net } {
+    while c.sent < c.out.len() {
+        let count = try { std.sys.Net.send_from(c.fd, c.out, c.sent)? } catch { std.sys.IoError { kind, .. } => return if kind is .WouldBlock { .Stuck } else { .Lost } }
+        c.sent += count
+    }
+    c.out.clear()
+    c.sent = 0
+    .Sent
+}
+
+/// Ends the connection so that the client gets to read its answer. To close with input unread, or with input that comes later,
+/// resets the connection, and on Windows a reset takes away an answer that the client has not read yet. So the end is said
+/// first, then input is discarded until the client closes too, for a limited time.
+fn Caller.part(mut c: Caller) needs { std.sys.Net, std.sys.Clock } {
+    c.phase = .Linger
+    c.until = std.sys.Clock.now() + LINGER
+    c.left = MOST_DISCARDED
+    c.reader.input.clear()
+    try { std.sys.Net.shutdown_write(c.fd)? } catch { std.sys.IoError { .. } => c.phase = .Over }
+}
+
+// ---- requests and answers ----
+
+/// Looks at a request of which the head is known.
+fn Host.begin(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    if h.callers[i].head.waits() {
+        duplotrain.http.push_go_on(mut h.callers[i].out)
+        let _ = h.callers[i].send()
+    }
+    let head = h.callers[i].head.clone()
+    if head.method != "GET" && head.method != "POST" && head.method != "OPTIONS" {
+        h.callers[i].show(duplotrain.http.Broken { code: 501, text: "Unsupported method (${duplo.quoted(head.method)})", why: "Server does not support this operation", head })
+        return
+    }
+    let port = h.port
+    h.callers[i].left = std.num.min(head.length() ?? 0, MOST_DISCARDED)  // of a body that is promised, should the request be refused
+    try {
+        head.check(port)?
+        if head.method == "GET" {
+            let (kind, data) = file_at(head.path)?
+            h.callers[i].answer("200 OK", kind, data, false)
+        } else {
+            let length = head.length()?
+            if length > MOST_BODY { fail duplotrain.http.Refusal { status: "409 Conflict", text: "request body larger than 2 MB" } }
+            h.callers[i].left = length
+            h.callers[i].phase = .Body
+            h.callers[i].until = std.sys.Clock.now() + PATIENCE
+        }
+    } catch { duplotrain.http.Refusal { status, text } => h.callers[i].refuse(status, text) }
+}
+
+/// The type and the bytes of a file of the page. After a file's name may stand a question mark and more, not after the page's.
+fn file_at(path: str) -> (str, Vec<u8>) fails { duplotrain.http.Refusal } {
+    let name = duplotrain.http.before(path, "?")
+    let found: Option<(str, str)> = if (name == "/" || name == "/index.html") && name != path { .None } else { duplotrain.page.file(name) }
+    let .Some((kind, data)) = found else { fail duplotrain.http.Refusal { status: "404 Not Found", text: "no route $path" } }
+    (kind, std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) ?? [])
+}
+
+/// Lets the session answer a request that is complete.
+fn Host.ask(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    let length = h.callers[i].left
+    let path = h.callers[i].head.path.clone()
+    h.callers[i].left = 0
+    h.session.now = std.sys.Clock.now().to_f64() / 1_000_000.0
+    let o = duplo.Out.new()
+    try {
+        let text = duplotrain.http.utf8(h.callers[i].reader.input.view_of()[0..length])?
+        h.callers[i].reader.input.consume(length)
+        h.session.serve(path, text, mut o)?
+        h.callers[i].answer("200 OK", JSON, o.bytes, true)
+    } catch {
+        duplo.Refused { text } => h.callers[i].refuse("409 Conflict", text)
+        duplo.Conflict { .. } => {
+            o = duplo.Out.new()
+            o.open('{')
+            o.key("error")
+            o.text("The session changed in another tab, or this page is out of date. Your action was not applied. Review the refreshed layout and try again.")
+            o.key("code")
+            o.text("stale_revision")
+            o.key("state")
+            o.state(h.session, .None)
+            o.close('}')
+            h.callers[i].answer("409 Conflict", JSON, o.bytes, true)
+        }
+    }
+}
+
+/// Turns a request down. The connection closes after it, but first the body is taken in that the client may still be sending
+/// (see part). Never for long: that a body was promised does not mean that it will come.
+fn Caller.refuse(mut c: Caller, status: str, text: str) needs { std.sys.Clock } {
+    let o = duplo.Out.new()
+    o.open('{')
+    o.key("error")
+    o.text(text)
+    o.close('}')
+    let left = if c.phase == .Head { c.left } else { 0 }
+    c.answer(status, JSON, o.bytes, false)
+    if left > 0 {
+        c.phase = .Drain
+        c.left = left
+        c.until = std.sys.Clock.now() + DRAIN
+    }
+}
+
+/// `keep`: the connection may stay for the next request, if the client asked for it.
+fn Caller.answer(mut c: Caller, status: str, kind: str, body: [u8], keep: bool) needs { std.sys.Clock } {
+    c.keep = keep && c.head.keeps()
+    if !c.head.is_old() { duplotrain.http.push_head(mut c.out, status, kind, body.len(), !c.keep, std.sys.Clock.wall()) }
+    if c.head.method != "HEAD" { c.out.push_bytes(body) }
+    c.phase = .Answer
+    c.until = std.sys.Clock.now() + PATIENCE
+}
+
+/// Answers a broken request with a page.
+fn Caller.show(mut c: Caller, b: duplotrain.http.Broken) needs { std.sys.Clock } {
+    c.head = b.head.clone()
+    c.answer("${b.code} ${b.text}", "text/html;charset=utf-8", std.bytes.of_str(b.page()), false)
+}

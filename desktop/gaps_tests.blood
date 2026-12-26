@@ -1,0 +1,49 @@
+namespace duplotrain
+
+test "closest_gaps pairs only ends that could join" {
+    let all = duplo.Pieces.new()
+    assert closest_gaps(laid(all, "S")?, all, 5).len() == 0  // a piece never closes into itself
+    let l = duplo.Layout.empty(all)
+    let first = l.put(duplo.LEVEL_CROSSING, duplo.Pose.origin())
+    let second = l.put(duplo.LEVEL_CROSSING, spot(400, 0, 0, 0))
+    let _ = l.put(duplo.STRAIGHT, spot(0, 400, 0, 0))
+    let gaps = closest_gaps(l, all, 100)
+    assert gaps.len() == 8  // twelve pairs of ends, but for the four between the two road plates
+    assert gaps.all { g => g.a.piece != g.b.piece && !(g.a.piece == first && g.b.piece == second) }
+    assert could_join(l, all, duplo.End { piece: 0, port: 1 }, duplo.End { piece: 2, port: 0 }) && !could_join(l, all, duplo.End { piece: 0, port: 1 }, duplo.End { piece: 1, port: 0 })
+}
+
+test "closest_gaps leaves out the top of a ramp that ordinary track meets" {
+    let all = duplo.Pieces.new()
+    let l = laid(all, "U")?
+    let top = l.pose_of(all, duplo.End { piece: 0, port: 1 })
+    let flat = l.put(duplo.STRAIGHT, top.frame_at(duplo.Pose.origin().reversed()))
+    let up = duplo.End { piece: 0, port: 1 }
+    let there = duplo.End { piece: flat, port: 0 }
+    assert l.pose_of(all, up).meets(l.pose_of(all, there))
+    assert l.meeting_pairs(all) == [(up, there)] && l.joinable_pairs(all).len() == 0
+    let gaps = closest_gaps(l, all, 3)
+    let foot = duplo.End { piece: 0, port: 0 }
+    assert gaps.len() == 2 && gaps[0].a == foot && gaps[0].b == there && gaps[1].b == duplo.End { piece: flat, port: 1 }
+    assert refusal(try l.join(all, up, there, true)) == "ramp and straight cannot join there: a ramp's top takes only an arch's foot, and an arch's foot only a ramp's top"
+    l.connect(up, there)
+    assert l.joint_issues(all).len() == 1 && l.joint_issues(all)[0].problems == ["mismatched bridge joint"]
+}
+
+test "closest_gaps keeps equal gaps in the order of the ends" {
+    let all = duplo.Pieces.new()
+    // Loose crossings, in a square and in a row, and buffers whose bumpers join nothing.
+    for columns in [20i64, 1] {
+        let l = duplo.Layout.empty(all)
+        for i in 0..100i64 { let _ = l.put(duplo.CROSSING, spot(400 * (i % columns), 400 * (i / columns), 0, 0)) }
+        for i in 0..4i64 { let _ = l.put(duplo.BUFFER, spot(-1000, 300 * i, 0, 0)) }
+        let every = closest_gaps(l, all, 400)
+        assert every.all { g => !(l.placed[g.a.piece].kind == duplo.BUFFER && g.a.port == 1) && !(l.placed[g.b.piece].kind == duplo.BUFFER && g.b.port == 1) }
+        for i in 1..every.len() { assert every[i - 1].size < every[i].size || every[i - 1].size == every[i].size && (every[i - 1].a, every[i - 1].b) < (every[i].a, every[i].b) }
+        for most in [0u64, 1, 5, 12] {
+            let some = closest_gaps(l, all, most)
+            assert some.len() == most
+            for i in 0..most { assert some[i].a == every[i].a && some[i].b == every[i].b && some[i].size == every[i].size }
+        }
+    }
+}

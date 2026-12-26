@@ -1,0 +1,39 @@
+/// JSON for files and for other programs: two blanks for every level, as `json.dumps(..., indent=2)` writes it.
+namespace duplotrain
+
+pub fn indented(j: duplo.Json) -> str {
+    let out = std.bytes.Bytes.new()
+    push_indented(mut out, j, 1)
+    duplo.text_of(out)
+}
+
+fn push_indented(mut out: std.bytes.Bytes, j: duplo.Json, level: u64) {
+    match j {
+        .List(items) if items.len() > 0 => {
+            for i in 0..items.len() {
+                push_break(mut out, if i > 0 { "," } else { "[" }, level)
+                push_indented(mut out, items[i], level + 1)
+            }
+            push_break(mut out, "", level - 1)
+            out.push_byte(']')
+        }
+        .Table(entries) if entries.len() > 0 => {
+            for i in 0..entries.len() {
+                push_break(mut out, if i > 0 { "," } else { "{" }, level)
+                duplo.write_text(mut out, entries[i].key)
+                out.push_str(": ")
+                push_indented(mut out, entries[i].value, level + 1)
+            }
+            push_break(mut out, "", level - 1)
+            out.push_byte('}')
+        }
+        _ => j.write(mut out, true)
+    }
+}
+
+/// A mark, and then a new line at this level.
+fn push_break(mut out: std.bytes.Bytes, mark: str, level: u64) {
+    out.push_str(mark)
+    out.push_byte('\n')
+    for _ in 0..level { out.push_str("  ") }
+}

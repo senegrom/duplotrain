@@ -1,0 +1,97 @@
+/// The commands of the program and their options.
+namespace duplotrain
+
+/// What comes after an option.
+pub enum Takes {
+    Nothing
+    OnOff(str)  // the name of the option that says the opposite
+    Whole { low: i64, high: Option<i64> }
+    Length  // a number of millimetres from 0 on
+    Words
+    Source  // a file that must be there
+    Target  // a file that may be there
+    Folder
+}
+
+/// `shown` is what the help calls the default, and `many` says that the option can be given several times.
+pub struct Opt { name: str, short: str = "", takes: Takes, many: bool = false, shown: str = "", help: str = "" }
+
+/// `reads` says that the command wants the name of a layout file.
+pub struct Command { name: str, reads: bool = false, about: str, options: Vec<Opt> }
+
+fn whole_from(low: i64) -> Takes { .Whole { low, high: .None } }
+
+const MOST_OWNED: i64 = 10000
+
+fn catalog_option() -> Opt { Opt { name: "--catalog", takes: .Source, many: true, help: "Extra piece-catalogue JSON, overriding built-ins by id." } }
+
+/// The option for the number of a piece: `level_crossing` becomes `--level-crossing`.
+fn piece_option(id: str) -> Opt {
+    Opt { name: "--${id.replace("_", "-")}", takes: .Whole { low: 0, high: .Some(MOST_OWNED) }, help: "Non-negative whole number of '$id' pieces you own." }
+}
+
+/// All commands in the order of the alphabet. `ids` are the built-in pieces.
+pub fn commands(ids: Vec<str>) -> Vec<Command> {
+    [
+        Command {
+            name: "check", reads: true
+            about: "Check recorded joints and closure. Exit 1 for open or unacceptable layouts.\n\nA positive --slop accepts a forced fit within that total planar gap budget, not an exact closure or a guarantee that physical track will fit."
+            options: [
+                catalog_option()
+                Opt { name: "--slop", takes: .Length, shown: "0.0", help: "Accept this total planar joint gap in mm; never ignores height or heading errors." }
+            ]
+        }
+        Command {
+            name: "classify", reads: true
+            about: "Where does a saved layout sit on the looping ladder?\n\nSimulates a train entering every drivable piece through each of its connectors, under every initial switch-tongue setting, with the layout's action stones in effect. Joints must be exact: `check` lists any that are not."
+            options: [
+                Opt { name: "--max-runs", takes: whole_from(1), shown: "100000", help: "Maximum simulations; exceeding this budget produces no verdict." }
+                catalog_option()
+            ]
+        }
+        Command { name: "demo", about: "Build and render the classic starter oval (12 curves + 4 straights).", options: [Opt { name: "--out", short: "-o", takes: .Target }] }
+        Command {
+            name: "gui"
+            about: "Open the interactive track designer in your browser.\n\nBuild track by clicking pieces onto open ends, then let the solver close the loop with whatever is left in your box."
+            options: [
+                Opt { name: "--port", takes: .Whole { low: 0, high: .Some(65535) }, shown: "8137" }
+                Opt { name: "--no-browser", takes: .Nothing, help: "Don't open a browser tab." }
+            ]
+        }
+        networks_options(ids)
+        perfect_options(ids)
+        Command { name: "pieces", about: "List the known track pieces.", options: [catalog_option(), Opt { name: "--json", takes: .Nothing, help: "Machine-readable output." }] }
+        Command { name: "render", reads: true, about: "Render a saved layout JSON to an image.", options: [catalog_option(), Opt { name: "--out", short: "-o", takes: .Target }] }
+        Command { name: "sets", about: "List the LEGO sets the inventory shortcut knows about.", options: [] }
+        Command { name: "solve", about: "Find closed loops buildable from your pieces.", options: solve_options(ids) }
+    ]
+}
+
+fn solve_options(ids: Vec<str>) -> Vec<Opt> {
+    let out: Vec<Opt> = [piece_option(id) for id in ids]
+    let others: Vec<Opt> = [
+        Opt { name: "--set", takes: .Words, many: true, help: "Add a whole boxed set's pieces (e.g. --set 10874 --set 10882); repeatable." }
+        Opt { name: "--inventory", takes: .Source, help: "JSON file {\"curve\": 12, \"straight\": 4, ...}; merged with the flags. Pieces added via --catalog have no dedicated flag and are counted here." }
+        catalog_option()
+        Opt { name: "--slop", takes: .Length, shown: "0.0", help: "Total closing gap (mm) the joints may absorb; 0 = exact loops only." }
+        Opt { name: "--min-pieces", takes: whole_from(0), shown: "4", help: "Shortest loop to look for: the search starts there and lengthens a piece at a time." }
+        Opt { name: "--max-pieces", takes: whole_from(1), help: "Look only for loops of at most this many pieces (the shortest are found first)." }
+        Opt {
+            name: "--max-results", takes: whole_from(1), shown: "25"
+            help: "How many loops to find and rank, the shortest first; with reversing loops, as many teardrops again, looked for as far as the loops went."
+        }
+        Opt { name: "--max-nodes", takes: whole_from(1), shown: "2000000", help: "The search's budget, in states searched." }
+        Opt { name: "--use-all", takes: .Nothing, help: "Only layouts using every owned piece a loop can take (no buffer or off-ramp)." }
+        Opt {
+            name: "--reversing", takes: .OnOff("--no-reversing")
+            help: "Also propose reversing loops: stem-tailed teardrops with a straight on the tail, where a direction-change stone turns the train back. Default: on when a --set provides that stone."
+        }
+        Opt {
+            name: "--out", short: "-o", takes: .Folder
+            help: "Directory for rendered images and layout JSON, replacing an earlier run's loop_NN files there; omit for a text listing only."
+        }
+        Opt { name: "--top", takes: whole_from(0), shown: "10", help: "How many to save." }
+    ]
+    out.append_move(move others)
+    out
+}

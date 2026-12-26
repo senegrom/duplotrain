@@ -1,0 +1,86 @@
+/// How nice a loop is. That it closes is no question here: this ranks the loops that do.
+///
+/// Up to 40 points for a loop that fits exactly, 25 for using all the pieces there are, 15 for dense track, 10 for a square
+/// floor plan and 10 for using every kind of piece; 3 points less for every branch that leads nowhere. Whatever the score, a
+/// loop that needs fewer stacks of bricks to stand on comes first.
+namespace duplotrain
+
+/// A brick's height, in fifths of a millimetre.
+const BRICK: i64 = 96
+
+pub struct Score {
+    exactness: f64
+    usage: f64
+    compactness: f64
+    squareness: f64
+    variety: f64
+    stub_penalty: f64
+    raised: u64  // pieces that stand on bricks
+    stubs: u64  // branches that lead nowhere
+}
+
+pub fn Score.total(s: Score) -> f64 { s.exactness + s.usage + s.compactness + s.squareness + s.variety - s.stub_penalty }
+
+/// The better one first.
+pub fn Score.rank(a: Score, b: Score) -> Ordering {
+    if a.raised != b.raised { return a.raised.cmp(b.raised) }
+    if a.total() > b.total() { .Less } else if a.total() < b.total() { .Greater } else { .Equal }
+}
+
+/// `box` is what it was built from: how many there are of each piece.
+pub fn score(kit: duplo.Kit, found: duplo.Found, box: Vec<(u64, i64)>) -> Score {
+    let l = found.layout
+    let owned: i64 = 0
+    let kinds: u64 = 0
+    for (_, n) in box {
+        owned += n
+        if n > 0 { kinds += 1 }
+    }
+    let (width, height) = size_of_layout(kit, l)
+    let around = 2.0 * (width + height)
+    // Track for each millimetre round the floor plan, where a circle would have pi / 4 if track were a line.
+    let density = if around > 0.0 { std.num.min(1.0, Curve.of(l, kit.all).length() / around / 0.785) } else { 0.0 }
+    let long = std.num.max(width, height)
+    let square = if long > 0.0 { std.num.min(width, height) / long } else { 0.0 }
+    // The tail of a teardrop ends open by design: its stone clips on there.
+    let stubs = l.open_ends(kit.all).len() - if found.reversing { 1 } else { 0 }
+    Score {
+        exactness: if found.gap == 0.0 { 40.0 } else { std.num.max(0.0, 40.0 - 8.0 * found.gap) }
+        usage: 25.0 * (l.len().to_f64() / std.num.max(1i64, owned).to_f64())
+        compactness: 15.0 * density
+        squareness: 10.0 * square
+        variety: 10.0 * (l.counts().len().to_f64() / std.num.max(1u64, kinds).to_f64())
+        stub_penalty: 3.0 * stubs.to_f64()
+        raised: raised_pieces(l, kit.all)
+        stubs
+    }
+}
+
+/// The width and height of the floor plan, in millimetres.
+pub fn size_of_layout(kit: duplo.Kit, l: duplo.Layout) -> (f64, f64) {
+    let r = l.bounds(kit.prints)
+    (r.right - r.left, r.high - r.low)
+}
+
+/// How many pieces stand on stacks of bricks: those a brick or more above the lowest track, but for an arch whose foot rests
+/// on a ramp that is not raised itself. A bridge carries itself.
+fn raised_pieces(l: duplo.Layout, all: duplo.Pieces) -> u64 {
+    if l.len() == 0 { return 0 }
+    let lows: Vec<duplo.Alg> = [p.at.height().add(all.low[p.kind]) for p in l.placed]
+    let floor = lows[0].clone()
+    for z in lows { if in_order(z, floor) == .Less { floor = z.clone() } }
+    let brick = floor.add(duplo.Alg.fraction(duplo.part(BRICK, 5)))
+    let raised: Vec<bool> = [in_order(z, brick) != .Less for z in lows]
+    let count: u64 = 0
+    for i in 0..l.len() { if raised[i] && !rests_on_ramp(l, all, i, raised) { count += 1 } }
+    count
+}
+
+fn rests_on_ramp(l: duplo.Layout, all: duplo.Pieces, i: u64, raised: Vec<bool>) -> bool {
+    let ports = all.list[l.placed[i].kind].ports
+    for port in 0..ports.len() {
+        if ports[port].kind != .ArchFoot { continue }
+        if l.joined(duplo.End { piece: i, port }) is .Some(e) { if !raised[e.piece] && all.list[l.placed[e.piece].kind].ports[e.port].kind == .RampTop { return true } }
+    }
+    false
+}
