@@ -98,7 +98,7 @@ fn with_root3(p: i64, q: i64) -> Alg {
 pub const HEADINGS: i64 = 24
 
 /// The lattice pose at this place, if there is one.
-pub fn Place.on_lattice(p: Place) -> Option<Spot> {
+fn Place.on_lattice(p: Place) -> Option<Spot> {
     if p.heading % 2 != 0 || !p.x.b.is_zero() || !p.x.d.is_zero() || !p.y.b.is_zero() || !p.y.d.is_zero() || !p.z.is_rational() { return .None }
     let .Some(a) = whole(p.x.a.sub(p.y.c).mul_i64(20)) else { return .None }
     let .Some(b) = whole(p.x.c.mul_i64(40)) else { return .None }
@@ -155,6 +155,9 @@ pub fn Place.then(p: Place, q: Place) -> Place {
 }
 
 pub fn Place.reversed(p: Place) -> Place { Place { x: p.x.clone(), y: p.y.clone(), z: p.z.clone(), heading: (p.heading + 12) % HEADINGS } }
+
+/// Its mirror image: left and right have changed places.
+pub fn Place.mirrored(p: Place) -> Place { Place { x: p.x.clone(), y: p.y.neg(), z: p.z.clone(), heading: floor_rem(-p.heading, HEADINGS) } }
 
 pub fn Place.inverse(p: Place) -> Place {
     let (x, y) = turned(p.x.neg(), p.y.neg(), -p.heading)

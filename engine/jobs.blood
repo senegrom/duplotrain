@@ -4,7 +4,6 @@ namespace duplo
 pub const SORTS: [str; 6] = ["discovery", "pieces", "footprint", "scarce", "junctions", "bridges"]
 const MOST_RESULTS: u64 = 50
 const MOST_IDLE: f64 = 1200000.0  // milliseconds after which a search is given up that nobody asks about
-const TURNS_PER_TICK: u64 = 32
 
 // ---- what is asked for ----
 

@@ -348,7 +348,7 @@ fn Out.offer(mut o: Out, kit: Kit, index: u64, offer: Offer, base: Layout, revis
 // ---- why nothing can be found ----
 
 /// Why no completion can join one of these ends, if a bridge's end is among them that nothing left goes with.
-pub fn joint_gap_reason(kit: Kit, base: Layout, ends: Vec<End>, stock: Vec<(u64, i64)>) -> Option<str> {
+fn joint_gap_reason(kit: Kit, base: Layout, ends: Vec<End>, stock: Vec<(u64, i64)>) -> Option<str> {
     let all = kit.all
     let offered: Vec<Kind> = []
     for (kind, _) in placeable(kit, stock, base, base.open_ends(all)) { for p in all.list[kind].ports { offered.push(p.kind) } }
@@ -366,7 +366,7 @@ pub fn joint_gap_reason(kit: Kit, base: Layout, ends: Vec<End>, stock: Vec<(u64,
 }
 
 /// Why no ordinary completion can join two ends at different heights, if the pieces left cannot climb that far.
-pub fn height_gap_reason(kit: Kit, base: Layout, grow: End, close: End, stock: Vec<(u64, i64)>) -> Option<str> {
+fn height_gap_reason(kit: Kit, base: Layout, grow: End, close: End, stock: Vec<(u64, i64)>) -> Option<str> {
     let (_, _, p) = base.pose_of(kit.all, grow).xyz()
     let (_, _, q) = base.pose_of(kit.all, close).xyz()
     let height = (p - q).abs()

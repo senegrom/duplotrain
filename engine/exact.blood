@@ -95,14 +95,3 @@ pub fn Alg.twentieths_up(x: Alg) -> i64 {
     while all.sub(Alg.whole(n - 1)).sign() <= 0 { n -= 1 }
     n
 }
-
-/// Which of two numbers comes first in a list sorted by their parts. This is not their order by size.
-pub fn Alg.cmp_parts(x: Alg, y: Alg) -> Ordering {
-    let by_a = x.a.cmp(y.a)
-    if by_a != .Equal { return by_a }
-    let by_b = x.b.cmp(y.b)
-    if by_b != .Equal { return by_b }
-    let by_c = x.c.cmp(y.c)
-    if by_c != .Equal { return by_c }
-    x.d.cmp(y.d)
-}

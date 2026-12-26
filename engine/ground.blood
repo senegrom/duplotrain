@@ -10,6 +10,7 @@ pub trait Nav {
     /// The place that lies there as seen from here.
     fn laid(p: Self, step: Self) -> Self from {}
     fn turned_round(p: Self) -> Self from {}
+    /// The same place, to be kept: of a `clone` the compiler does not know that it lends nothing.
     fn copied(p: Self) -> Self from {}
     /// Where `p` comes to lie when all is moved so that `target` lies on `anchor`.
     fn onto(p: Self, target: Self, anchor: Self) -> Self from {}
@@ -170,7 +171,7 @@ fn enclosed(r: i64, k: i64) -> (i64, i64) {
 
 /// `a / b` rounded down, `b` above 0.
 @inline
-pub fn floor_div_i64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((-a + b - 1) / b) } }
+fn floor_div_i64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((-a + b - 1) / b) } }
 
 /// How long the eight directions are in which distances are bounded, times 1e9 and rounded up.
 const NORMS: [i64; 8] = [1000000001, 1000000001, 1414213563, 1414213563, 2236067978, 2236067978, 2236067978, 2236067978]

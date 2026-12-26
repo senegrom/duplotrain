@@ -256,7 +256,7 @@ fn slope(run: f64, rise: f64, spacing: f64) -> Vec<Sample> {
 }
 
 /// Points of a route at most `spacing` millimetres apart, both ends among them.
-pub fn Route.samples(r: Route, spacing: f64) -> Vec<Sample> {
+fn Route.samples(r: Route, spacing: f64) -> Vec<Sample> {
     let x = r.start.x.to_f64()
     let y = r.start.y.to_f64()
     let z = r.start.z.to_f64()

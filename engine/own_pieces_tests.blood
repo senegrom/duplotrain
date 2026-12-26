@@ -1,0 +1,45 @@
+/// What holds for pieces that the box does not have. A user's file may bring any, also some that nobody would build.
+namespace duplo
+
+fn read_own(text: str) -> Pieces fails { Refused } {
+    let c = Catalogue.new()
+    c.add("own.json", Json.read(text)?)?
+    c.pieces()?
+}
+
+/// A piece of one route, which is a straight line. `run` is its length as JSON.
+fn a_line(id: str, run: str) -> str { "{\"id\": \"$id\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": $run}]}]}" }
+
+test "a number may have any exponent, also the smallest whole number there is" {
+    for power in ["-9223372036854775808", "-9223372036854775809", "9223372036854775807", "65", "-65"] {
+        let said = try {
+            let _ = read_own("[${a_line("odd", "\"1e$power\"")}]")?
+            "read"
+        } catch { Refused { text } => text }
+        assert said == "cannot read a catalogue number from '1e$power'"
+    }
+    assert read_own("[${a_line("fine", "\"64e-64\"")}]")?.list.len() == REAL_PIECES + 1
+}
+
+test "no train comes in by a sealed port, also where a junction has one" {
+    let all = read_own("""
+        [{"id": "fork", "sealed_ports": [2], "paths": [
+            {"segments": [{"type": "arc", "radius": 256, "degrees": 30}]}, {"segments": [{"type": "arc", "radius": 256, "degrees": -30}]}
+        ]}]
+        """)?
+    let l = Layout.empty(all)
+    let _ = l.put(REAL_PIECES, Pose.origin())
+    assert Drive.new(all, l).starts(all) == [End { piece: 0, port: 0 }, End { piece: 0, port: 1 }]
+}
+
+test "a level ramp is a straight, and the same route twice is not the same as once" {
+    let all = read_own("""
+        [{"id": "level", "paths": [{"segments": [{"type": "straight", "run": 64}, {"type": "ramp", "run": 64, "rise": 0}]}]},
+         {"id": "doubled", "paths": [
+            {"segments": [{"type": "straight", "run": 64}]}, {"segments": [{"type": "straight", "run": 64}]}, {"start": {"y": 100}, "segments": [{"type": "straight", "run": 64}]}
+         ]}]
+        """)?
+    assert all.list[REAL_PIECES].entries() == [0]
+    // Turned round it has its routes at the same places, but two where there was one.
+    assert all.list[REAL_PIECES + 1].entries() == [0, 1, 2, 3]
+}

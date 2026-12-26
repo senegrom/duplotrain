@@ -59,9 +59,9 @@ pub fn Catalogue.pieces(c: Catalogue) -> Pieces fails { Refused } {
 /// Something that must be there is not.
 struct Missing { key: str }
 
-fn Json.field(j: Json, key: str) -> Json fails { Missing } {
+fn Json.field(j: Json, key: str) -> view Json fails { Missing } {
     let .Some(value) = j.get(key) else { fail Missing { key: key.clone() } }
-    value.to_owned()
+    value
 }
 
 /// The same with nothing in its place.
@@ -116,7 +116,7 @@ fn decimal(text: str) -> Option<rational.Rational> {
     if mark < text.len() {
         let .Some(n) = whole_number(text[mark + 1..]) else { return .None }
         power = (try n.to_i64_checked()).ok() ?? 65
-        if power.abs() > 64 { return .None }
+        if power < -64 || power > 64 { return .None }
     }
     let front = text[..mark]
     let dot = std.bytes.of_str(front).find_index { b => b == '.' } ?? front.len()
@@ -261,7 +261,7 @@ fn sealed_ports(value: Json) -> Option<Vec<std.bigint.BigInt>> {
 }
 
 /// A piece as a file describes it.
-pub fn read_piece(spec: Json) -> Piece fails { Refused } {
+fn read_piece(spec: Json) -> Piece fails { Refused } {
     if spec is .Table(_) {} else { fail Refused { text: "a piece must be an object" } }
     let id = if spec.get("id") is .Some(j) { if j is .Text(s) { s.clone() } else { "" } } else { "" }
     if stripped(id).is_empty() || python_chars(id).len() > LONGEST_NAME || id.contains("\t") || id.contains("\n") { fail Refused { text: "a piece needs an id, one line of 1 to $LONGEST_NAME characters" } }

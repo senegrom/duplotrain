@@ -28,8 +28,7 @@ pub fn dispatch(handle: u64, now_ms: f64, path: [u8], body: [u8]) -> u32 {
 @export("read_reply")
 pub fn read_reply(handle: u64, mut out: [u8]) -> u32 {
     let .Some(desk) = std.hot.try_box_take<Desk>(handle) else { return 0 }
-    let length = std.num.min(desk.reply.len(), out.len())
-    for i in 0..length { out[i] = desk.reply.view_of()[i] }
+    let length = std.slice.copy_bytes(mut out, desk.reply.view_of())
     std.hot.box_put<Desk>(handle, move desk)
     length.to_u32()
 }

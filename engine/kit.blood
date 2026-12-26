@@ -124,6 +124,7 @@ fn Kind.partners(k: Kind) -> u8 { match k { .Track => 1, .RampTop => 4, .ArchFoo
 struct Market {
     box: Vec<(u64, i64)>
     fixed: u8  // offered by the track that lies already
+    most: u8  // offered by anything at all
     joints: Vec<bool>  // whether it can lie between two joints,
     tips: Vec<bool>  // and whether at the tip of a tail
     open: Vec<u8>  // all its connectors
@@ -135,6 +136,7 @@ struct Market {
 fn Market.offers(m: Market, i: u64, at_tips: Option<view Vec<u8>>) -> u8 {
     let out = m.fixed
     for k in 0..m.box.len() {
+        if out == m.most { break }
         if k == i && m.box[k].1 == 1 { continue }
         if m.joints[k] { out |= m.open[k] }
         if m.tips[k] && at_tips is .Some(tips) { out |= tips[k] }
@@ -161,8 +163,9 @@ const NO_PORT: u64 = 64
 /// a teardrop's tail takes, where nothing joins them: such a ramp, for example, but never the foot of an arch, which would stand on nothing. The two kinds of place
 /// are settled together: a tip is a partner to the piece after it, and to no other.
 pub fn usable(kit: Kit, box: Vec<(u64, i64)>, fixed: Vec<Kind>, tails: bool) -> (Vec<(u64, i64)>, Vec<u64>) {
-    let m = Market { box: [], fixed: 0, joints: [], tips: [], open: [], leaving: [], left: [] }
+    let m = Market { box: [], fixed: 0, most: 0, joints: [], tips: [], open: [], leaving: [], left: [] }
     for k in fixed { m.fixed |= k.bit() }
+    m.most = m.fixed
     for (kind, n) in box {
         if n <= 0 || kit.about[kind].moves.len() == 0 { continue }
         let p = kit.all.list[kind]
@@ -175,6 +178,7 @@ pub fn usable(kit: Kit, box: Vec<(u64, i64)>, fixed: Vec<Kind>, tails: bool) -> 
             leaving |= p.ports[way.exit].kind.bit()
             for k in 0..p.ports.len() { if k != way.exit && !p.ports[k].sealed { left |= p.ports[k].kind.bit() } }
         }
+        m.most |= open
         m.box.push((kind, n))
         m.joints.push(true)
         m.tips.push(tails)

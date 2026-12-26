@@ -36,7 +36,7 @@ pub fn Layout.len(l: Layout) -> u64 { l.placed.len() }
 /// What a layout needs to know about the pieces: those of the box, or a catalogue.
 pub struct Pieces {
     list: Vec<Piece>
-    real: u64  // so many of them can stand in a layout, the first ones
+    ids: Map<str, u64>  // where to find each that can stand in a layout
     ports: u64  // the most that one of them has
     low: Vec<Alg>  // the lowest point of each above its origin
     under_top: Option<Alg>  // how far below an open connector of a bridge the piece reaches that goes there: below the top of a ramp,
@@ -46,7 +46,10 @@ pub struct Pieces {
 /// The pieces of the box.
 pub fn Pieces.new() -> Pieces { Pieces.of(box_of_pieces(), REAL_PIECES) }
 
+/// The first `real` ones can stand in a layout.
 pub fn Pieces.of(move list: Vec<Piece>, real: u64) -> Pieces {
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..real { ids.insert(list[i].id.clone(), i) }
     let ports: u64 = 0
     let low: Vec<Alg> = []
     let under_top: Option<Alg> = .None
@@ -61,13 +64,10 @@ pub fn Pieces.of(move list: Vec<Piece>, real: u64) -> Pieces {
         }
         low.push(deepest)
     }
-    Pieces { list, real, ports, low, under_top, under_foot }
+    Pieces { list, ids, ports, low, under_top, under_foot }
 }
 
-pub fn Pieces.find(all: Pieces, id: str) -> Option<u64> {
-    for i in 0..all.real { if all.list[i].id == id { return .Some(i) } }
-    .None
-}
+pub fn Pieces.find(all: Pieces, id: str) -> Option<u64> { all.ids.lookup(id) }
 
 // ---- looking ----
 

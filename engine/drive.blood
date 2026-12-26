@@ -61,12 +61,13 @@ pub fn Drive.new(all: Pieces, layout: Layout) -> Drive {
 /// The bit for a stone in the middle of a piece (`port` nothing) or at one of its faces.
 fn stone_place(port: Option<u64>) -> u64 { if port is .Some(p) { p + 1 } else { 0 } }
 
-/// Every place to put a train: a piece that can be driven through, and the port it comes in by.
+/// Every place to put a train: a piece that can be driven through, and the port it comes in by, which is never a sealed one.
 pub fn Drive.starts(d: Drive, all: Pieces) -> Vec<End> {
     let out: Vec<End> = []
     for i in 0..d.layout.len() {
         if !d.drivable[i] { continue }
-        for port in 0..all.list[d.layout.placed[i].kind].ports.len() { out.push(End { piece: i, port }) }
+        let ports = all.list[d.layout.placed[i].kind].ports
+        for port in 0..ports.len() { if !ports[port].sealed { out.push(End { piece: i, port }) } }
     }
     out
 }

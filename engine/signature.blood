@@ -65,10 +65,7 @@ pub fn signature(kit: Kit, kinds: Vec<u64>, base: u64, legs: Vec<Leg>, into: Opt
 
 fn Mark.driven_back(m: Mark) -> Mark { Mark { entry: m.exit, exit: m.entry, ..m } }
 
-pub fn Traits.way(t: Traits, entry: u64, exit: u64) -> Way {
-    let i = t.ways.find_index { w => w.entry == entry && w.exit == exit }
-    t.ways[i ?? 0].clone()
-}
+fn Traits.way(t: Traits, entry: u64, exit: u64) -> view Way { t.ways[t.ways.find_index({ w => w.entry == entry && w.exit == exit }) ?? 0] }
 
 /// The walk laid as its mirror image, if there is a piece for every part of it.
 fn mirrored(kit: Kit, seen: Vec<Mark>) -> Option<Vec<Mark>> {
