@@ -23,7 +23,9 @@ runs:
         cd "$RUNNER_TEMP"
         mkdir blood
         curl -fsSL --retry 5 -o "$file" "https://github.com/anomalyco/blood/releases/download/v$version/$file"
-        command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; } # macOS
-        echo "$sum  $file" | sha256sum --check
+        echo "$sum  $file" | sha256sum -c # macOS knows no --check
         "$tar" -xf "$file" -C blood
         echo "$PWD/$bin" >> "$GITHUB_PATH"
+    # The packages that package.lock names, into a cache where every build of this run finds them.
+    - shell: bash
+      run: blood pkg fetch
