@@ -7,16 +7,13 @@ namespace duplo
 pub struct Depth { units: i64, exact: Alg }
 
 pub trait Nav {
-    /// The place where `step` leads from here.
-    fn laid(p: Self, step: Spot) -> Self from {}
+    /// The place that lies there as seen from here.
+    fn laid(p: Self, step: Self) -> Self from {}
     fn turned_round(p: Self) -> Self from {}
+    /// The same place, to be kept: of a `clone` the compiler does not know that it lends nothing.
     fn copied(p: Self) -> Self from {}
     /// Where `p` comes to lie when all is moved so that `target` lies on `anchor`.
     fn onto(p: Self, target: Self, anchor: Self) -> Self from {}
-    /// Where it lies on the floor as seen from `anchor`, and how much higher, if that is on the grid. All places from which moves
-    /// lead to an anchor are on the grid as seen from there, wherever it lies itself.
-    fn floor_from(p: Self, anchor: Self) -> Option<Spot>
-    fn rise_from(p: Self, anchor: Self) -> Option<i64>
     /// How far apart two places are, seen from above.
     fn far(p: Self, q: Self) -> f64
     /// By how many steps of 15 degrees their headings differ.
@@ -29,11 +26,30 @@ pub trait Nav {
     /// The heading in steps of 15 degrees.
     fn course(p: Self) -> i64
     fn shift(p: Self) -> Point
-    /// Which of the 36 turned sets of discs of a piece belongs to its heading: see `Kit.discs`.
+    /// Which of the 36 pairs of cosine and sine belongs to its heading: see `Kit.turns`.
     fn facing(p: Self) -> u64
     fn pose(p: Self) -> Pose from {}
     /// The place with its uncertainty, in 1e-9 mm.
     fn frame(p: Self) -> Frame
+    /// Whether the arithmetic of a search can go on this far with every move.
+    fn is_short(step: Self) -> bool
+}
+
+/// A place as the tables of a search keep it: as seen from the anchor. Whatever lies there, the places from which the pieces of the box lead to it are on
+/// the grid as seen from it.
+pub trait Relative {
+    /// Where `step` leads from here.
+    fn next(q: Self, step: Self) -> Self from {}
+    fn facing_back(q: Self) -> Self from {}
+    /// Without its height, and nothing but its height.
+    fn flat(q: Self) -> Self from {}
+    fn climb(q: Self) -> Self from {}
+}
+
+/// How the places of a search are seen from its anchor.
+pub trait Anchored<Q> {
+    fn ahead(p: Self, step: Q) -> Self from {}
+    fn from_anchor(p: Self, anchor: Self) -> Q from {}
 }
 
 /// Bounds on several numbers that say where places lie.
@@ -62,8 +78,26 @@ pub fn grid_place(p: Pose) -> Option<Spot> {
     .Some(s)
 }
 
+impl Relative for Spot {
+    fn next(q: Self, step: Self) -> Self { q.then(step) }
+    fn facing_back(q: Self) -> Self { q.reversed() }
+    fn flat(q: Self) -> Self { Spot { z: 0, ..q } }
+    fn climb(q: Self) -> Self { Spot { z: q.z, ..ORIGIN } }
+}
+
+impl Anchored<Spot> for Spot {
+    fn ahead(p: Self, step: Spot) -> Self { p.then(step) }
+    fn from_anchor(p: Self, anchor: Self) -> Spot {
+        let r = Spot { a: p.a - anchor.a, b: p.b - anchor.b, c: p.c - anchor.c, d: p.d - anchor.d, z: p.z - anchor.z, h: 0 }.turned(-anchor.h)
+        Spot { h: floor_rem(p.h - anchor.h, 12), ..r }
+    }
+}
+
+/// Moves shorter than this many twentieths of a millimetre stay in range for as long as the tables look back.
+const LONGEST_STEP: i64 = 67108864
+
 impl Nav for Spot {
-    fn laid(p: Self, step: Spot) -> Self { p.then(step) }
+    fn laid(p: Self, step: Self) -> Self { p.then(step) }
     fn turned_round(p: Self) -> Self { p.reversed() }
     fn copied(p: Self) -> Self { p }
     fn onto(p: Self, target: Self, anchor: Self) -> Self {
@@ -71,11 +105,6 @@ impl Nav for Spot {
         let r = Spot { a: p.a - target.a, b: p.b - target.b, c: p.c - target.c, d: p.d - target.d, z: 0, h: 0 }.turned(turn)
         Spot { a: anchor.a + r.a, b: anchor.b + r.b, c: anchor.c + r.c, d: anchor.d + r.d, z: anchor.z + p.z - target.z, h: (p.h + turn) % 12 }
     }
-    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
-        let r = Spot { a: p.a - anchor.a, b: p.b - anchor.b, c: p.c - anchor.c, d: p.d - anchor.d, z: 0, h: 0 }.turned(-anchor.h)
-        .Some(Spot { h: floor_rem(p.h - anchor.h, 12), ..r })
-    }
-    fn rise_from(p: Self, anchor: Self) -> Option<i64> { .Some(p.z - anchor.z) }
     fn far(p: Self, q: Self) -> f64 {
         let (px, py) = p.search_xy()
         let (qx, qy) = q.search_xy()
@@ -99,6 +128,11 @@ impl Nav for Spot {
     fn frame(p: Self) -> Frame {
         let s = wide_span(p)
         Frame { x0: s.low[0], x1: s.high[0], y0: s.low[1], y1: s.high[1] }
+    }
+    fn is_short(step: Self) -> bool {
+        let Spot { a, b, c, d, .. } = step
+        for x in [a, b, c, d, a + c, b + d] { if x.abs() >= LONGEST_STEP { return false } }
+        true
     }
 }
 
@@ -137,7 +171,7 @@ fn enclosed(r: i64, k: i64) -> (i64, i64) {
 
 /// `a / b` rounded down, `b` above 0.
 @inline
-pub fn floor_div_i64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((-a + b - 1) / b) } }
+fn floor_div_i64(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { -((-a + b - 1) / b) } }
 
 /// How long the eight directions are in which distances are bounded, times 1e9 and rounded up.
 const NORMS: [i64; 8] = [1000000001, 1000000001, 1414213563, 1414213563, 2236067978, 2236067978, 2236067978, 2236067978]
@@ -175,22 +209,35 @@ impl Extent for Span {
 
 pub fn any_place(p: Pose) -> Option<Place> { .Some(p.exact()) }
 
+impl Relative for Pose {
+    fn next(q: Self, step: Self) -> Self { q.then(step) }
+    fn facing_back(q: Self) -> Self { q.reversed() }
+    fn flat(q: Self) -> Self {
+        if q is .Grid(s) { return .Grid(s.flat()) }
+        Pose.of(Place { z: Alg.whole(0), ..q.exact() })
+    }
+    fn climb(q: Self) -> Self {
+        if q is .Grid(s) { return .Grid(s.climb()) }
+        Pose.of(Place { z: q.height(), ..ORIGIN.exact() })
+    }
+}
+
+impl Anchored<Pose> for Place {
+    fn ahead(p: Self, step: Pose) -> Self { p.then(step.exact()) }
+    fn from_anchor(p: Self, anchor: Self) -> Pose {
+        let (x, y) = turned(p.x.sub(anchor.x), p.y.sub(anchor.y), -anchor.heading)
+        Pose.of(Place { x, y, z: p.z.sub(anchor.z), heading: floor_rem(p.heading - anchor.heading, HEADINGS) })
+    }
+}
+
 impl Nav for Place {
-    fn laid(p: Self, step: Spot) -> Self { p.then(step.exact()) }
+    fn laid(p: Self, step: Self) -> Self { p.then(step) }
     fn turned_round(p: Self) -> Self { p.reversed() }
     fn copied(p: Self) -> Self { p.clone() }
     fn onto(p: Self, target: Self, anchor: Self) -> Self {
         let turn = anchor.heading - target.heading
         let (x, y) = turned(p.x.sub(target.x), p.y.sub(target.y), turn)
         Place { x: anchor.x.add(x), y: anchor.y.add(y), z: anchor.z.add(p.z).sub(target.z), heading: floor_rem(p.heading + turn, HEADINGS) }
-    }
-    fn floor_from(p: Self, anchor: Self) -> Option<Spot> {
-        let (x, y) = turned(p.x.sub(anchor.x), p.y.sub(anchor.y), -anchor.heading)
-        Place { x, y, z: Alg.whole(0), heading: floor_rem(p.heading - anchor.heading, HEADINGS) }.on_lattice()
-    }
-    fn rise_from(p: Self, anchor: Self) -> Option<i64> {
-        let z = p.z.sub(anchor.z)
-        if z.is_rational() { whole(z.a.mul_i64(20)) } else { .None }
     }
     fn far(p: Self, q: Self) -> f64 { hypot(q.x.sub(p.x).to_f64(), q.y.sub(p.y).to_f64()) }
     fn turn_to(p: Self, q: Self) -> i64 {
@@ -210,6 +257,7 @@ impl Nav for Place {
         let (y0, y1) = p.y.enclosed()
         Frame { x0: rounded_i64(x0), x1: rounded_i64(x1), y0: rounded_i64(y0), y1: rounded_i64(y1) }
     }
+    fn is_short(step: Self) -> bool { true }
 }
 
 /// A whole fraction as a number. All places that a file may name lie within these bounds.
@@ -235,7 +283,7 @@ fn Alg.enclosed(x: Alg) -> (rational.Rational, rational.Rational) {
 
 /// The same bounds as `Span` for exact numbers: without play the twelve fractions that a place consists of and four sums of
 /// them, with play eight distances and the four fractions of the height.
-@derive(Eq)
+@derive(Eq, Hash)
 pub struct WideSpan { low: Vec<rational.Rational>, high: Vec<rational.Rational> }
 
 /// The directions in which distances are bounded.

@@ -1,0 +1,46 @@
+/// Teardrops, whose loop sends the train back to the tail it came from, and the dogbone that two of them make.
+namespace duplotrain
+
+/// What a teardrop's walk laid from the junction on that it closes into. Laid again elsewhere, this comes back to its own
+/// junction. Nothing if the walk drove through a junction twice, for then its pieces do not lead from one to the next, or
+/// closed into track that was there before.
+fn lobe(t: duplo.Found) -> Option<Vec<duplo.Leg>> {
+    if !t.reversing || t.legs.len() == 0 || (t.legs.any { leg => leg is .Through { .. } }) { return .None }
+    let first = t.layout.len() - t.legs.len()
+    let .Lay { exit, .. } = t.legs[t.legs.len() - 1] else { return .None }
+    let .Some(into) = t.layout.joined(duplo.End { piece: t.layout.len() - 1, port: exit }) else { return .None }
+    if into.piece < first { return .None }
+    .Some([t.legs[i] for i in into.piece - first..t.legs.len()])
+}
+
+/// Whether a teardrop's tail hangs off the stem of its switch. Then a train from the tail goes round by one branch, comes back
+/// by the other and leaves by the tail again. If the tail hangs off a branch, the train stays in the loop for ever.
+pub fn is_stem_tailed(all: duplo.Pieces, t: duplo.Found) -> bool {
+    let .Some(legs) = lobe(t) else { return false }
+    let .Lay { kind, entry, .. } = legs[0] else { return false }
+    all.list[kind].exits(entry).len() > 1
+}
+
+/// The teardrop with so many `straights` at its tail and its own loop once more behind them, the only track without any stone on
+/// which a train comes everywhere again and again, both ways. Nothing if the tail is not the only open end, or hangs off a
+/// branch.
+pub fn dogbone(all: duplo.Pieces, t: duplo.Found, straights: u64) -> Option<duplo.Layout> {
+    let ends = t.layout.open_ends(all)
+    if ends.len() != 1 || !is_stem_tailed(all, t) { return .None }
+    let out = t.layout.clone()
+    let more: Vec<duplo.Leg> = [.Lay { kind: duplo.STRAIGHT, entry: 0, exit: 1 } for _ in 0..straights]
+    more.append_cloned(lobe(t) ?? [])
+    let at = ends[0]
+    for leg in more {
+        let .Lay { kind, entry, exit } = leg else { return .None }
+        at = duplo.End { piece: try { out.attach(all, kind, entry, at)? } catch { duplo.Refused { .. } => return .None }, port: exit }
+    }
+    let switch = t.layout.len() + straights
+    for port in 0..all.list[out.placed[switch].kind].ports.len() {
+        let open = duplo.End { piece: switch, port }
+        if out.joined(open).is_some() || open == at || !out.pose_of(all, at).meets(out.pose_of(all, open)) { continue }
+        try { out.join(all, at, open, false)? } catch { duplo.Refused { .. } => return .None }
+        break
+    }
+    if out.is_closed(all) { .Some(out) } else { .None }
+}

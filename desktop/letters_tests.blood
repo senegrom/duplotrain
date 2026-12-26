@@ -1,0 +1,52 @@
+/// Letters as outlines.
+namespace duplotrain
+
+test "between two points off a letter's curve lies one on it" {
+    // An o begins at (627, 991) and is then pulled towards (479, 991) and (307, 760).
+    let o = text_contours("o", Dot { x: 0.0, y: 0.0 }, 2048.0, 1.0)
+    assert o.len() == 2 && o[0].start.x == 627.0 && o[0].start.y == 991.0 && o[0].parts.len() == 8
+    let first = o[0].parts[0]
+    let by = first.by.get()?
+    assert by.x == 479.0 && by.y == 991.0 && first.to.x == 393.0 && first.to.y == 875.5
+    // On pixels a curve is followed closely: under this one lie two thirds of 20 x 10.
+    let bow = Contour { start: Dot { x: 10.0, y: 10.0 }, parts: [Pull { by: .Some(Dot { x: 20.0, y: 30.0 }), to: Dot { x: 30.0, y: 10.0 } }] }
+    assert (ink([flattened(bow)]) - 400.0 / 3.0).abs() < 3.0
+    // Every curve ends where it began.
+    for contour in o { assert distance_between(contour.start, contour.parts[contour.parts.len() - 1].to) == 0.0 }
+}
+
+test "a text is as long as its letters, and stands where it should" {
+    assert text_width("", 10.0) == 0.0 && text_width("mm", 2048.0) == 2.0 * 1995.0 && text_width("+", 10.0) == 17160.0 / 2048.0
+    let two = text_contours("ll", Dot { x: 100.0, y: 50.0 }, 10.0, 1.0)
+    assert two.len() == 2 && (two[1].start.x - two[0].start.x - text_width("l", 10.0)).abs() < 0.000001
+    // An l reaches up to 1556 units, or down in a picture whose y goes down.
+    let top = two[0].parts.fold(0.0f64) { top, part => std.num.max(top, part.to.y) }
+    assert (top - 50.0 - TEXT_UP * 10.0).abs() < 0.000001
+    let turned = text_contours("l", Dot { x: 0.0, y: 0.0 }, 10.0, -1.0)
+    assert turned[0].parts.all { part => part.to.y <= 0.0 }
+}
+
+test "a character that is not there is a box" {
+    let box = text_contours("\u{4e2d}", Dot { x: 0.0, y: 0.0 }, 2048.0, 1.0)
+    assert box.len() == 2 && box[0].parts.len() == 4 && box[1].parts.len() == 4 && text_width("\u{4e2d}", 2048.0) == 1229.0
+    // All that a title says by itself is there, and what the languages of Western Europe need.
+    for c in "0123456789 +-.,#()|_ abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ äöüßÄÖÜéèêçñåøæœŒ°×–„“’€™".chars() { assert letter(c) > 0 }
+}
+
+test "small text is sharp: capital and small letters begin and end with a row of pixels" {
+    for size in [10.0f64, 7.0] {
+        let page = duplo.Rect { left: 0.0, low: 0.0, right: 24.0, high: 14.0 }
+        let c = painted(Picture { page, field: duplo.Rect { left: 0.0, low: 0.0, right: 0.0, high: 0.0 }, marks: [.Words { at: Dot { x: 1.0, y: 2.3 }, text: "Hx", size, colour: 0x000000 }] }, 50, 29)
+        // The darkest pixel of every row in the left half, where the H stands: white rows, black ones, white ones, and nothing in between.
+        let rows: Vec<u8> = []
+        for y in 0..29u64 {
+            let least = 255u8
+            for x in 0..20u64 { least = std.num.min(least, grey(c, x, y)) }
+            rows.push(least)
+        }
+        let black = 0u64
+        for r in rows { if r < 128 { black += 1 } }
+        assert black == if size == 10.0 { 16 } else { 12 }
+        for r in rows { assert r < 60 || r == 255 }
+    }
+}

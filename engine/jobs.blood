@@ -4,7 +4,6 @@ namespace duplo
 pub const SORTS: [str; 6] = ["discovery", "pieces", "footprint", "scarce", "junctions", "bridges"]
 const MOST_RESULTS: u64 = 50
 const MOST_IDLE: f64 = 1200000.0  // milliseconds after which a search is given up that nobody asks about
-const TURNS_PER_TICK: u64 = 32
 
 // ---- what is asked for ----
 
@@ -123,9 +122,9 @@ pub fn Layout.fits(l: Layout, kit: Kit, first: u64, options: Options) -> bool {
         let pad = piece.width / 2.0 + piece.overhang + 2.000001
         let (cos, sin) = direction(l.placed[i].at.heading())
         let (x, y, _) = l.placed[i].at.xyz()
-        for k in 0..kit.lines[kind].len() {
+        for k in 0..kit.about[kind].lines.len() {
             let line: Vec<(f64, f64)> = []
-            for p in kit.lines[kind][k] { line.push((x + cos * p.x - sin * p.y, y + sin * p.x + cos * p.y)) }
+            for p in kit.about[kind].lines[k] { line.push((x + cos * p.x - sin * p.y, y + sin * p.x + cos * p.y)) }
             let inf = std.f64.INFINITY
             let around = Rect { left: inf, low: inf, right: -inf, high: -inf }
             for (px, py) in line { around.grow(px, py) }
@@ -146,7 +145,7 @@ pub fn Layout.fits(l: Layout, kit: Kit, first: u64, options: Options) -> bool {
 fn same_place(kind: u64, at: Pose) -> str {
     let one = place_text(at)
     if kind != STRAIGHT && kind != LEVEL_CROSSING && kind != CROSSING { return one }
-    let other = place_text(at.then_spot(Spot { a: 2560, h: 6, ..ORIGIN }))
+    let other = place_text(at.then(.Grid(Spot { a: 2560, h: 6, ..ORIGIN })))
     if other < one { other } else { one }
 }
 
@@ -334,17 +333,17 @@ fn Rings.work_out(mut r: Rings, kit: Kit, base: Layout, stock: Vec<(u64, i64)>, 
     let i = after.len()
     while i > 0 {
         i -= 1
-        back = back.then_spot(all.list[after[i].0].step(1 - after[i].1, after[i].1))
+        back = back.then(all.list[after[i].0].step(1 - after[i].1, after[i].1))
     }
     let ends: Vec<Pose> = []
     for _ in 0..=most {
         ends.push(back.reversed())
-        back = back.then_spot(all.list[STRAIGHT].step(1, 0))
+        back = back.then(all.list[STRAIGHT].step(1, 0))
     }
     let start = base.pose_of(all, grow)
-    for (kind, side) in before { start = start.then_spot(all.list[kind].step(side, 1 - side)) }
+    for (kind, side) in before { start = start.then(all.list[kind].step(side, 1 - side)) }
     let ahead: Vec<Pose> = [start.clone()]
-    for j in 1..=most { ahead.push(ahead[(j - 1).to_u64()].then_spot(all.list[STRAIGHT].step(0, 1))) }
+    for j in 1..=most { ahead.push(ahead[(j - 1).to_u64()].then(all.list[STRAIGHT].step(0, 1))) }
     let curves = left_of(stock, CURVE)
     let floor = base.floor(all)
     let found: Vec<Layout> = []
@@ -356,7 +355,7 @@ fn Rings.work_out(mut r: Rings, kit: Kit, base: Layout, stock: Vec<(u64, i64)>, 
             for j in 0..=most {
                 if laid + j + k > depth { break }
                 let pose = ahead[j.to_u64()].clone()
-                for _ in 0..k { pose = pose.then_spot(all.list[CURVE].step(entry, 1 - entry)) }
+                for _ in 0..k { pose = pose.then(all.list[CURVE].step(entry, 1 - entry)) }
                 for m in 0..=most {
                     if ends[m.to_u64()] != pose || laid + j + k + m > depth || j + m > straights { continue }
                     let made = try { ring(all, base, grow, target, before, j, k, entry, m, after)? } catch { Refused { .. } => continue }
@@ -388,8 +387,7 @@ fn Rings.hand_out(mut r: Rings, found: Vec<Layout>) {
 /// Whether a piece from number `first` on goes deeper than the floor.
 fn Layout.dips_below(l: Layout, all: Pieces, first: u64, floor: Alg) -> bool {
     for i in first..l.len() {
-        let z = l.placed[i].at.height().add(Alg.fraction(part(all.list[l.placed[i].kind].lowest(), 20)))
-        if z.sub(floor).sign() < 0 { return true }
+        if l.placed[i].at.height().add(all.low[l.placed[i].kind]).sub(floor).sign() < 0 { return true }
     }
     false
 }
@@ -410,7 +408,7 @@ fn ring(all: Pieces, base: Layout, grow: End, target: End, before: Vec<(u64, u64
 
 /// Puts the four pieces of a bridge in the place of each bridge that was laid as one.
 pub fn Layout.expanded(l: Layout, all: Pieces) -> Layout {
-    let out = Layout.empty()
+    let out = Layout.empty(all)
     let first: Vec<u64> = []  // the new number of each piece, of a bridge its first
     for p in l.placed {
         first.push(out.len())
@@ -419,7 +417,7 @@ pub fn Layout.expanded(l: Layout, all: Pieces) -> Layout {
             continue
         }
         let n = out.put(RAMP, p.at.clone())
-        let up = p.at.then_spot(all.list[RAMP].ports[1].at)
+        let up = p.at.then(all.list[RAMP].ports[1].at)
         let _ = out.put(SPAN, up.frame_at(all.list[SPAN].ports[0].at))
         let top = out.pose_of(all, End { piece: n + 1, port: 1 })
         let _ = out.put(SPAN, top.frame_at(all.list[SPAN].ports[1].at))
@@ -443,8 +441,7 @@ fn Layout.moved_end(l: Layout, first: Vec<u64>, e: End) -> End {
 
 /// One direction of one stage, a search that rests between the requests.
 struct Cursor {
-    grid: Vec<Walk<Spot, Reach<Spot, Span>>>  // one of these two while it runs: on the grid if it can be,
-    exact: Vec<Walk<Place, Reach<Place, WideSpan>>>  // else with exact numbers, which is slow
+    search: Vec<Search>  // while it runs
     stage: str
     box: Vec<(u64, i64)>
     grow: End
@@ -513,7 +510,7 @@ fn PairSearch.add_stage(mut p: PairSearch, stage: str, box: Vec<(u64, i64)>, bud
     for d in 0..directions {
         let cap = budget * p.effort
         p.cursors.push(Cursor {
-            grid: [], exact: [], stage: stage.clone(), box: box.clone(), grow: if d == 0 { p.grow } else { p.target }, target: if d == 0 { p.target } else { p.grow }, reversing
+            search: [], stage: stage.clone(), box: box.clone(), grow: if d == 0 { p.grow } else { p.target }, target: if d == 0 { p.target } else { p.grow }, reversing
             overhead, cap, first_cap: cap, budget, limits: Limits { nodes: std.num.min(1024i64, cap), results: MOST_RESULTS, pieces: std.num.max(1i64, p.depth - overhead) }
             blocked: overhead > 0 && p.depth < 4, direction: d
         })
@@ -527,37 +524,19 @@ pub fn PairSearch.nodes(p: PairSearch) -> i64 {
 }
 
 /// Ends a search that will not be asked again.
-fn Cursor.close(mut c: Cursor) {
-    c.grid.clear()
-    c.exact.clear()
-}
-
-/// Makes the walk of cursor `i`.
-fn PairSearch.begin(mut p: PairSearch, kit: Kit, i: u64) {
-    let c = p.cursors[i].clone()
-    let slop = p.slop
-    let made = Walk.new<Spot, Reach<Spot, Span>>(kit, p.base, c.box, c.grow, c.target, slop, c.reversing, c.limits, { at => grid_place(at) }, { ways, anchor, returns => Reach.new<Spot, Span>(ways, grid_zeros(), anchor, slop, c.first_cap, returns) })
-    if made is .Some(w) {
-        p.cursors[i].grid.push(w)
-        return
-    }
-    let slow = Walk.new<Place, Reach<Place, WideSpan>>(kit, p.base, c.box, c.grow, c.target, slop, c.reversing, c.limits, { at => any_place(at) }, { ways, anchor, returns => Reach.new<Place, WideSpan>(ways, all_zeros(), anchor, slop, c.first_cap, returns) })
-    if slow is .Some(w) { p.cursors[i].exact.push(w) }
-}
-
-pub fn grid_zeros() -> Vec<Spot> { [Spot { h, ..ORIGIN } for h in 0..12i64] }
-
-pub fn all_zeros() -> Vec<Place> { [Place { x: Alg.whole(0), y: Alg.whole(0), z: Alg.whole(0), heading: h } for h in 0..24i64] }
+fn Cursor.close(mut c: Cursor) { c.search.clear() }
 
 /// Runs cursor `i` to its next event.
 fn PairSearch.advance(mut p: PairSearch, kit: Kit, i: u64) -> Advance {
-    if p.cursors[i].grid.len() + p.cursors[i].exact.len() == 0 { p.begin(kit, i) }
-    let fast = p.cursors[i].grid.len() > 0
     let limits = p.cursors[i].limits
-    if fast { p.cursors[i].grid[0].limits = limits } else { p.cursors[i].exact[0].limits = limits }
+    if p.cursors[i].search.len() == 0 {
+        let c = p.cursors[i].clone()
+        p.cursors[i].search.push(Search.new(kit, p.base, c.box, .Some((c.grow, c.target)), Wish { slop: p.slop, reversing: c.reversing }, limits, c.first_cap))
+    }
+    p.cursors[i].search[0].set_limits(limits)
     while true {
-        let event = if fast { p.cursors[i].grid[0].next(kit) } else { p.cursors[i].exact[0].next(kit) }
-        p.cursors[i].nodes = if fast { p.cursors[i].grid[0].nodes } else { p.cursors[i].exact[0].nodes }
+        let event = p.cursors[i].search[0].next(kit)
+        p.cursors[i].nodes = p.cursors[i].search[0].nodes()
         match event {
             .Progress => return .Going
             .Candidate(found) => {
@@ -565,7 +544,7 @@ fn PairSearch.advance(mut p: PairSearch, kit: Kit, i: u64) -> Advance {
                 let layout = if bridge { found.layout.expanded(kit.all) } else { found.layout.clone() }
                 let offer = Offer { layout, gap: found.gap, exact: found.gap == 0.0, reversing: found.reversing }
                 if offer.is_valid(kit, p.base, p.stock, p.depth, p.options, bridge) {
-                    if fast { p.cursors[i].grid[0].keep() } else { p.cursors[i].exact[0].keep() }
+                    let _ = p.cursors[i].search[0].keep()
                     return .Closed(offer)
                 }
             }

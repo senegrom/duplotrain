@@ -1,0 +1,23 @@
+/// Words that Windows leaves to the program.
+namespace duplotrain
+
+test "the home folder, and the files that a pattern stands for" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("USERPROFILE", "C:\\Users\\me")
+        std.sys.Fs.write("loop_01.json", [])?
+        std.sys.Fs.write("Loop_02.json", [])?
+        std.sys.Fs.write(".loop_03.json", [])?
+        std.sys.Fs.write("loop_01.png", [])?
+        assert expanded(["check", "~/x.json", "~", "a~b"]) == ["check", "C:\\Users\\me/x.json", "C:\\Users\\me", "a~b"]
+        assert expanded(["loop_*.json"]) == ["Loop_02.json", "loop_01.json"] && expanded(["*.json"]) == ["Loop_02.json", "loop_01.json"] && expanded([".l*"]) == [".loop_03.json"]
+        assert expanded(["loop_0?.p*"]) == ["loop_01.png"]
+        assert expanded(["none*.json", "[loop]"]) == ["none*.json", "[loop]"]
+    }
+}
+
+test "names that fit a pattern" {
+    let good: [(str, str); 5] = [("abc", "*"), ("abc", "a*c"), ("abc", "a?c"), ("a", "a**"), ("", "*")]
+    for (name, pattern) in good { assert fits(duplo.python_chars(name), duplo.python_chars(pattern)) }
+    let bad: [(str, str); 4] = [("abc", "a?"), ("abc", "*b"), ("", "?"), ("abc", "abcd")]
+    for (name, pattern) in bad { assert !fits(duplo.python_chars(name), duplo.python_chars(pattern)) }
+}

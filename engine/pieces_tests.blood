@@ -1,0 +1,118 @@
+/// The pieces of the box as measured, the ways to lay them, and the room that they take. tests/data/catalogues.jsonl has pieces of every other shape.
+namespace duplo
+
+test "the pieces of the box have the measures that are known of them" {
+    let all = Pieces.new()
+    // How far the first way through a piece leads: ahead, to the left and up, and by how many steps of 15 degrees it turns.
+    let wanted: Vec<(str, str, str, str, i64)> = [
+        ("straight", "128", "0", "0", 0), ("curve", "128", "256,0,-128", "0", 2), ("switch", "128", "256,0,-128", "0", 2), ("crossing", "128", "0", "0", 0), ("level_crossing", "128", "0", "0", 0)
+        ("buffer", "64", "0", "0", 0), ("offramp", "96", "0", "0", 0), ("slope", "256", "0", "28/5", 0), ("ramp", "320", "0", "288/5", 0), ("span", "192", "0", "96/5", 0)
+    ]
+    assert wanted.len() == REAL_PIECES
+    for (id, x, y, z, turn) in wanted {
+        let p = all.list[all.find(id) ?? 99].clone()
+        assert p.step(0, 1) == spot_of(x, y, z, turn)
+        // Driven the other way it turns to the other side and goes down as far as up.
+        assert p.step(1, 0).heading() == floor_rem(-turn, HEADINGS) && p.step(1, 0).height() == number(z).neg()
+    }
+}
+
+test "junctions lead where trains can go, and buffers end" {
+    let all = Pieces.new()
+    let switch = all.list[SWITCH].clone()
+    assert [q.name.clone() for q in switch.ports] == ["stem", "left", "right"] && switch.is_junction()
+    assert switch.exits(0) == [1, 2] && switch.exits(1) == [0] && switch.exits(2) == [0]
+    assert switch.step(0, 2) == spot_of("128", "-256,0,128", "0", 22)
+    let crossing = all.list[CROSSING].clone()
+    assert [crossing.exits(port) for port in 0..4u64] == [[1], [0], [3], [2]]
+    // Its other way leads through the same middle, 60 degrees across.
+    assert crossing.ports[2].at.exact().x == number("32") && crossing.ports[2].at.exact().y == number("0,0,-32") && crossing.ports[3].at.exact().x == number("96")
+    for (kind, ends) in [(BUFFER, false), (OFFRAMP, false), (STRAIGHT, true), (SWITCH, true)] { assert all.list[kind].is_drivable() == ends }
+    assert [q.kind for q in all.list[RAMP].ports] == [Kind.Track, Kind.RampTop] && [q.kind for q in all.list[SPAN].ports] == [Kind.ArchFoot, Kind.Track]
+}
+
+test "a piece can be laid in as many ways as it looks different" {
+    let kit = kit_with("[{\"id\": \"deck\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 64}]}], \"port_kinds\": [\"arch_foot\", \"track\"]}]")?
+    let wanted: Vec<(str, u64)> = [("straight", 1), ("curve", 2), ("switch", 4), ("crossing", 2), ("level_crossing", 1), ("buffer", 0), ("offramp", 0), ("slope", 2), ("ramp", 2), ("span", 2), ("deck", 2)]
+    for (id, moves) in wanted { assert kit.about[kit.all.find(id) ?? 0].moves.len() == moves }
+    // A curve's mirror image is the curve driven the other way; a switch's has its branches changed.
+    let curve = kit.about[CURVE].way(0, 1)
+    let switch = kit.about[SWITCH].way(0, 1)
+    assert curve.twin == .Some((1, 0)) && switch.twin == .Some((0, 2)) && kit.about[STRAIGHT].way(1, 0).same == (0, 1) && kit.about[CROSSING].way(1, 0).same == (0, 1)
+}
+
+test "a hump between two equal ends makes two pieces of one" {
+    let kit = kit_of("hump 40: arc 128 90, arc 128 -180, arc 128 90")?
+    let hump = kit.all.find("hump") ?? 0
+    let p = kit.all.list[hump].clone()
+    assert p.step(0, 1) == p.step(1, 0) && kit.about[hump].moves.len() == 2 && p.entries() == [0, 1]
+    assert kit.about[hump].way(0, 1).twin == .Some((1, 0)) && kit.about[hump].way(1, 0).twin == .Some((0, 1))
+}
+
+test "a piece reaches as deep as its deepest path" {
+    let kit = kit_of("dip 40: climb 128 -1/7, climb 128 1/7; lower 40: run 256 | at 0 200 0 -40, run 256")?
+    assert kit.all.low[kit.all.find("dip") ?? 0] == number("-1/7") && kit.all.low[kit.all.find("lower") ?? 0] == number("-40")
+    for kind in 0..REAL_PIECES { assert kit.all.low[kind].is_zero() }
+}
+
+test "a height becomes twentieths rounded up, where floats see no difference" {
+    for (height, up) in [("1/20", 1i64), ("50000000000000000001/1000000000000000000000", 2), ("49999999999999999999/1000000000000000000000", 1), ("-1/7", -2), ("0", 0), ("288/5", 1152)] {
+        assert number(height).twentieths_up() == up
+    }
+}
+
+// ---- the room that pieces take ----
+
+/// What a body has: for each cloud how many discs, and how large they are.
+fn clouds_of(p: Piece) -> Vec<(u64, f64)> { [(c.points.len(), c.radius) for c in p.body()] }
+
+/// A straight of another width, or one that reaches past its connectors.
+fn bar(run: i64, width: str, overhang: str) -> Piece fails { Refused } {
+    let kit = pieces_of(["[{\"id\": \"bar\", \"width\": $width, \"end_overhang\": $overhang, \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": $run}]}]}]"])?
+    kit.list[kit.find("bar") ?? 0].clone()
+}
+
+test "a body ends 16 mm past its connectors, and a road plate where the plate does" {
+    let all = Pieces.new()
+    // Along the track discs of half its width, but at the ends rows of three small ones across it.
+    assert clouds_of(all.list[STRAIGHT]) == [(13, 32.0), (12, 16.0)] && clouds_of(all.list[CURVE]) == [(12, 32.0), (18, 16.0)] && clouds_of(all.list[SWITCH]) == [(24, 32.0), (36, 16.0)] && clouds_of(all.list[BUFFER]) == [(5, 32.0), (12, 16.0)]
+    let rows = all.list[STRAIGHT].body()[1].points.clone()
+    assert [p.x for p in rows] == [0.0, 0.0, 0.0, 8.0, 8.0, 8.0, 120.0, 120.0, 120.0, 128.0, 128.0, 128.0] && rows[0].y == -16.0 && rows[1].y == 0.0 && rows[2].y == 16.0
+    // A plate has nine rows of its own size, and three small discs in each corner.
+    let plate = all.list[LEVEL_CROSSING].body()
+    assert clouds_of(all.list[LEVEL_CROSSING]) == [(153, 16.0), (12, 4.0)]
+    let left = 1000.0
+    let right = -1000.0
+    let side = 0.0
+    for c in plate { for p in c.points {
+        left = std.num.min(left, p.x - c.radius)
+        right = std.num.max(right, p.x + c.radius)
+        side = std.num.max(side, p.y.abs() + c.radius)
+    } }
+    assert left == -16.0 && right == 144.0 && side == 80.0
+}
+
+test "how a body is made up follows from its width and what reaches past its ends" {
+    let wanted: Vec<(i64, str, str, Vec<(u64, f64)>)> = [
+        (128, "32", "0", [(17, 16.0)])  // no wider than its ends may reach
+        (16, "64", "0", [(1, 32.0), (6, 16.0)]), (128, "200", "0", [(1, 100.0), (192, 16.0)])  // the disc in the middle always stays
+        (128, "100", "4", [(7, 50.0), (60, 16.0)]), (128, "400", "20", [(1, 200.0), (304, 20.0)]), (512, "500", "24", [(7, 250.0), (1160, 24.0)])
+        (128, "144", "8", [(289, 8.0), (12, 2.0)]), (128, "145", "8", [(1, 72.5), (144, 16.0)]), (128, "160", "80", [(17, 80.0)]), (128, "100", "7", [(7, 50.0), (60, 16.0)])
+    ]
+    for (run, width, overhang, clouds) in wanted {
+        let p = bar(run, width, overhang)?
+        assert clouds_of(p) == clouds
+    }
+}
+
+test "every disc of a body lies inside the larger body that is asked first" {
+    let kit = kit_of("bent 96: run 16, arc 64 -90, climb 40 24")?
+    let list = kit.all.list.clone()
+    for (run, width, overhang) in [(16i64, "64", "0"), (128, "200", "0"), (128, "100", "4"), (128, "400", "20"), (128, "32", "0"), (128, "160", "80"), (128, "160", "16")] { list.push(bar(run, width, overhang)?) }
+    for p in list {
+        let large = p.swept()
+        for c in p.body() { for q in c.points {
+            assert large.any { b => b.points.any { o => o.z == q.z && hypot(q.x - o.x, q.y - o.y) + c.radius <= b.radius + 0.000000001 } }
+        } }
+    }
+}

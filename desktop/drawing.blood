@@ -1,0 +1,462 @@
+/// Draws a layout from above, the way a toy box would: a grey band for every piece, two rails, sleepers, and dots at the joints.
+///
+/// Raised and climbing track is tinted by its height above the layout's lowest track, and bridge pieces and track raised on bricks have their height printed on them.
+/// Where track passes over track, the track that is higher there is painted on top: climbing track is ordered one sleeper at a time, not by the height of its piece.
+/// A road plate is drawn as far as it lies past its connectors, and the track that meets it there on its rim.
+namespace duplotrain
+
+const EDGE: Pen = Pen { colour: 0x8d949c, width: 0.8, cap: .Square }
+const SHARP_EDGE: Pen = Pen { colour: 0x8d949c, width: 0.8, sharp: true }
+const RAIL: Pen = Pen { colour: 0x6d7278, width: 1.6, cap: .Square }
+const SLEEPER: Pen = Pen { colour: 0x9aa0a7, width: 2.2 }
+const BUMPER: Pen = Pen { colour: 0x8c1d18, width: 4.0 }
+const JOINT: u32 = 0x4d5359
+const OPEN_END: u32 = 0xd0342c
+
+/// How far apart the rails are drawn, in millimetres. Nobody has measured it.
+const GAUGE: f64 = 48.0
+/// Track that is one brick higher than the lowest stands on bricks. Less rests on the joints.
+const ONE_BRICK: f64 = 19.2
+
+// ---- colours of heights ----
+
+/// Heights and their colours, one for each crest of a bridge: the grey of ballast on the floor, then amber, brick red, purple, indigo, the blue of a glacier, and snow from
+/// six crests up. Between them the colours mix, so a climb shows which way it goes.
+const HEIGHTS: [(f64, f64, f64, f64); 7] = [
+    (0.0, 185.0, 190.0, 196.0), (76.8, 214.0, 164.0, 76.0), (153.6, 196.0, 94.0, 69.0), (230.4, 142.0, 79.0, 150.0)
+    (307.2, 86.0, 96.0, 178.0), (384.0, 70.0, 150.0, 180.0), (460.8, 225.0, 230.0, 238.0)
+]
+
+fn elevation_colour(z: f64) -> u32 {
+    let next: u64 = 0
+    while next < HEIGHTS.len() && HEIGHTS[next].0 < z { next += 1 }
+    if next == 0 || next == HEIGHTS.len() {
+        let (_, r, g, b) = HEIGHTS[if next == 0 { 0 } else { next - 1 }]
+        return mixed(r, g, b)
+    }
+    let (z0, r0, g0, b0) = HEIGHTS[next - 1]
+    let (z1, r1, g1, b1) = HEIGHTS[next]
+    let t = (z - z0) / (z1 - z0)
+    mixed(r0 + t * (r1 - r0), g0 + t * (g1 - g0), b0 + t * (b1 - b0))
+}
+
+fn mixed(r: f64, g: f64, b: f64) -> u32 { (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32() }
+
+// ---- routes ----
+
+/// The middle line of every route of a piece where it lies, with a point every `spacing` millimetres or less.
+fn placed_lines(all: duplo.Pieces, p: duplo.Placed, spacing: f64) -> Vec<Vec<duplo.Point>> {
+    let (cos, sin) = duplo.direction(p.at.heading())
+    let (x, y, z) = p.at.xyz()
+    let lines = all.list[p.kind].centrelines(spacing)
+    for line in mut lines { for q in mut line { q = duplo.Point { x: x + cos * q.x - sin * q.y, y: y + sin * q.x + cos * q.y, z: z + q.z } } }
+    lines
+}
+
+/// The line moved sideways by `distance`, to the left of travel.
+fn moved_aside(line: Vec<Dot>, distance: f64) -> Vec<Dot> {
+    let out: Vec<Dot> = []
+    for i in 0..line.len() {
+        let before = line[if i == 0 { 0 } else { i - 1 }]
+        let after = line[if i + 1 == line.len() { i } else { i + 1 }]
+        out.push(towards(before, after).beside(line[i], 0.0, distance))
+    }
+    out
+}
+
+/// A route from above, with all that its parts are made of.
+struct Track {
+    heights: Vec<f64>
+    middle: Vec<Dot>
+    left: Vec<Dot>
+    right: Vec<Dot>
+    rails: [Vec<Dot>; 2]
+    runs: Vec<f64>  // how far it is to each point
+    count: u64  // of sleepers
+    sleepers: Vec<(u64, Vec<Dot>)>  // each with the number of the point before it
+}
+
+fn Track.new(route: Vec<duplo.Point>, half: f64) -> Track {
+    let middle = [Dot { x: p.x, y: p.y } for p in route]
+    let runs: Vec<f64> = [0.0]
+    for i in 1..middle.len() { runs.push(runs[i - 1] + distance_between(middle[i - 1], middle[i])) }
+    let total = runs[runs.len() - 1]
+    let count = std.num.max(duplo.floor_div(total, 30.0).to_u64(), 2u64)
+    let sleepers: Vec<(u64, Vec<Dot>)> = []
+    for i in 0..count {
+        let target = (i.to_f64() + 0.5) / count.to_f64() * total
+        let after = std.num.max(runs.view_of().partition_point({ run => run < target }), 1u64)
+        if after == runs.len() || runs[after] == runs[after - 1] { continue }
+        let before = middle[after - 1]
+        let d = towards(before, middle[after])
+        let along = target - runs[after - 1]
+        sleepers.push((after - 1, [d.beside(before, along, -0.82 * half), d.beside(before, along, 0.82 * half)]))
+    }
+    Track {
+        heights: [p.z for p in route], left: moved_aside(middle, half), right: moved_aside(middle, -half)
+        rails: [moved_aside(middle, GAUGE / 2.0), moved_aside(middle, -GAUGE / 2.0)], middle, runs, count, sleepers
+    }
+}
+
+fn Track.last(t: Track) -> u64 { t.runs.len() - 1 }
+
+fn Track.is_flat(t: Track) -> bool { t.heights.all { z => z == t.heights[0] } }
+
+/// The deck between two points: along its left side and back along its right one.
+fn Track.deck(t: Track, from: u64, to: u64) -> Vec<Dot> {
+    let out = t.left.slice(from, to + 1)
+    let back = t.right.slice(from, to + 1)
+    back.reverse()
+    out.append_copy(back)
+    out
+}
+
+fn Track.mean_height(t: Track, from: u64, to: u64) -> f64 { duplo.total(t.heights.view_of()[from..to + 1]) / (to - from + 1).to_f64() }
+
+/// Where a climbing route is cut: at its ends and at the points nearest to the middle between two sleepers.
+fn Track.cuts(t: Track) -> Vec<u64> {
+    let total = t.runs[t.last()]
+    let cuts: Vec<u64> = [0]
+    for k in 1..t.count {
+        let target = k.to_f64() / t.count.to_f64() * total
+        let j = t.runs.view_of().partition_point { run => run < target }
+        if j > 0 && target - t.runs[j - 1] < t.runs[j] - target { j -= 1 }
+        if j > cuts[cuts.len() - 1] && j < t.last() { cuts.push(j) }
+    }
+    cuts.push(t.last())
+    cuts
+}
+
+// ---- parts of a piece ----
+
+/// The end of a road plate's track, and how far the plate lies past it.
+@derive(Copy)
+struct Rim { at: duplo.Point, reach: f64 }
+
+/// The rim that a route ending at `end` lies on: where the route ends at the plate's height within the rim's reach of the plate's own end, so the piece joined to the
+/// plate there, or one a joint's play off. Track that only crosses a plate does not lie on it, whatever its height. Of two such plates the higher counts: the track is
+/// painted after both.
+fn rim_met(end: duplo.Point, rims: Vec<Rim>) -> Option<Rim> {
+    let best: Option<Rim> = .None
+    for r in rims {
+        if (r.at.z - end.z).abs() >= 0.05 || duplo.hypot(r.at.x - end.x, r.at.y - end.y) > r.reach { continue }
+        let higher = if best is .Some(b) { r.at.z > b.at.z || (r.at.z == b.at.z && r.reach > b.reach) } else { true }
+        if higher { best = .Some(r) }
+    }
+    best
+}
+
+/// When something is painted: with the others of its height, or `late`, after them.
+@derive(Copy)
+struct Band { height: f64, late: bool }
+
+fn Band.cmp(a: Band, b: Band) -> Ordering { if a.height < b.height { .Less } else if a.height > b.height { .Greater } else { a.late.cmp(b.late) } }
+
+/// A part of a piece's track that is painted in one band.
+struct Chunk {
+    band: Band
+    decks: Vec<(f64, Vec<Dot>)>  // each with the height that it is tinted by
+    edges: Option<Vec<Vec<Dot>>>  // lines along the decks. None: a line goes round the deck.
+    rails: Vec<Vec<Dot>>
+    sleepers: Vec<Vec<Dot>>
+}
+
+/// The parts of a piece from its routes, half its width, how far it lies past its connectors, and the ends of all road plates.
+///
+/// A flat route stays whole. A climbing one is cut between its sleepers: each part is ordered by its own mean height, so that a crossing follows the height of the track
+/// where it crosses, and has one sleeper, clear of the decks beside it. Its deck changes its tint every three points. The sides and the sleepers are those of the whole
+/// route, so a cut adds neither.
+///
+/// The track that meets a road plate lies on its rim: of a route that ends there, the parts within the rim's reach are of the plate's height and painted after it,
+/// however the route climbs to it. A flat piece lies on a rim as a whole, with all its flat routes of that height: drawn apart, a switch's branch on the rim would
+/// cover the rails of the other branch where the two overlap. A plate itself lies on no rim.
+fn track_chunks(routes: Vec<Vec<duplo.Point>>, half: f64, overhang: f64, rims: Vec<Rim>) -> Vec<Chunk> {
+    let tracks = [Track.new(r, half) for r in routes]
+    let met: Vec<(Option<Rim>, Option<Rim>)> = []
+    for r in routes { met.push(if overhang > 0.0 { (.None, .None) } else { (rim_met(r[0], rims), rim_met(r[r.len() - 1], rims)) }) }
+    let out: Vec<Chunk> = []
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        let height = t.heights[0]
+        if !t.is_flat() {
+            let cuts = t.cuts()
+            for c in 1..cuts.len() { out.push(t.climb(cuts[c - 1], cuts[c], met[i].0, met[i].1)) }
+        } else if overhang > 0.0 { out.push(t.plate(overhang)) } else {
+            let band = Band { height, late: false }
+            for k in 0..tracks.len() {
+                if !tracks[k].is_flat() || tracks[k].heights[0] != height { continue }
+                for rim in [met[k].0, met[k].1] {
+                    if rim is .Some(r) && (!band.late || r.at.z > band.height) { band = Band { height: r.at.z, late: true } }
+                }
+            }
+            out.push(Chunk { band, decks: [(height, t.deck(0, t.last()))], edges: .None, ..t.furniture(0, t.last()) })
+        }
+    }
+    out
+}
+
+/// Rails and sleepers between two points, with nothing below them yet.
+fn Track.furniture(t: Track, from: u64, to: u64) -> Chunk {
+    Chunk {
+        band: Band { height: 0.0, late: false }, decks: [], edges: .None, rails: [rail.slice(from, to + 1) for rail in t.rails]
+        sleepers: [s.1.clone() for s in t.sleepers if s.0 >= from && s.0 < to]
+    }
+}
+
+/// The deck of a road plate: longer than its track at both ends, with one line round it.
+fn Track.plate(t: Track, overhang: f64) -> Chunk {
+    let last = t.last()
+    let before = towards(t.middle[1], t.middle[0])
+    let after = towards(t.middle[last - 1], t.middle[last])
+    let corners: Vec<Dot> = [before.beside(t.left[0], overhang, 0.0)]
+    corners.append_copy(t.left)
+    corners.push(after.beside(t.left[last], overhang, 0.0))
+    corners.push(after.beside(t.right[last], overhang, 0.0))
+    let back = t.right.clone()
+    back.reverse()
+    corners.append_copy(back)
+    corners.push(before.beside(t.right[0], overhang, 0.0))
+    let round = corners.clone()
+    round.push(corners[0])
+    Chunk { band: Band { height: t.heights[0], late: false }, decks: [(t.heights[0], move corners)], edges: .Some([round]), ..t.furniture(0, last) }
+}
+
+/// One part of a climbing route. A rim that the route ends on takes the parts within its reach.
+fn Track.climb(t: Track, from: u64, to: u64, head: Option<Rim>, tail: Option<Rim>) -> Chunk {
+    let last = t.last()
+    let decks: Vec<(f64, Vec<Dot>)> = []
+    let s = from
+    while s < to {
+        let e = std.num.min(s + 3, to)
+        decks.push((t.mean_height(s, e), t.deck(s, e)))
+        s = e
+    }
+    let edges: Vec<Vec<Dot>> = [t.left.slice(from, to + 1), t.right.slice(from, to + 1)]
+    if from == 0 { edges.push([t.left[0], t.right[0]]) }
+    if to == last { edges.push([t.left[last], t.right[last]]) }
+    let band = Band { height: t.mean_height(from, to), late: false }
+    if tail is .Some(r) && t.runs[last] - t.runs[to] < r.reach { band = Band { height: r.at.z, late: true } }
+    if head is .Some(r) && t.runs[from] < r.reach { band = Band { height: r.at.z, late: true } }
+    Chunk { band, decks, edges: .Some(edges), ..t.furniture(from, to) }
+}
+
+// ---- the picture ----
+
+/// The most room for the field, what is left free around the page, and how far up from the field the title stands, all in points.
+const FIELD_WIDE: f64 = 502.2
+const FIELD_HIGH: f64 = 498.96
+const MARGIN: f64 = 7.2
+const TITLE_UP: f64 = 6.0
+/// On every side the field reaches past the track by this part of the track's size.
+const SPARE: f64 = 0.08
+
+/// How far apart the points of a route are, in millimetres, and how many of them a picture may have: each needs up to a kilobyte. They reach for 6 km of track,
+/// twelve times as much as the pieces of the box can make.
+const STEP: f64 = 6.0
+const MOST_POINTS: f64 = 1000000.0
+
+/// Draws a layout whose pieces `kit` was made for. By default the title tells how many there are of each, and the size.
+pub fn draw_layout(kit: duplo.Kit, l: duplo.Layout, title: Option<str>) -> Picture fails { duplo.Refused } {
+    if points_needed(kit.all, l) > MOST_POINTS { fail duplo.Refused { text: "the layout has too much track for a picture" } }
+    let routes = routes_from_floor(kit.all, l)
+    let laid = laid_marks(kit.all, l, routes)
+    let view = View.around(laid)
+    let marks: Vec<Mark> = [view.of(m) for m in laid if view.shows(m)]
+    marks.append_move(labels(kit.all, l, routes, view))
+    let text = title.clone() ?? default_title(kit, l)
+    marks.push(.Words { at: Dot { x: (view.wide - text_width(text, 10.0)) / 2.0, y: view.high + TITLE_UP }, text, size: 10.0, colour: 0x000000 })
+
+    let field = duplo.Rect { left: 0.0, low: 0.0, right: view.wide, high: view.high }
+    let page = field
+    for m in marks {
+        if m is .Words { at, text, size, .. } {
+            page.grow(at.x, at.y - TEXT_DOWN * size)
+            page.grow(at.x + text_width(text, size), at.y + TEXT_UP * size)
+        }
+    }
+    Picture { page: duplo.Rect { left: page.left - MARGIN, low: page.low - MARGIN, right: page.right + MARGIN, high: page.high + MARGIN }, field, marks }
+}
+
+/// About how many points the routes of a layout have. Even the shortest arc has two.
+fn points_needed(all: duplo.Pieces, l: duplo.Layout) -> f64 {
+    let sum = 0.0
+    for p in l.placed { for r in all.list[p.kind].routes { for s in r.segments { sum += s.length() / STEP + 2.0 } } }
+    sum
+}
+
+/// The routes of every piece where they lie. Heights count from the lowest track, which stands on the floor: those of a loop begin wherever it was begun, perhaps on a
+/// bridge.
+fn routes_from_floor(all: duplo.Pieces, l: duplo.Layout) -> Vec<Vec<Vec<duplo.Point>>> {
+    let routes = [placed_lines(all, p, STEP) for p in l.placed]
+    let ground = std.f64.INFINITY
+    for lines in routes { for line in lines { for p in line { ground = std.num.min(ground, p.z) } } }
+    for lines in mut routes { for line in mut lines { for p in mut line { p.z -= ground } } }
+    routes
+}
+
+/// All that lies on the floor, in millimetres.
+fn laid_marks(all: duplo.Pieces, l: duplo.Layout, routes: Vec<Vec<Vec<duplo.Point>>>) -> Vec<Mark> {
+    let out = track_marks(all_chunks(all, l, routes))
+    out.append_move(joint_marks(all, l))
+    out.append_move(stone_marks(all, l))
+    out
+}
+
+fn default_title(kit: duplo.Kit, l: duplo.Layout) -> str {
+    let counts = [(kit.all.list[c.0].id.clone(), c.1) for c in l.counts()]
+    counts.sort()
+    let b = l.bounds(kit.prints)
+    "${std.text.join(["${c.1} ${c.0}" for c in counts], ", ")}  |  ${duplo.no_places((b.right - b.left) / 10.0)} x ${duplo.no_places((b.high - b.low) / 10.0)} cm"
+}
+
+fn all_chunks(all: duplo.Pieces, l: duplo.Layout, routes: Vec<Vec<Vec<duplo.Point>>>) -> Vec<Chunk> {
+    let rims: Vec<Rim> = []
+    for i in 0..l.len() {
+        let reach = all.list[l.placed[i].kind].overhang
+        if reach > 0.0 { for line in routes[i] { for at in [line[0], line[line.len() - 1]] { rims.push(Rim { at, reach }) } } }
+    }
+    let out: Vec<Chunk> = []
+    for i in 0..l.len() {
+        let piece = all.list[l.placed[i].kind]
+        out.append_move(track_chunks(routes[i], piece.width / 2.0, piece.overhang, rims))
+    }
+    out
+}
+
+/// All track, the lowest first. In each band come the decks, then the lines along them, the sleepers and the rails, so a deck covers everything of the track below it and
+/// nothing of the track above.
+fn track_marks(chunks: Vec<Chunk>) -> Vec<Mark> {
+    let order = [i for i in 0..chunks.len()]
+    order.sort_by { a, b => chunks[a].band.cmp(chunks[b].band) }
+    let out: Vec<Mark> = []
+    let from: u64 = 0
+    while from < order.len() {
+        let band = chunks[order[from]].band
+        let to = from
+        while to < order.len() && chunks[order[to]].band.cmp(band) == .Equal { to += 1 }
+        let mine = order.slice(from, to)
+        for i in mine {
+            if chunks[i].edges.is_none() { for deck in chunks[i].decks { out.push(.Shape { corners: deck.1.clone(), fill: elevation_colour(band.height), edge: SHARP_EDGE }) } }
+        }
+        for i in mine {
+            if chunks[i].edges.is_some() { for deck in chunks[i].decks { out.push(.Patch { corners: deck.1.clone(), fill: elevation_colour(deck.0) }) } }
+        }
+        for i in mine { if chunks[i].edges is .Some(lines) { for points in lines { out.push(.Line { points: points.clone(), pen: EDGE }) } } }
+        for i in mine { for points in chunks[i].sleepers { out.push(.Line { points: points.clone(), pen: SLEEPER }) } }
+        for i in mine { for points in chunks[i].rails { out.push(.Line { points: points.clone(), pen: RAIL }) } }
+        from = to
+    }
+    out
+}
+
+/// Dots at the joints, an arrow out of every open end, and a bar for a bumper, which is no open end.
+fn joint_marks(all: duplo.Pieces, l: duplo.Layout) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for piece in 0..l.len() {
+        let ports = all.list[l.placed[piece].kind].ports
+        for port in 0..ports.len() {
+            let end = duplo.End { piece, port }
+            let pose = l.pose_of(all, end)
+            let (x, y, _) = pose.xyz()
+            let (cos, sin) = duplo.direction(pose.heading())
+            let here = Dot { x, y }
+            let out_of = Dot { x: cos, y: sin }
+            if ports[port].sealed {
+                out.push(.Line { points: [out_of.beside(here, 0.0, -26.0), out_of.beside(here, 0.0, 26.0)], pen: BUMPER })
+            } else if l.joined(end).is_some() {
+                out.push(.Disc { middle: here, radius: 1.75, fill: JOINT, edge: Pen { colour: JOINT, width: 1.0 } })
+            } else {
+                out.push(.Disc { middle: here, radius: 3.0, fill: OPEN_END, edge: Pen { colour: OPEN_END, width: 1.0 } })
+                out.push(.Arrow { from: here, to: out_of.beside(here, 18.0, 0.0), colour: OPEN_END })
+            }
+        }
+    }
+    out
+}
+
+/// The action stones, each where it is clipped on: in the middle of its piece, or near a port. Those that share a place stand side by side across the track.
+fn stone_marks(all: duplo.Pieces, l: duplo.Layout) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for k in 0..l.stones.len() {
+        let c = l.stones[k]
+        let line = [Dot { x: p.x, y: p.y } for p in placed_lines(all, l.placed[c.piece], 8.0)[0]]
+        let m = line.len() / 2
+        let along = towards(line[if m == 0 { 0 } else { m - 1 }], line[if m + 1 == line.len() { m } else { m + 1 }])
+        let at = line[m]
+        if c.port is .Some(port) {
+            let (x, y, _) = l.pose_of(all, duplo.End { piece: c.piece, port }).xyz()
+            at = Dot { x: 0.82 * x + 0.18 * at.x, y: 0.82 * y + 0.18 * at.y }
+        }
+        let before: i64 = 0
+        let together: i64 = 0
+        for i in 0..l.stones.len() {
+            if l.stones[i].piece != c.piece || l.stones[i].port != c.port { continue }
+            together += 1
+            if i < k { before += 1 }
+        }
+        let left = 30.0 * (before.to_f64() - (together - 1).to_f64() / 2.0)
+        let fill = std.num.parse_u64_radix(duplo.STONE_NOTES[c.stone].1[1..], 16) ?? 0
+        out.push(.Disc { middle: along.beside(at, 0.0, left), radius: 5.5, fill: fill.to_u32(), edge: Pen { colour: 0xffffff, width: 1.6 } })
+    }
+    out
+}
+
+/// The heights of raised bridge pieces and of track raised on bricks, below a stone if there is one. The few millimetres of a slight slope are not worth a label.
+fn labels(all: duplo.Pieces, l: duplo.Layout, routes: Vec<Vec<Vec<duplo.Point>>>, view: View) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for i in 0..l.len() {
+        let line = routes[i][0]
+        let m = line[line.len() / 2]
+        let raised = line.all { p => p.z > ONE_BRICK - 0.000001 }
+        if m.z <= 1.0 || (!raised && all.list[l.placed[i].kind].category != "bridge") { continue }
+        let text = "+${duplo.no_places(m.z)}mm"
+        let c = view.zoom.of(Dot { x: m.x, y: m.y })
+        let down = if (l.stones.any { s => s.piece == i }) { 12.0 } else { 0.0 }
+        out.push(.Words { at: Dot { x: c.x - text_width(text, 7.0) / 2.0, y: c.y - down - (TEXT_UP - TEXT_DOWN) / 2.0 * 7.0 }, text, size: 7.0, colour: 0x5a4a33 })
+    }
+    out
+}
+
+/// From millimetres on the floor to points in the field.
+@derive(Copy)
+struct View { zoom: Zoom, wide: f64, high: f64 }
+
+/// The largest view that has room for all marks.
+fn View.around(marks: Vec<Mark>) -> View {
+    let inf = std.f64.INFINITY
+    let box = duplo.Rect { left: inf, low: inf, right: -inf, high: -inf }
+    for m in marks {
+        match m {
+            .Shape { corners, .. } => { for d in corners { box.grow(d.x, d.y) } }
+            .Patch { corners, .. } => { for d in corners { box.grow(d.x, d.y) } }
+            .Line { points, .. } => { for d in points { box.grow(d.x, d.y) } }
+            .Disc { middle, .. } => { box.grow(middle.x, middle.y) }
+            .Arrow { .. } | .Words { .. } => {}
+        }
+    }
+    if marks.is_empty() { box = duplo.Rect { left: 0.0, low: 0.0, right: 0.0, high: 0.0 } }
+    let middle = Dot { x: (box.left + box.right) / 2.0, y: (box.low + box.high) / 2.0 }
+    // No track is less than 8 mm wide, but a route can be so short that its points are one and the same float.
+    let wide = std.num.max(box.right - box.left, 8.0) * (1.0 + 2.0 * SPARE)
+    let high = std.num.max(box.high - box.low, 8.0) * (1.0 + 2.0 * SPARE)
+    let scale = std.num.min(FIELD_WIDE / wide, FIELD_HIGH / high)
+    View { zoom: Zoom { from: middle, to: Dot { x: wide * scale / 2.0, y: high * scale / 2.0 }, x: scale, y: scale }, wide: wide * scale, high: high * scale }
+}
+
+/// An arrow that would leave the field is not drawn.
+fn View.shows(v: View, m: Mark) -> bool {
+    let .Arrow { to, .. } = m else { return true }
+    let tip = v.zoom.of(to)
+    tip.x >= 0.0 && tip.x <= v.wide && tip.y >= 0.0 && tip.y <= v.high
+}
+
+fn View.of(v: View, m: Mark) -> Mark {
+    match m {
+        .Shape { corners, fill, edge } => .Shape { corners: v.zoom.all(corners), fill, edge }
+        .Patch { corners, fill } => .Patch { corners: v.zoom.all(corners), fill }
+        .Line { points, pen } => .Line { points: v.zoom.all(points), pen }
+        .Disc { middle, radius, fill, edge } => .Disc { middle: v.zoom.of(middle), radius, fill, edge }
+        .Arrow { from, to, colour } => .Arrow { from: v.zoom.of(from), to: v.zoom.of(to), colour }
+        .Words { at, text, size, colour } => .Words { at: v.zoom.of(at), text: text.clone(), size, colour }
+    }
+}

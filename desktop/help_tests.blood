@@ -1,0 +1,16 @@
+/// How the help pages are laid out. The answers are those of the library click; whole pages are in tests/data/commands.jsonl.
+namespace duplotrain
+
+test "an option of more than thirty characters has a line of its own" {
+    let rows: Vec<(str, str)> = [("--${"a".repeat(28)}", "thirty characters"), ("--${"b".repeat(29)}", "thirty-one characters"), ("-x", "short")]
+    let blanks = " ".repeat(34)
+    assert listing("Options", rows, 60) == "\nOptions:\n  --${"a".repeat(28)}  thirty characters\n  --${"b".repeat(29)}\n${blanks}thirty-one characters\n  -x${" ".repeat(30)}short\n"
+}
+
+test "a command is told in its first sentence, or in the words that fit" {
+    let about = "Search for loops that close. Then more words."
+    for (most, told) in [(10u64, "Search..."), (20, "Search for loops..."), (24, "Search for loops that..."), (27, "Search for loops that..."), (28, "Search for loops that close."), (60, "Search for loops that close.")] {
+        assert in_short(about, most) == told
+    }
+    for (most, told) in [(21u64, "Draw the layout of..."), (24, "Draw the layout of a..."), (25, "Draw the layout of a file")] { assert in_short("Draw the layout of a file", most) == told }
+}

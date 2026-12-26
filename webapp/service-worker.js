@@ -1,4 +1,4 @@
-/* Opt-in, complete-version offline installation. Stamped by build.py. */
+/* Opt-in, complete-version offline installation. Stamped by scripts/site.mjs. */
 "use strict";
 const BUILD = "__BUILD__";
 // A version is named by a digest of what its manifest serves, so any changed

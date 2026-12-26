@@ -6,9 +6,10 @@ import math
 import os
 import types
 
-# The C libraries differ in the last bit of two sines, which can change the order of equally
-# good layouts. The engine has those of the reference (engine/pieces.blood).
-_SINES = {math.radians(45.0): 0.7071067811865476, math.radians(240.0): -0.8660254037844385}
+# The C libraries differ in the last bit of three sines, which can change the order of equally
+# good layouts. The engine has those of musl on every machine (engine/trig.blood).
+_SINES = {math.radians(45.0): 0.7071067811865475, math.radians(240.0): -0.8660254037844385,
+          math.radians(30) * 9 / 14: 0.33027906195516704}
 _sin = math.sin
 math.sin = lambda x: _SINES.get(x) or _sin(x)
 

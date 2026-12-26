@@ -1,0 +1,105 @@
+/// A picture as an SVG file. Words are drawn as shapes, too; their text stands beside them for programs that read.
+namespace duplotrain
+
+pub fn svg_file(p: Picture) -> Vec<u8> {
+    let place = Zoom { from: Dot { x: p.page.left, y: p.page.high }, to: Dot { x: 0.0, y: 0.0 }, x: 1.0, y: -1.0 }
+    let size = place.of(Dot { x: p.page.right, y: p.page.low })
+    let (w, h) = (short(size.x), short(size.y))
+    let o = Svg { out: std.bytes.Bytes.new() }
+    o.text("<?xml version='1.0' encoding='UTF-8'?>\n<svg xmlns='http://www.w3.org/2000/svg' width='${w}pt' height='${h}pt' viewBox='0 0 $w $h'>\n")
+    o.text("<path fill='#ffffff' d='M0 0H${w}V${h}H0Z'/>\n")
+    let ground = place.all(corners_of(p.field))
+    o.shape(ground, "fill='${hex(GROUND)}'")
+    o.text("<clipPath id='field'>")
+    o.shape(ground, "")
+    o.text("</clipPath>\n")
+    let inside = false
+    for m in p.marks {
+        if m.is_inside() != inside {
+            inside = !inside
+            o.text(if inside { "<g clip-path='url(#field)'>\n" } else { "</g>\n" })
+        }
+        match m {
+            .Shape { corners, fill, edge } => o.shape(place.all(corners), "fill='${hex(fill)}'${drawn(edge)}")
+            // A hairline of its own colour closes the gap to the next one.
+            .Patch { corners, fill } => o.shape(place.all(corners), "fill='${hex(fill)}'${drawn(Pen { colour: fill, width: HAIRLINE, sharp: true })}")
+            .Line { points, pen } => o.line(place.all(points), pen)
+            .Disc { middle, radius, fill, edge } => {
+                let d = place.of(middle)
+                o.text("<circle cx='${short(d.x)}' cy='${short(d.y)}' r='$radius' fill='${hex(fill)}'${drawn(edge)}/>\n")
+            }
+            .Arrow { from, to, colour } => {
+                let (head, shaft) = arrow_parts(from, to)
+                let pen = Pen { colour, width: ARROW_LINE }
+                o.line(place.all(shaft), pen)
+                o.shape(place.all(head), "fill='${hex(colour)}'${drawn(pen)}")
+            }
+            .Words { at, text, size, colour } => o.words(text, text_contours(text, place.of(at), size, -1.0), colour)
+        }
+    }
+    o.text("</svg>\n")
+    o.out.into_vec()
+}
+
+struct Svg { out: std.bytes.Bytes }
+
+fn Svg.text(mut o: Svg, text: str) { o.out.push_str(text) }
+
+fn Svg.dot(mut o: Svg, step: str, d: Dot) {
+    o.text(step)
+    o.text(short(d.x))
+    o.text(" ")
+    o.text(short(d.y))
+}
+
+fn Svg.dots(mut o: Svg, dots: Vec<Dot>) { for i in 0..dots.len() { o.dot(if i == 0 { "M" } else { "L" }, dots[i]) } }
+
+fn Svg.shape(mut o: Svg, corners: Vec<Dot>, style: str) {
+    o.text("<path $style d='")
+    o.dots(corners)
+    o.text("Z'/>\n")
+}
+
+fn Svg.line(mut o: Svg, points: Vec<Dot>, pen: Pen) {
+    o.text("<path fill='none'${drawn(pen)} d='")
+    o.dots(points)
+    o.text("'/>\n")
+}
+
+fn Svg.words(mut o: Svg, text: str, letters: Vec<Contour>, colour: u32) {
+    o.text("<path fill='${hex(colour)}' aria-label='")
+    for c in text.chars() {
+        match c {
+            '&' => o.text("&amp;")
+            '<' => o.text("&lt;")
+            '>' => o.text("&gt;")
+            '\'' => o.text("&apos;")
+            // XML has no place for the first ones and the last two.
+            _ => { let _ = o.out.push_scalar(if c < ' ' || c == 0xfffe || c == 0xffff { 0xfffd } else { c }) }
+        }
+    }
+    o.text("' d='")
+    for l in letters {
+        o.dot("M", l.start)
+        for part in l.parts {
+            if part.by is .Some(by) {
+                o.dot("Q", by)
+                o.dot(" ", part.to)
+            } else { o.dot("L", part.to) }
+        }
+        o.text("Z")
+    }
+    o.text("'/>\n")
+}
+
+/// How a pen draws, as attributes.
+fn drawn(pen: Pen) -> str {
+    let cap = match pen.cap { .Butt => "", .Square => " stroke-linecap='square'" }
+    let bends = if pen.sharp { "" } else { " stroke-linejoin='round'" }
+    " stroke='${hex(pen.colour)}' stroke-width='${pen.width}'$cap$bends"
+}
+
+fn hex(colour: u32) -> str {
+    let parts: [u8; 3] = [(colour >> 16).to_u8(), (colour >> 8).to_u8(), colour.to_u8()]
+    "#${std.enc.hex_str(parts)}"
+}

@@ -1,0 +1,54 @@
+/// The program `duplotrain`: the command line and the editor on the desktop.
+namespace duplotrain
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, WindowsConsole } {
+        let words = std.os.args()
+        if on_windows() { words = expanded(words) }
+        // A program that was started without any output does its work as well.
+        let end = if has_output() { outcome(words) } else { provide { std.sys.Stdio.Null } { outcome(words) } }
+        let _ = try std.sys.Stdio.write_err_bytes(end.text)
+        end.code
+    }
+}
+
+/// Does what the words ask for. The result is the exit code, and what there is to say about it on standard error.
+fn outcome(words: Vec<str>) -> Halt needs { std.sys.Host, std.os.Libc, WindowsConsole } {
+    try {
+        let end = try {
+            run(Screen.new(), words)?
+            Halt { code: 0, text: "" }
+        } catch { Halt { code, text } => Halt { code, text }, _ => ? }
+        if end.code > 0 { return end }
+        std.sys.Stdio.write_out(end.text)?
+        Halt { code: 0, text: "" }
+    } catch {
+        // That nobody reads the output any more is no trouble worth a word.
+        std.sys.IoError { kind, .. } => Halt { code: 1, text: if kind is .BrokenPipe { "" } else { "Error: cannot write the output: $kind\n" } }
+    }
+}
+
+/// The commands, those that search with an option for each of the box's pieces.
+fn usual_commands() -> Vec<Command> {
+    let box = duplo.box_of_pieces()
+    commands([box[i].id.clone() for i in 0..duplo.REAL_PIECES])
+}
+
+fn run(s: Screen, args: Vec<str>) needs { std.sys.Host } fails { Halt, std.sys.IoError } {
+    let call = read_call(usual_commands(), args, s.help)?
+    match call.command.name {
+        "check" => check_command(s, call)?
+        "classify" => classify_command(s, call)?
+        "demo" => demo_command(s, call)?
+        "gui" => {
+            let code = run_editor(call.count("--port").to_u16(), !call.has("--no-browser"))
+            if code > 0 { fail Halt { code, text: "" } }
+        }
+        "networks" => networks_command(s, call)?
+        "perfect" => perfect_command(s, call)?
+        "pieces" => pieces_command(s, call)?
+        "render" => render_command(s, call)?
+        "sets" => sets_command(s)?
+        _ => solve_command(s, call)?
+    }
+}

@@ -282,7 +282,7 @@ const MARK: u32 = 0x10f7ff
 const MARKED: u32 = 0xf0000
 
 /// A character as Python has it.
-fn push_char(mut out: std.bytes.Bytes, code: u32) {
+pub fn push_char(mut out: std.bytes.Bytes, code: u32) {
     if code >= 0xd800 && code < 0xe000 { push_code(mut out, code - 0xd800 + HALVES) } else if code >= MARK {
         push_code(mut out, MARK)
         push_code(mut out, code - MARK + MARKED)

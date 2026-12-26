@@ -1,0 +1,147 @@
+/// Tables as the library rich 15 draws them: columns as wide as their longest line, made narrower from the widest one on until the
+/// table fits the terminal.
+namespace duplotrain
+
+pub struct Column { title: str, right: bool = false, bold: bool = false, most: u64 = 100000 }
+
+pub struct Table { title: str, columns: Vec<Column>, rows: Vec<Vec<Marked>> }
+
+/// The cells of the longest line of a text.
+fn widest_line(text: Vec<u32>) -> u64 {
+    let out: u64 = 0
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        let c: u32 = if i < text.len() { text[i] } else { '\n' }
+        if c == '\n' || (c >= 0x1c && c <= 0x1e) || c == 0x85 || c == 0x2028 || c == 0x2029 {
+            out = std.num.max(out, cells(text.view_of()[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// How wide a column gets if nothing but `room` limits it; `most` is what its longest line takes. One blank stands at each side.
+fn column_width(column: Column, most: u64, room: u64) -> u64 {
+    if room < 3 { return room }
+    std.num.min(std.num.min(most, column.most) + 2, room)
+}
+
+fn sum(list: Vec<u64>) -> u64 {
+    let out: u64 = 0
+    for n in list { out += n }
+    out
+}
+
+/// Takes `excess` off the widths, the same from each that `chosen` marks, but not more than `most` from one.
+fn reduced(excess: u64, chosen: Vec<bool>, most: Vec<u64>, widths: Vec<u64>) -> Vec<u64> {
+    let out = widths.clone()
+    let left = excess
+    let sharers: u64 = 0
+    for i in 0..widths.len() { if chosen[i] && most[i] > 0 { sharers += 1 } }
+    for i in 0..widths.len() {
+        if !chosen[i] || most[i] == 0 { continue }
+        // Rounded to the nearest number, a half to the even one.
+        let part = left / sharers
+        let rest = 2 * (left % sharers)
+        if rest > sharers || (rest == sharers && part % 2 == 1) { part += 1 }
+        part = std.num.min(part, most[i])
+        out[i] -= part
+        left -= part
+        sharers -= 1
+    }
+    out
+}
+
+/// The widths of the columns in a table that has `room` cells between its lines.
+fn column_widths(columns: Vec<Column>, most: Vec<u64>, room: u64) -> Vec<u64> {
+    let widths: Vec<u64> = []
+    for i in 0..columns.len() { widths.push(std.num.max(1u64, column_width(columns[i], most[i], room))) }
+    if sum(widths) <= room { return widths }
+    while sum(widths) > room {
+        let excess = sum(widths) - room
+        let first: u64 = 0
+        for w in widths { first = std.num.max(first, w) }
+        let second: u64 = 0
+        for w in widths { if w < first { second = std.num.max(second, w) } }
+        widths = reduced(excess, [w == first for w in widths], Vec.filled(widths.len(), std.num.min(excess, first - second)), widths)
+    }
+    for i in 0..columns.len() { widths[i] = column_width(columns[i], most[i], widths[i]) }
+    widths
+}
+
+/// A cell in lines of exactly `width` cells. One of less than three cells stays empty.
+fn cell_lines(cell: Marked, column: Column, width: u64, look: Look) -> Vec<Vec<Inked>> {
+    let out: Vec<Vec<Inked>> = []
+    if width < 3 { return out }
+    for line in cell.lines(width - 2, if column.right { .Right } else { .Left }, false) {
+        let runs: Vec<Inked> = [Inked { chars: [' '], look }]
+        for r in line.inked(look) { runs.push(r.clone()) }
+        runs.push(Inked { chars: [' '], look })
+        out.push(move runs)
+    }
+    out
+}
+
+/// A line of the frame. `parts` has its left end, what repeats, what stands between two columns, and its right end.
+fn rule(widths: Vec<u64>, parts: str) -> Vec<Inked> {
+    let part = shown(parts)
+    let out: Vec<u32> = [part[0]]
+    for i in 0..widths.len() {
+        if i > 0 { out.push(part[2]) }
+        for _ in 0..widths[i] { out.push(part[1]) }
+    }
+    out.push(part[3])
+    [Inked { chars: out, look: PLAIN }]
+}
+
+/// Gives the lines of the table to `take`, one after the other, for a terminal of `room` cells, from 1 on. Even without any text they can be wider.
+pub fn Table.draw(t: Table, room: u64, take: Vec<Inked> -> ()) {
+    let count = t.columns.len()
+    let titles = [plain(c.title) for c in t.columns]
+    let most: Vec<u64> = [widest_line(title.chars) for title in titles]
+    for row in t.rows { for i in 0..count { most[i] = std.num.max(most[i], widest_line(row[i].chars)) } }
+    let edges = count + 1
+    let widths = column_widths(t.columns, most, if room > edges { room - edges } else { 0 })
+
+    for line in plain(t.title).lines(sum(widths) + edges, .Middle, true) { take(line.inked(ITALIC)) }
+    take(rule(widths, "┏━┳┓"))
+    for r in 0..=t.rows.len() {
+        let head = r == 0
+        let blocks: Vec<Vec<Vec<Inked>>> = []
+        let tall: u64 = 0
+        for i in 0..count {
+            let bold = head || t.columns[i].bold
+            let block = cell_lines(if head { titles[i].clone() } else { t.rows[r - 1][i].clone() }, t.columns[i], widths[i], if bold { BOLD } else { PLAIN })
+            tall = std.num.max(tall, block.len())
+            blocks.push(move block)
+        }
+        let wall = Inked { chars: shown(if head { "┃" } else { "│" }), look: PLAIN }
+        for k in 0..std.num.max(1u64, tall) {
+            let line: Vec<Inked> = [wall.clone()]
+            for i in 0..count {
+                // Titles stand at the bottom of their row, everything else at the top.
+                let skip = if head { tall - blocks[i].len() } else { 0 }
+                if k >= skip && k - skip < blocks[i].len() { for run in blocks[i][k - skip] { line.push(run.clone()) } } else {
+                    line.push(Inked { chars: Vec.filled(widths[i], ' '), look: if (head || t.columns[i].bold) && tall > 0 { BOLD } else { PLAIN } })
+                }
+                line.push(wall.clone())
+            }
+            take(line)
+        }
+        if head { take(rule(widths, "┡━╇┩")) }
+    }
+    take(rule(widths, "└─┴┘"))
+}
+
+/// The line cut off after `room` cells.
+fn cropped(line: Vec<Inked>, room: u64) -> Vec<Inked> {
+    let out: Vec<Inked> = []
+    let left = room
+    for r in line {
+        let size = cells(r.chars)
+        if size > left { out.push(Inked { chars: fitted(r.chars, left), look: r.look }) } else { out.push(r.clone()) }
+        left -= std.num.min(size, left)
+        if left == 0 { break }
+    }
+    out
+}

@@ -1,155 +1,20 @@
-/// The search for track that closes a gap: a walk lays piece after piece from one open end until it meets the other.
+/// The search for track: a walk lays piece after piece until it meets the end it has to reach, or comes back to where it began.
 ///
 /// It looks for the shortest ways first: once with no new piece at all, then with one, with two and so on, and each time starts
 /// afresh. The order of all it does is that of the original, down to the last node. It can stop at any node and go on later.
 namespace duplo
 
-// ---- what a search knows about the pieces ----
-
-/// Worked out once for the whole program.
-pub struct Kit {
-    all: Pieces
-    shapes: Shapes
-    prints: Footprints
-    order: Vec<u64>  // the pieces by the letters of their names,
-    letter: Vec<u64>  // and the place of each in that order
-    moves: Vec<Vec<Move>>  // the different ways to lay a piece
-    frames: Vec<Vec<Spot>>  // where it lies with this port joined to an open end, as seen from that end
-    discs: Vec<Discs>  // the first cloud of its body: for each piece turned by twelve steps of 30 degrees, then by 24 of 15 with exact sines
-    span: Vec<f64>  // the largest distance between two of its ports
-    turn: Vec<i64>  // the most that one of its routes turns, in steps of 15 degrees
-    rank: Vec<u64>  // plain track goes first where moves are as good as each other
-    passes: Vec<i64>  // how often a walk can drive through it again
-    spare: Vec<i64>  // the ports that are left open when a walk has laid it
-    lines: Vec<Vec<Vec<Point>>>  // the middle of its routes, every 4 mm
-    drawn: Vec<Vec<Vec<Point>>>  // and every 10 mm
-}
-
-struct Discs { points: Vec<Point>, hull: Hull }
-
-/// A piece can be the same whichever way it is driven through. Of ways that are the same the first one stands for all.
-pub fn canonical(kind: u64, entry: u64, exit: u64) -> (u64, u64) {
-    if entry > exit && (kind == STRAIGHT || kind == LEVEL_CROSSING || kind == BRIDGE || kind == CROSSING) { return (exit, entry) }
-    (entry, exit)
-}
-
-/// The ports that make a difference when a piece is joined by one of them.
-pub fn distinct_entries(kind: u64) -> Vec<u64> {
-    if kind == SWITCH { return [0, 1, 2] }
-    if kind == CROSSING { return [0, 2] }
-    if kind == CURVE || kind == SLOPE || kind == RAMP || kind == SPAN { return [0, 1] }
-    [0]
-}
-
-pub fn Kit.new() -> Kit {
-    let all = Pieces.new()
-    let n = all.list.len()
-    let order: Vec<u64> = [i for i in 0..n]
-    order.sort_by { a, b => all.list[a].id.cmp(all.list[b].id) }
-    let letter: Vec<u64> = Vec.filled(n, 0)
-    for i in 0..n { letter[order[i]] = i }
-    let shapes = Shapes.new(all)
-    let moves: Vec<Vec<Move>> = []
-    let frames: Vec<Vec<Spot>> = []
-    let discs: Vec<Discs> = []
-    let span: Vec<f64> = []
-    let turn: Vec<i64> = []
-    let rank: Vec<u64> = []
-    let passes: Vec<i64> = []
-    let spare: Vec<i64> = []
-    for kind in 0..n {
-        let piece = all.list[kind]
-        let ways: Vec<Move> = []
-        let lies: Vec<Spot> = []
-        let climbs = false
-        let far = 0.0
-        for entry in 0..piece.ports.len() {
-            lies.push(ORIGIN.reversed().then(piece.ports[entry].at.inverse()))
-            for exit in piece.exits(entry) {
-                if piece.ports[entry].sealed || piece.ports[exit].sealed || canonical(kind, entry, exit) != (entry, exit) { continue }
-                let step = piece.step(entry, exit)
-                climbs = climbs || step.z != 0
-                ways.push(Move { entry, exit, step })
-            }
-            for other in entry + 1..piece.ports.len() {
-                let p = piece.ports[entry].at
-                let q = piece.ports[other].at
-                let (x, y, _) = Spot { a: q.a - p.a, b: q.b - p.b, c: q.c - p.c, d: q.d - p.d, z: 0, h: 0 }.xyz()
-                far = std.num.max(far, hypot(x, y))
-            }
-        }
-        moves.push(move ways)
-        frames.push(move lies)
-        span.push(far)
-        turn.push(if kind == CURVE || kind == SWITCH { 2 } else { 0 })
-        rank.push(if piece.is_junction() || climbs { 2 } else if piece.overhang > 0.0 { 1 } else { 0 })
-        passes.push(if kind == CROSSING { 1 } else { 0 })
-        spare.push(if piece.is_junction() { piece.ports.len().to_i64() - 2 } else { 0 })
-        for h in 0..36i64 {
-            let (cos, sin) = if h < 12 { direction(2 * h) } else { (cosine(h - 12).to_f64(), sine(h - 12).to_f64()) }
-            let points: Vec<Point> = []
-            for p in shapes.body[kind][0].points { points.push(Point { x: cos * p.x - sin * p.y, y: sin * p.x + cos * p.y, z: p.z }) }
-            let hull = Hull.of(points)
-            discs.push(Discs { points, hull })
-        }
-    }
-    let prints = Footprints.new(all)
-    let lines: Vec<Vec<Vec<Point>>> = [p.centrelines(4) for p in all.list]
-    let drawn: Vec<Vec<Vec<Point>>> = [p.centrelines(10) for p in all.list]
-    Kit { all, shapes, prints, order, letter, moves, frames, discs, span, turn, rank, passes, spare, lines, drawn }
-}
-
-/// The pieces of the box (the number of each, in the order of the box) that a walk between two ends can use at all. Each needs others to join at both of its ends: a buffer
-/// has only one, and without an arch in the box a ramp's top stays open.
-pub fn placeable(kit: Kit, stock: Vec<(u64, i64)>, base: Layout, ends: [End]) -> Vec<(u64, i64)> {
-    let kept: Vec<(u64, i64)> = []
-    for (kind, n) in stock { if n > 0 && kit.moves[kind].len() > 0 { kept.push((kind, n)) } }
-    let fixed: Vec<Kind> = []
-    for e in ends { fixed.push(kit.all.list[base.placed[e.piece].kind].ports[e.port].kind) }
-    while true {
-        let next: Vec<(u64, i64)> = []
-        for (kind, n) in kept { if fits_between(kit, kept, fixed, kind) { next.push((kind, n)) } }
-        if next.len() == kept.len() { return kept }
-        kept = next
-    }
-    kept
-}
-
-fn fits_between(kit: Kit, stock: Vec<(u64, i64)>, fixed: Vec<Kind>, kind: u64) -> bool {
-    let offered = fixed.clone()
-    for (other, n) in stock {
-        if other != kind || n > 1 { for p in kit.all.list[other].ports { if !p.sealed { offered.push(p.kind) } } }
-    }
-    let ports = kit.all.list[kind].ports
-    kit.moves[kind].any { m => offered.any { k => ports[m.entry].kind.mates(k) } && offered.any { k => ports[m.exit].kind.mates(k) } }
-}
-
-/// The open ends of a layout that a walk from one to the other can join: these two, and those of junctions.
-pub fn walk_ends(kit: Kit, base: Layout, grow: End, target: End) -> Vec<End> {
-    let out: Vec<End> = []
-    for e in base.open_ends(kit.all) { if e == grow || e == target || kit.all.list[base.placed[e.piece].kind].is_junction() { out.push(e) } }
-    out
-}
-
-/// Which of the open ports of a junction lead to another open one.
-fn partners(piece: Piece, open: [bool; 4]) -> [bool; 4] {
-    let out: [bool; 4] = [false; 4]
-    for r in piece.routes {
-        if open[r.from] && open[r.to] {
-            out[r.from] = true
-            out[r.to] = true
-        }
-    }
-    out
-}
-
-fn how_many(flags: [bool; 4]) -> i64 {
-    let n: i64 = 0
-    for f in flags { if f { n += 1 } }
-    n
-}
-
 // ---- the walk ----
+
+/// What a search looks for.
+@derive(Copy)
+pub struct Wish {
+    slop: f64 = 0.0  // millimetres that the ends which join may lie apart, all together
+    reversing: bool = false  // teardrops as well: the walk closes into a junction on its way
+    plain: bool = true  // without this nothing but teardrops, in a search from nothing
+    fewest: i64 = 0  // pieces that must be laid
+    use_all: bool = false  // all that a walk can use must be laid
+}
 
 /// One thing the walk did: it laid a piece, or drove through a junction that was there.
 @derive(Copy, Eq)
@@ -160,6 +25,9 @@ pub enum Leg {
 
 /// An open port of a junction, on the floor before or laid by the walk.
 struct Stub<P> { piece: u64, port: u64, at: P }
+
+/// One that the walk goes through, and its number in the list of the open ones.
+struct Taken<P> { number: u64, stub: Stub<P> }
 
 /// Bounds that can be raised while the search goes on.
 @derive(Copy)
@@ -180,22 +48,23 @@ pub struct Found {
     legs: Vec<Leg>
     gap: f64  // 0 if everything fits exactly
     reversing: bool  // closes into a junction on its way instead of the end it was meant to reach
+    marks: Vec<Mark>  // the same for the same layout
 }
 
 @derive(Copy, Eq)
 enum Phase { Enter, Prune, Stubs, Routes, Place, Next, Leave }
 
 @derive(Copy)
-enum Undo { Nothing, Transit, Piece { kind: u64, fresh: u64 } }
+enum Undo { Nothing, Transit, Piece { kind: u64, opened: u64 } }
 
 /// What all moves from one place have in common when the tables are asked about them.
-struct Outlook<P> { transits: i64, turns: i64, targets: Vec<P>, junctions: Vec<u64>, most_turn: i64 }
+struct Outlook { transits: i64, turns: i64, junctions: Vec<u64>, most_turn: i64 }
 
 /// How far the pieces and passes that are left can go.
 @derive(Copy)
 struct Budget { slots: i64, moves: i64, free_turns: i64, turns: i64 }
 
-struct Choice<P> { score: f64, rest: u64, kind: u64, entry: u64, exit: u64, child: P }
+struct Choice<P> { score: f64, rest: u64, kind: u64, way: u64, child: P }
 
 /// A place the walk has come to, and how far it is with what can be done from there.
 struct Visit<P> {
@@ -203,16 +72,16 @@ struct Visit<P> {
     used: i64
     slack: f64  // the play used up so far
     prev: u64  // the piece it stands on
-    kind: Kind
+    kind: Option<Kind>  // of the connector there
+    handed: bool  // whether it has turned, or may turn to either side from the start
     joiner: Option<u64>
     undo: Undo
     phase: Phase
     told: bool
-    stubs: Vec<Stub<P>>
     i: u64
     gap: f64
     r: u64
-    outlook: Outlook<P>
+    outlook: Outlook
     left: f64
     choices: Vec<Choice<P>>
     c: u64
@@ -226,9 +95,12 @@ struct Joiner<P> { body: Body, from: Vec<P> }
 @derive(Copy, Eq, Hash)
 struct Later { kind: u64, moves: i64, turns: i64, slack: u64 }
 
-/// One visit of a piece, as part of what makes a layout the same as another.
-@derive(Copy, Eq, Ord, Hash)
-struct Mark { who: u64, kind: u64, entry: u64, exit: u64 }
+/// What the walk has to know of a piece, in its own kind of places: what each move leads to, where the piece lies with each port joined to
+/// an open end, and where its ports are.
+pub struct Local<P> { steps: Vec<P>, frames: Vec<P>, ports: Vec<P> }
+
+/// Of a piece that is not there.
+const NOWHERE: End = End { piece: 0xffff_ffff, port: 0 }
 
 const QUANTUM: i64 = 32
 const MOST_PIECES: i64 = 400
@@ -239,16 +111,18 @@ const MOST_LATER: u64 = 4096
 /// `P` is the kind of place it works with, and `T` the tables for it.
 pub struct Walk<P, T> {
     base: Layout
+    fresh: bool  // no base: the walk comes back to where it began
     grow: End
-    target: End
-    slop: f64
-    reversing: bool
+    target: End  // without a base the end that its first piece began with
+    wish: Wish
     limits: Limits
+    local: Vec<Local<P>>  // per piece
     anchor: P  // the pose to reach: the target's, turned round
     mate: P
     start: P
-    start_kind: Kind
+    start_kind: Option<Kind>
     target_kind: Kind
+    one_handed: bool  // everything can be laid as its mirror image, so only layouts that first turn to the left are looked for
     toward_x: f64  // a place one straight before the anchor
     toward_y: f64
     stock: Vec<u64>  // by the letters of their names
@@ -258,13 +132,14 @@ pub struct Walk<P, T> {
     floors: Vec<Vec<Depth>>  // for the pieces that climb: how deep each port may lie
     kinds: Vec<u64>  // of all pieces: those on the floor, then the walk's
     frames: Vec<P>  // where the walk's pieces lie
-    stubs: Vec<Stub<P>>
+    stubs: Vec<Stub<P>>  // open now
+    taken: Vec<Taken<P>>  // two for every pass through a junction
     legs: Vec<Leg>
     field: Field
     tables: T
     closing: Vec<Vec<P>>  // per piece: from where a junction laid later could be closed into
     later: Map<Later, bool>
-    found: Map<Vec<Mark>, f64>
+    found: Map<Vec<Mark>, (f64, u64)>  // the smallest gap, and its number
     waiting: Option<(Vec<Mark>, f64)>
     joiners: Vec<Joiner<P>>
     first_joiner: Option<u64>
@@ -279,6 +154,7 @@ pub struct Walk<P, T> {
     hopeless: bool
     cut: bool
     ready: Option<Found>
+    counted: i64  // the limit under which the last node was counted
     stack: Vec<Visit<P>>
     nodes: i64
     collisions: i64
@@ -286,88 +162,113 @@ pub struct Walk<P, T> {
     dropped: i64
 }
 
-fn Visit.new<P>(move at: P, used: i64, slack: f64, prev: u64, kind: Kind, joiner: Option<u64>, undo: Undo) -> Visit<P> {
+fn Visit.new<P>(move at: P, used: i64, slack: f64, prev: u64, kind: Option<Kind>, handed: bool, joiner: Option<u64>, undo: Undo) -> Visit<P> {
     Visit {
-        at, used, slack, prev, kind, joiner, undo, phase: .Enter, told: false, stubs: [], i: 0, gap: 0.0, r: 0
-        outlook: Outlook { transits: 0, turns: 0, targets: [], junctions: [], most_turn: 0 }, left: 0.0, choices: [], c: 0
+        at, used, slack, prev, kind, handed, joiner, undo, phase: .Enter, told: false, i: 0, gap: 0.0, r: 0
+        outlook: Outlook { transits: 0, turns: 0, junctions: [], most_turn: 0 }, left: 0.0, choices: [], c: 0
         budget: Budget { slots: 0, moves: 0, free_turns: 0, turns: 0 }, reach: []
     }
 }
 
-/// A search from the open end `grow` to the open end `target`. `convert` makes the places of the layout such as this search
-/// works with; if it cannot do that for an end or a junction, there is no search. `prepare` makes the tables.
-pub fn Walk.new<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(kit: Kit, base: Layout, box: Vec<(u64, i64)>, grow: End, target: End, slop: f64, reversing: bool, limits: Limits, convert: Pose -> Option<P>, prepare: (Vec<Move>, P, Vec<Vec<P>>) -> T) -> Option<Walk<P, T>> {
+/// Whether an end of this kind goes together with a connector. At the start of a walk from nothing there is none, and all go.
+fn fits(kind: Option<Kind>, other: Kind) -> bool { if kind is .Some(k) { k.mates(other) } else { true } }
+
+/// A search with the pieces in `box`: from one open end of `base` to another, or without `ends` for loops from nothing. `convert` makes the places of
+/// the layout and of the pieces such as this search works with; if it cannot do that, there is no search. `prepare` makes the tables.
+pub fn Walk.new<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(kit: Kit, base: Layout, box: Vec<(u64, i64)>, ends: Option<(End, End)>, wish: Wish, limits: Limits, convert: Pose -> Option<P>, prepare: (Vec<Pose>, P, Vec<Vec<P>>) -> T) -> Option<Walk<P, T>> {
     let all = kit.all
-    let .Some(goal) = convert(base.pose_of(all, target)) else { return .None }
-    let .Some(start) = convert(base.pose_of(all, grow)) else { return .None }
+    let n = all.list.len()
+    let fresh = ends.is_none()
+    let (grow, target) = ends ?? (NOWHERE, NOWHERE)
+    let .Some(goal) = convert(if fresh { Pose.origin().reversed() } else { base.pose_of(all, target) }) else { return .None }
+    let .Some(start) = convert(if fresh { Pose.origin() } else { base.pose_of(all, grow) }) else { return .None }
     let anchor = goal.turned_round()
-    let stock = placeable(kit, box, base, walk_ends(kit, base, grow, target))
-    let counts: Vec<i64> = Vec.filled(all.list.len(), 0)
-    let spans = Sum.new()
+    let none: Vec<Kind> = []
+    let (stock, tips) = if fresh { usable(kit, box, none, wish.reversing) } else { usable(kit, box, base.kinds_of(all, walk_ends(kit, base, grow, target)), false) }
     let pieces: i64 = 0
+    for kind in tips { stock.push((kind, 1)) }
+    if tips.len() > 1 { pieces -= tips.len().to_i64() - 1 }  // a walk has only one tip
+    let counts: Vec<i64> = Vec.filled(n, 0)
+    let spans = Sum.new()
     let turn_left: i64 = 0
     let pass_turns: i64 = 0
-    let known: Vec<bool> = Vec.filled(all.list.len(), false)
-    for (kind, n) in stock {
-        counts[kind] = n
+    let circle: i64 = 0
+    let one_handed = fresh
+    let known: Vec<bool> = Vec.filled(n, false)
+    for (kind, many) in stock {
+        let t = kit.about[kind]
+        counts[kind] = many
         known[kind] = true
-        pieces += n
-        spans.add(kit.span[kind] * n.to_f64())
-        turn_left += kit.turn[kind] * n
-        pass_turns += kit.turn[kind] * n * kit.passes[kind]
+        pieces += many
+        spans.add(t.span * many.to_f64())
+        turn_left += t.turn * many
+        pass_turns += t.turn * many * t.passes
+        circle += t.circle * many
+        one_handed = one_handed && t.ways.all { w => w.twin.is_some() }
+    }
+    for p in base.placed { known[p.kind] = true }
+    let local: Vec<Local<P>> = []
+    let most_span = 0.0
+    let most_turn: i64 = 0
+    for kind in 0..n {
+        let l = Local<P> { steps: [], frames: [], ports: [] }
+        if known[kind] {
+            let t = kit.about[kind]
+            most_span = std.num.max(most_span, t.span)
+            most_turn = std.num.max(most_turn, t.turn)
+            for m in t.moves {
+                let .Some(step) = convert(m.step.clone()) else { return .None }
+                if !step.is_short() { return .None }
+                l.steps.push(step)
+            }
+            for f in t.frames {
+                let .Some(frame) = convert(f.clone()) else { return .None }
+                l.frames.push(frame)
+            }
+            for q in all.list[kind].ports {
+                let .Some(at) = convert(q.at.clone()) else { return .None }
+                l.ports.push(at)
+            }
+        }
+        local.push(l)
     }
     let kinds: Vec<u64> = []
     let stubs: Vec<Stub<P>> = []
     let field = Field { bodies: [] }
-    let ways: Vec<Move> = []
+    let ways: Vec<Pose> = []
     for i in 0..base.len() {
         let kind = base.placed[i].kind
         let piece = all.list[kind]
         kinds.push(kind)
         field.bodies.append_move(move base.placed[i].clouds(all, i, kit.shapes.body[kind]))
-        if !piece.is_junction() {
-            known[kind] = true
-            continue
-        }
-        known[kind] = true
-        let open: [bool; 4] = [false; 4]
+        if !piece.is_junction() { continue }
+        let open: u64 = 0
         for port in 0..piece.ports.len() {
             let e = End { piece: i, port }
             let .Some(at) = convert(base.pose_of(all, e)) else { return .None }
             if base.joined(e).is_some() || e == grow || e == target || piece.ports[port].sealed { continue }
-            open[port] = true
+            open |= 1u64 << port
             stubs.push(Stub { piece: i, port, at })
         }
         if counts[kind] > 0 { continue }
-        for m in kit.moves[kind] {
-            if open[m.entry] && open[m.exit] { ways.push(m) }
-        }
+        for way in kit.about[kind].ways { if open >> way.entry & open >> way.exit & 1 == 1 { ways.push(piece.step(way.entry, way.exit)) } }
     }
     let ordered: Vec<u64> = []
     for kind in kit.order {
         if counts[kind] == 0 { continue }
         ordered.push(kind)
-        for m in kit.moves[kind] { ways.push(m) }
+        for m in kit.about[kind].moves { ways.push(m.step.clone()) }
     }
     let longest: Vec<u64> = []
     for i in 0..ordered.len() { longest.push(ordered[ordered.len() - 1 - i]) }
-    longest.sort_by { a, b => if kit.span[a] > kit.span[b] { .Less } else if kit.span[a] < kit.span[b] { .Greater } else { .Equal } }
-    let most_span = 0.0
-    let most_turn: i64 = 0
-    for kind in 0..known.len() {
-        if known[kind] {
-            most_span = std.num.max(most_span, kit.span[kind])
-            most_turn = std.num.max(most_turn, kit.turn[kind])
-        }
-    }
-    let floor = base.floor(all)
+    longest.sort_by { a, b => if kit.about[a].span > kit.about[b].span { .Less } else if kit.about[a].span < kit.about[b].span { .Greater } else { .Equal } }
     let floors: Vec<Vec<Depth>> = []
-    for piece in all.list {
+    let floor = if fresh { Alg.whole(0) } else { base.floor(all) }
+    for kind in 0..n {
         let row: Vec<Depth> = []
-        let low = piece.lowest()
-        if (piece.ports.any { p => p.at.z != low }) {
-            for p in piece.ports {
-                let exact = floor.add(Alg.fraction(part(p.at.z - low, 20)))
+        if !fresh && counts[kind] > 0 && (all.list[kind].ports.any { q => q.at.height() != all.low[kind] }) {
+            for q in all.list[kind].ports {
+                let exact = floor.add(q.at.height().sub(all.low[kind]))
                 row.push(Depth { units: exact.twentieths_up(), exact })
             }
         }
@@ -375,22 +276,22 @@ pub fn Walk.new<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
     }
     let closing: Vec<Vec<P>> = []
     let returns: Vec<Vec<P>> = []
-    for kind in 0..all.list.len() {
+    for kind in 0..n {
         let close: Vec<P> = []
         let back: Vec<P> = []
         let piece = all.list[kind]
         if counts[kind] > 0 && piece.is_junction() {
-            for m in kit.moves[kind] {
-                let open: [bool; 4] = [false; 4]
-                for port in 0..piece.ports.len() { open[port] = port != m.entry && port != m.exit }
-                let again = partners(piece, open)
-                let frame = anchor.laid(kit.frames[kind][m.entry])
-                let out = anchor.laid(m.step)
+            for i in 0..kit.about[kind].moves.len() {
+                let m = kit.about[kind].moves[i]
+                let open = piece.others(m.entry, m.exit)
+                let again = piece.paired(open)
+                let frame = anchor.laid(local[kind].frames[m.entry])
+                let out = anchor.laid(local[kind].steps[i])
                 for port in 0..piece.ports.len() {
-                    if !open[port] { continue }
-                    let q = out.onto(frame.laid(piece.ports[port].at).turned_round(), anchor)
-                    if reversing && !close.contains(q) { close.push(q.clone()) }
-                    if again[port] && kit.passes[kind] > 0 && !back.contains(q) { back.push(q) }
+                    if open >> port & 1 == 0 { continue }
+                    let q = out.onto(frame.laid(local[kind].ports[port]).turned_round(), anchor)
+                    if wish.reversing && !close.contains(q) { close.push(q.clone()) }
+                    if again >> port & 1 == 1 && !back.contains(q) { back.push(q) }
                 }
             }
         }
@@ -399,20 +300,23 @@ pub fn Walk.new<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
     }
     let (x, y) = anchor.seen_from_above()
     let (cos, sin) = direction(anchor.course())
-    let start_kind = all.list[kinds[grow.piece]].ports[grow.port].kind
-    let target_kind = all.list[kinds[target.piece]].ports[target.port].kind
-    let must_join = !reversing && slop == 0.0 && !(stubs.any { s => s.at == anchor })
+    let start_kind: Option<Kind> = if fresh { .None } else { .Some(all.list[kinds[grow.piece]].ports[grow.port].kind) }
+    let target_kind = if fresh { Kind.Track } else { all.list[kinds[target.piece]].ports[target.port].kind }
+    let must_join = !fresh && !wish.reversing && wish.slop == 0.0 && !(stubs.any { s => s.at == anchor })
     let owners: Vec<(u64, P)> = [(grow.piece, start.clone())]
     for s in stubs { owners.push((s.piece, s.at.clone())) }
     let tables = prepare(ways, anchor, returns)
     let w = Walk {
-        base: base.clone(), grow, target, slop, reversing, limits, anchor, mate: goal, start, start_kind, target_kind
-        toward_x: x - 128.0 * cos, toward_y: y - 128.0 * sin, stock: ordered, longest, counts, pieces, floors, kinds, frames: [], stubs, legs: [], field
+        base: base.clone(), fresh, grow, target, wish, limits, local, anchor, mate: goal, start, start_kind, target_kind, one_handed
+        toward_x: x - 128.0 * cos, toward_y: y - 128.0 * sin, stock: ordered, longest, counts, pieces, floors, kinds, frames: [], stubs, taken: [], legs: [], field
         tables, closing, later: Map.new(), found: Map.new(), waiting: .None
         joiners: [], first_joiner: .None, span_left: spans.get(), turn_left, pass_turns, most_span: if most_span == 0.0 { 1.0 } else { most_span }, most_turn
-        simple: !(ordered.any { k => all.list[k].is_junction() }), limit: 0, running: false, hopeless: false, cut: false
-        ready: .None, stack: [], nodes: 0, collisions: 0, dead_ends: 0, dropped: 0
+        simple: !fresh && !(ordered.any { k => all.list[k].is_junction() })
+        limit: if !fresh { std.num.min(1i64, wish.fewest) } else if wish.use_all { pieces } else { std.num.max(1i64, wish.fewest) }
+        running: false, hopeless: false, cut: false, ready: .None, counted: 0, stack: [], nodes: 0, collisions: 0, dead_ends: 0, dropped: 0
     }
+    // Track that closes exactly turns a full circle at least.
+    if fresh && !wish.reversing && wish.slop == 0.0 && circle < 360 { w.hopeless = true }
     if must_join {
         w.add_joiners(kit)
         w.first_joiner = w.joiner_left(0, owners)
@@ -435,30 +339,40 @@ fn Walk.add_joiners<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + s
     for kind in w.stock {
         let piece = kit.all.list[kind]
         if w.plates(kit, kind, w.target.piece) { continue }
-        for entry in distinct_entries(kind) {
+        for entry in kit.about[kind].entries {
             if !piece.ports[entry].kind.mates(w.target_kind) { continue }
-            let frame = w.mate.laid(kit.frames[kind][entry])
+            let frame = w.mate.laid(w.local[kind].frames[entry])
             let from: Vec<P> = []
-            for port in 0..piece.ports.len() { if port != entry && !piece.ports[port].sealed { from.push(frame.laid(piece.ports[port].at).turned_round()) } }
+            for port in 0..piece.ports.len() { if port != entry && !piece.ports[port].sealed { from.push(frame.laid(w.local[kind].ports[port]).turned_round()) } }
             w.joiners.push(Joiner { body: lying(kit, kind, frame, 0), from })
         }
     }
 }
 
-/// Whether a piece of this kind and that piece are both road plates.
+/// Whether that piece is a road plate.
 @inline
-fn Walk.plates<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, kind: u64, piece: u64) -> bool { kit.all.list[kind].overhang > 0.0 && kit.all.list[w.kinds[piece]].overhang > 0.0 }
+fn Walk.is_plate<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, piece: u64) -> bool { piece < w.kinds.len() && kit.all.list[w.kinds[piece]].overhang > 0.0 }
 
+/// Whether a piece of this kind and that piece both are.
 @inline
-fn Hull.moved(h: Hull, by: Point) -> Hull { Hull { x0: h.x0 + by.x, x1: h.x1 + by.x, y0: h.y0 + by.y, y1: h.y1 + by.y, z0: h.z0 + by.z, z1: h.z1 + by.z } }
+fn Walk.plates<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, kind: u64, piece: u64) -> bool { kit.all.list[kind].overhang > 0.0 && w.is_plate(kit, piece) }
+
+/// Whether so many pieces make a result.
+fn Walk.is_enough<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, used: i64) -> bool { used >= w.wish.fewest && (!w.wish.use_all || used == w.pieces) }
 
 /// The first cloud of a piece that the walk lays.
-fn lying<P: Nav>(kit: Kit, kind: u64, frame: P, owner: u64) -> Body {
-    let discs = kit.discs[kind * 36 + frame.facing()]
-    let by = frame.shift()
-    let points = Vec.with_capacity<Point>(discs.points.len())
-    for p in discs.points { points.push(Point { x: p.x + by.x, y: p.y + by.y, z: p.z + by.z }) }
-    Body { owner, radius: kit.shapes.body[kind][0].radius, underpass: kit.all.list[kind].underpass, hull: discs.hull.moved(by), points }
+pub fn lying<P: Nav>(kit: Kit, kind: u64, frame: P, owner: u64) -> Body {
+    let turn = kit.turns[frame.facing()]
+    let underpass = kit.all.list[kind].underpass
+    if kit.shapes.body[kind].len() > 0 { kit.shapes.body[kind][0].laid(turn, frame.shift(), owner, underpass) } else { kit.all.list[kind].body()[0].laid(turn, frame.shift(), owner, underpass) }
+}
+
+/// The cloud turned first and then moved, as the search of the original does it: compare `Placed.clouds`.
+fn Cloud.laid(c: Cloud, turn: (f64, f64), by: Point, owner: u64, underpass: bool) -> Body {
+    let (cos, sin) = turn
+    let points = Vec.with_capacity<Point>(c.points.len())
+    for p in c.points { points.push(Point { x: (cos * p.x - sin * p.y) + by.x, y: (sin * p.x + cos * p.y) + by.y, z: p.z + by.z }) }
+    Body.of(owner, move points, c.radius, underpass)
 }
 
 /// The first joiner from `number` on that still has room. `owners` are pieces it may touch if it was laid from their end.
@@ -486,7 +400,7 @@ pub fn Walk.next<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
             if w.limit > depth && depth < w.pieces { return .PieceLimit }
             if w.limit <= depth {
                 w.running = true
-                let first = Visit.new(w.start.clone(), 0, 0.0, w.grow.piece, w.start_kind, w.first_joiner, .Nothing)
+                let first = Visit.new(w.start.clone(), 0, 0.0, w.grow.piece, w.start_kind, !w.one_handed, w.first_joiner, .Nothing)
                 w.stack.push(first)
                 continue
             }
@@ -496,9 +410,13 @@ pub fn Walk.next<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
     .Exhausted
 }
 
-/// The last candidate counts as a result, and is not reported again unless it is found with a smaller gap.
-pub fn Walk.keep<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>) {
-    if w.waiting.take() is .Some((marks, gap)) { w.found.insert(marks, gap) }
+/// The last candidate counts as a result, and is not reported again unless it is found with a smaller gap. The answer is its number among
+/// the results: that of the one it takes the place of, if there is one.
+pub fn Walk.keep<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>) -> u64 {
+    let .Some((marks, gap)) = w.waiting.take() else { return 0 }
+    let number = if w.found.lookup(marks) is .Some(old) { old.1 } else { w.found.len() }
+    w.found.insert(marks, (gap, number))
+    number
 }
 
 /// Runs to the next event of this round, or to its end.
@@ -514,15 +432,14 @@ fn Walk.advance<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
                     return .Some(.Progress)
                 }
                 w.nodes += 1
+                w.counted = w.limit
                 w.stack[t].phase = .Prune
                 w.try_target(kit, t)
                 if w.ready.take() is .Some(found) { return .Some(.Candidate(found)) }
             }
             .Prune => {
-                if w.hopeful(kit, t) {
-                    w.stack[t].stubs = w.stubs.clone()
-                    w.stack[t].phase = .Stubs
-                } else { w.stack[t].phase = .Leave }
+                let hopeful = w.hopeful(kit, t)
+                w.stack[t].phase = if hopeful { .Stubs } else { .Leave }
             }
             .Stubs => {
                 w.try_stub(kit, t)
@@ -543,20 +460,19 @@ fn Walk.try_target<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
     let slack = w.stack[t].slack
     let here = w.legs.len() > 0 && at == w.anchor
     if here { w.stack[t].phase = .Leave }  // nothing goes on through the target
-    if !here && w.slop == 0.0 { return }
-    if !w.stack[t].kind.mates(w.target_kind) || w.plates(kit, w.kinds[w.stack[t].prev], w.target.piece) { return }
-    if here { w.emit(kit, slack, .None) } else if gap_between(at, w.mate, w.slop - slack) is .Some(gap) { if gap > 0.0 { w.emit(kit, slack + gap, .None) } }
+    if !here && w.wish.slop == 0.0 || !w.wish.plain || !w.is_enough(w.stack[t].used) { return }
+    if !fits(w.stack[t].kind, w.target_kind) || w.is_plate(kit, w.stack[t].prev) && w.is_plate(kit, w.target.piece) { return }
+    if here { w.emit(kit, slack, .None) } else if gap_between(at, w.mate, w.wish.slop - slack) is .Some(gap) { if gap > 0.0 { w.emit(kit, slack + gap, .None) } }
 }
 
 /// The next open port of a junction: does the walk meet it?
 fn Walk.try_stub<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) {
     let i = w.stack[t].i
-    if i == w.stack[t].stubs.len() {
+    if i == w.stubs.len() {
         w.stack[t].phase = .Place
         return
     }
-    let s = w.stack[t].stubs[i].clone()
-    let .Some(gap) = w.meets(kit, t, s) else {
+    let .Some(gap) = w.meets(kit, t, w.stubs[i]) else {
         w.stack[t].i += 1
         return
     }
@@ -564,23 +480,33 @@ fn Walk.try_stub<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
     w.stack[t].phase = .Routes
     w.stack[t].r = 0
     let slack = w.stack[t].slack + gap
-    if w.reversing && w.legs.len() > 0 { w.emit(kit, slack, .Some(End { piece: s.piece, port: s.port })) }
+    let stub = End { piece: w.stubs[i].piece, port: w.stubs[i].port }
+    if w.wish.reversing && w.legs.len() > 0 && w.is_enough(w.stack[t].used) && w.has_tail(kit, stub.piece, stub.port) { w.emit(kit, slack, .Some(stub)) }
+}
+
+/// Whether a walk that closes into this port makes a teardrop. From nothing it does not where the port leads straight to the way out of its first piece: that
+/// is a loop with a stub, which is found anyway. Nor does it with the foot of an arch at the tip of its tail, which would stand on nothing.
+fn Walk.has_tail<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, piece: u64, port: u64) -> bool {
+    if !w.fresh { return true }
+    let .Lay { kind, entry, exit } = w.legs[0] else { return true }
+    kit.all.list[kind].ports[entry].kind != .ArchFoot && !(piece == 0 && kit.all.list[kind].exits(exit).contains(port))
 }
 
 /// The gap at which the walk meets an open port, if it does.
 fn Walk.meets<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, t: u64, s: Stub<P>) -> Option<f64> {
-    if w.plates(kit, w.kinds[w.stack[t].prev], s.piece) { return .None }
-    if !w.stack[t].kind.mates(kit.all.list[w.kinds[s.piece]].ports[s.port].kind) { return .None }
+    if w.is_plate(kit, w.stack[t].prev) && w.is_plate(kit, s.piece) { return .None }
+    if !fits(w.stack[t].kind, kit.all.list[w.kinds[s.piece]].ports[s.port].kind) { return .None }
     if w.stack[t].at == s.at.turned_round() { return .Some(0.0) }
-    if w.slop > 0.0 { gap_between(w.stack[t].at, s.at, w.slop - w.stack[t].slack) } else { .None }
+    if w.wish.slop > 0.0 { gap_between(w.stack[t].at, s.at, w.wish.slop - w.stack[t].slack) } else { .None }
 }
 
 /// The next way through the junction that the walk has met.
 fn Walk.try_route<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) {
     let i = w.stack[t].i
-    let s = w.stack[t].stubs[i].clone()
-    let kind = w.kinds[s.piece]
-    let exits = kit.all.list[kind].exits(s.port)
+    let piece = w.stubs[i].piece
+    let port = w.stubs[i].port
+    let kind = w.kinds[piece]
+    let exits = kit.all.list[kind].exits(port)
     let r = w.stack[t].r
     if r == exits.len() {
         w.stack[t].phase = .Stubs
@@ -588,17 +514,19 @@ fn Walk.try_route<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std
         return
     }
     w.stack[t].r += 1
-    let out = w.stack[t].stubs.find_index { o => o.piece == s.piece && o.port == exits[r] }
+    let out = w.stubs.find_index { o => o.piece == piece && o.port == exits[r] }
     let .Some(o) = out else { return }  // that end is not open
     if w.legs.len() >= MOST_LEGS {
         w.cut = true
         return
     }
-    let at = w.stack[t].stubs[o].at.clone()
-    w.stubs.clear()
-    for k in 0..w.stack[t].stubs.len() { if k != i && k != o { w.stubs.push(w.stack[t].stubs[k].clone()) } }
-    w.legs.push(.Through { piece: s.piece, entry: s.port, exit: exits[r] })
-    let next = Visit.new(move at, w.stack[t].used, w.stack[t].slack + w.stack[t].gap, s.piece, kit.all.list[kind].ports[exits[r]].kind, w.stack[t].joiner, .Transit)
+    let at = w.stubs[o].at.clone()
+    for number in [std.num.max(i, o), std.num.min(i, o)] {
+        let .Some(stub) = w.stubs.try_remove(number) else { continue }
+        w.taken.push(Taken { number, stub })
+    }
+    w.legs.push(.Through { piece, entry: port, exit: exits[r] })
+    let next = Visit.new(move at, w.stack[t].used, w.stack[t].slack + w.stack[t].gap, piece, .Some(kit.all.list[kind].ports[exits[r]].kind), w.stack[t].handed, w.stack[t].joiner, .Transit)
     w.stack.push(next)
 }
 
@@ -612,26 +540,26 @@ fn Walk.sort_moves<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
     }
     let at = w.stack[t].at.clone()
     let kind = w.stack[t].kind
-    let on_plate = kit.all.list[w.kinds[w.stack[t].prev]].overhang > 0.0
+    let handed = w.stack[t].handed
+    let on_plate = w.is_plate(kit, w.stack[t].prev)
     let choices: Vec<Choice<P>> = []
     for k in w.stock {
         let piece = kit.all.list[k]
         if w.counts[k] == 0 || on_plate && piece.overhang > 0.0 { continue }
-        for m in kit.moves[k] {
-            if !kind.mates(piece.ports[m.entry].kind) { continue }
+        for way in 0..kit.about[k].moves.len() {
+            let m = kit.about[k].moves[way]
+            if !handed && m.side < 0 || !fits(kind, piece.ports[m.entry].kind) { continue }
             if w.floors[k].len() > 0 { if at.sinks_below(w.floors[k][m.entry]) { continue } }
-            let child = at.laid(m.step)
+            let child = at.laid(w.local[k].steps[way])
             let score = w.score(child)
-            let rest = kit.rank[k] << 16 | kit.letter[k] << 8 | m.entry << 4 | m.exit
-            let i = choices.len()
-            while i > 0 && (choices[i - 1].score > score || choices[i - 1].score == score && choices[i - 1].rest > rest) { i -= 1 }
-            let _ = try choices.insert(i, Choice { score, rest, kind: k, entry: m.entry, exit: m.exit, child })
+            choices.push(Choice { score, rest: kit.about[k].rank << 40 | kit.letter[k] << 16 | m.entry << 8 | m.exit, kind: k, way, child })
         }
     }
+    choices.sort_by { a, b => if a.score < b.score { .Less } else if a.score > b.score { .Greater } else { a.rest.cmp(b.rest) } }
     let used = w.stack[t].used + 1
     let budget = w.budget(kit, t, used)
     w.stack[t].budget = budget
-    if w.simple && w.stubs.len() == 0 && !w.reversing {
+    if w.simple && w.stubs.len() == 0 && !w.wish.reversing {
         let slots = w.limit - w.stack[t].used - 1
         let reach: Vec<f64> = Vec.filled(w.counts.len(), 0.0)
         for k in w.stock { if w.counts[k] > 0 { reach[k] = w.longest_run(kit, slots, k) } }
@@ -646,7 +574,7 @@ fn Walk.sort_moves<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
 fn Walk.score<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, at: P) -> f64 {
     let (x, y) = at.seen_from_above()
     let score = hypot(x - w.toward_x, y - w.toward_y) + at.climb_to(w.anchor) + 64.0 * at.turn_to(w.anchor).to_f64()
-    if w.reversing { for s in w.stubs { score = std.num.min(score, at.far(s.at) + 64.0 * at.turn_to(s.at.turned_round()).to_f64()) } }
+    if w.wish.reversing { for s in w.stubs { score = std.num.min(score, at.far(s.at) + 64.0 * at.turn_to(s.at.turned_round()).to_f64()) } }
     score
 }
 
@@ -656,7 +584,7 @@ fn Walk.longest_run<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + s
     let reach = 0.0
     for k in w.longest {
         let take = std.num.min(slots, w.counts[k] - if k == taken { 1 } else { 0 })
-        reach += take.to_f64() * kit.span[k]
+        reach += take.to_f64() * kit.about[k].span
         slots -= take
         if slots == 0 { break }
     }
@@ -675,33 +603,34 @@ fn Walk.try_move<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
 }
 
 /// Lays a piece and goes on from its other end, unless something speaks against it.
-fn Walk.lay<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64, m: Choice<P>) {
+fn Walk.lay<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64, c: Choice<P>) {
     let left = w.stack[t].left
-    if w.stack[t].reach.len() > 0 && m.child.far(w.anchor) > w.stack[t].reach[m.kind] + left + 0.000001 { return }
+    if w.stack[t].reach.len() > 0 && c.child.far(w.anchor) > w.stack[t].reach[c.kind] + left + 0.000001 { return }
     let budget = w.stack[t].budget
-    if !w.can_end(kit, t, m.child, budget, .Some(m.kind)) {
+    if !w.can_end(kit, t, c.child, budget, .Some(c.kind)) {
         w.dead_ends += 1
         return
     }
-    let piece = kit.all.list[m.kind]
-    let frame = w.stack[t].at.laid(kit.frames[m.kind][m.entry])
+    let piece = kit.all.list[c.kind]
+    let m = kit.about[c.kind].moves[c.way]
+    let frame = w.stack[t].at.laid(w.local[c.kind].frames[m.entry])
     let index = w.kinds.len()
-    let ends: Vec<Stub<P>> = [Stub { piece: index, port: m.exit, at: m.child.clone() }]
-    for port in 0..piece.ports.len() { if port != m.entry && port != m.exit && !piece.ports[port].sealed { ends.push(Stub { piece: index, port, at: frame.laid(piece.ports[port].at) }) } }
+    let ends: Vec<Stub<P>> = [Stub { piece: index, port: m.exit, at: c.child.clone() }]
+    for port in 0..piece.ports.len() { if port != m.entry && port != m.exit && !piece.ports[port].sealed { ends.push(Stub { piece: index, port, at: frame.laid(w.local[c.kind].ports[port]) }) } }
     // It may touch the piece it is laid onto, and those that one of its ends meets.
     let ignore: Vec<u64> = [w.stack[t].prev]
     let arrived = ends.any { e => e.at == w.anchor }
-    if !w.plates(kit, m.kind, w.target.piece) && (arrived || w.slop > 0.0 && ends.any { e => gap_between(e.at, w.mate, left).is_some() }) { ignore.push(w.target.piece) }
+    if !w.plates(kit, c.kind, w.target.piece) && (arrived || w.wish.slop > 0.0 && ends.any { e => gap_between(e.at, w.mate, left).is_some() }) { ignore.push(w.target.piece) }
     for s in w.stubs {
-        if w.plates(kit, m.kind, s.piece) { continue }
-        if (ends.any { e => e.at == s.at.turned_round() || w.slop > 0.0 && gap_between(e.at, s.at, left).is_some() }) { ignore.push(s.piece) }
+        if w.plates(kit, c.kind, s.piece) { continue }
+        if (ends.any { e => e.at == s.at.turned_round() || w.wish.slop > 0.0 && gap_between(e.at, s.at, left).is_some() }) { ignore.push(s.piece) }
     }
-    let discs = kit.discs[m.kind * 36 + frame.facing()]
-    if w.field.blocked(discs, frame.shift(), kit.shapes.body[m.kind][0].radius, piece.underpass, ignore) {
+    let body = lying(kit, c.kind, frame, index)
+    if w.field.hit(body, ignore) {
         w.collisions += 1
         return
     }
-    w.field.bodies.push(lying(kit, m.kind, frame, index))
+    w.field.bodies.push(body)
     let joiner: Option<u64> = if arrived { .None } else { w.stack[t].joiner }
     if joiner is .Some(room) && w.nodes > ROOM_NODES {
         if w.field.bodies[w.field.bodies.len() - 1].meets(w.joiners[room].body) {
@@ -716,44 +645,23 @@ fn Walk.lay<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Stora
             }
         }
     }
-    w.counts[m.kind] -= 1
-    w.span_left -= kit.span[m.kind]
-    w.turn_left -= kit.turn[m.kind]
-    w.kinds.push(m.kind)
+    if w.fresh && index == 0 {
+        w.target = End { piece: 0, port: m.entry }
+        w.target_kind = piece.ports[m.entry].kind
+    }
+    w.counts[c.kind] -= 1
+    w.span_left -= kit.about[c.kind].span
+    w.turn_left -= kit.about[c.kind].turn
+    w.kinds.push(c.kind)
     w.frames.push(frame)
-    let fresh: u64 = 0
+    let opened: u64 = 0
     if piece.is_junction() {
         for i in 1..ends.len() { w.stubs.push(ends[i].clone()) }
-        fresh = ends.len() - 1
+        opened = ends.len() - 1
     }
-    w.legs.push(.Lay { kind: m.kind, entry: m.entry, exit: m.exit })
-    let next = Visit.new(m.child.clone(), w.stack[t].used + 1, w.stack[t].slack, index, piece.ports[m.exit].kind, joiner, .Piece { kind: m.kind, fresh })
+    w.legs.push(.Lay { kind: c.kind, entry: m.entry, exit: m.exit })
+    let next = Visit.new(c.child.clone(), w.stack[t].used + 1, w.stack[t].slack, index, .Some(piece.ports[m.exit].kind), w.stack[t].handed || m.side != 0, joiner, .Piece { kind: c.kind, opened })
     w.stack.push(next)
-}
-
-/// Whether a piece that lies `by` from the origin overlaps any but those to `ignore`.
-fn Field.blocked(f: Field, discs: Discs, by: Point, radius: f64, underpass: bool, ignore: Vec<u64>) -> bool {
-    let hull = discs.hull.moved(by)
-    for b in f.bodies {
-        let limit = radius + b.radius - TOUCH
-        if !hull.near(b.hull, limit) || ignore.contains(b.owner) { continue }
-        let square = limit * limit
-        for d in discs.points {
-            let x = d.x + by.x
-            let y = d.y + by.y
-            if x - b.hull.x1 >= limit || b.hull.x0 - x >= limit || y - b.hull.y1 >= limit || b.hull.y0 - y >= limit { continue }
-            let z = d.z + by.z
-            for q in b.points {
-                let dx = x - q.x
-                let dy = y - q.y
-                if dx * dx + dy * dy >= square { continue }
-                let up = z - q.z
-                if up >= CLEARANCE || up <= -CLEARANCE || (b.underpass && up <= -UNDERPASS) || (underpass && up >= UNDERPASS) { continue }
-                return true
-            }
-        }
-    }
-    false
 }
 
 /// Takes back what led to the last place.
@@ -763,17 +671,20 @@ fn Walk.leave<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Sto
         .Nothing => {}
         .Transit => {
             let _ = w.legs.try_pop()
-            w.stubs = w.stack[w.stack.len() - 1].stubs.clone()
+            for _ in 0..2u64 {
+                let .Some(back) = w.taken.try_pop() else { break }
+                let _ = try w.stubs.insert(back.number, back.stub.clone())
+            }
         }
-        .Piece { kind, fresh } => {
+        .Piece { kind, opened } => {
             let _ = w.legs.try_pop()
-            w.stubs.truncate(w.stubs.len() - fresh)
+            w.stubs.truncate(w.stubs.len() - opened)
             let _ = w.field.bodies.try_pop()
             let _ = w.kinds.try_pop()
             let _ = w.frames.try_pop()
             w.counts[kind] += 1
-            w.span_left += kit.span[kind]
-            w.turn_left += kit.turn[kind]
+            w.span_left += kit.about[kind].span
+            w.turn_left += kit.about[kind].turn
         }
     }
 }
@@ -784,22 +695,23 @@ fn Walk.leave<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Sto
 fn Walk.hopeful<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) -> bool {
     let at = w.stack[t].at.clone()
     let used = w.stack[t].used
-    let play = w.slop - w.stack[t].slack
+    let play = w.wish.slop - w.stack[t].slack
     if used == w.pieces && w.stubs.len() == 0 { return false }
-    let home = at.far(w.anchor)
-    let need = at.turn_to(w.anchor)
+    // A teardrop closes into a junction, never at the start: farther away than any walk leads.
+    let home = if w.wish.plain { at.far(w.anchor) } else { 1e300 }
+    let need: i64 = if w.wish.plain { at.turn_to(w.anchor) } else { 1152921504606846976 }
     let stub_reach = Sum.new()
     let stub_turns = w.pass_turns
     for s in w.stubs {
         let kind = w.kinds[s.piece]
-        stub_reach.add(kit.span[kind])
-        stub_turns += kit.turn[kind]
-        if w.reversing {
+        stub_reach.add(kit.about[kind].span)
+        stub_turns += kit.about[kind].turn
+        if w.wish.reversing {
             home = std.num.min(home, at.far(s.at))
             need = std.num.min(need, at.turn_to(s.at.turned_round()))
         }
     }
-    if w.reversing && (w.stock.any { k => w.counts[k] > 0 && kit.spare[k] > 0 }) {
+    if w.wish.reversing && (w.stock.any { k => w.counts[k] > 0 && kit.about[k].spare > 0 }) {
         home = 0.0
         need = 0
     }
@@ -826,25 +738,25 @@ fn Walk.hopeful<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
 }
 
 @inline
-fn Walk.query_slack<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, t: u64) -> Option<f64> { if w.slop > 0.0 { .Some(w.stack[t].left) } else { .None } }
+fn Walk.query_slack<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, t: u64) -> Option<f64> { if w.wish.slop > 0.0 { .Some(w.stack[t].left) } else { .None } }
 
 /// What the moves from this place have in common.
 fn Walk.look_ahead<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) {
     let at = w.stack[t].at.clone()
     let slack = w.query_slack(t)
     let loose = w.limit - w.stack[t].used
-    let owned: Vec<(u64, u64, i64, [bool; 4])> = []  // stubs from, to; how many passes; ports that lead to an open one
+    let owned: Vec<(u64, u64, i64, u64)> = []  // stubs from, to; how many passes; ports that lead to an open one
     let i: u64 = 0
     while i < w.stubs.len() {
         let j = i
-        let open: [bool; 4] = [false; 4]
+        let open: u64 = 0
         while j < w.stubs.len() && w.stubs[j].piece == w.stubs[i].piece {
-            open[w.stubs[j].port] = true
+            open |= 1u64 << w.stubs[j].port
             j += 1
         }
         if j - i >= 2 {
-            let able = partners(kit.all.list[w.kinds[w.stubs[i].piece]], open)
-            let n = how_many(able) / 2
+            let able = kit.all.list[w.kinds[w.stubs[i].piece]].paired(open)
+            let n = able.popcount().to_i64() / 2
             if n > 0 {
                 owned.push((i, j, n, able))
                 loose += n
@@ -856,26 +768,24 @@ fn Walk.look_ahead<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
     let junctions: Vec<u64> = []
     for k in w.stock {
         if w.counts[k] == 0 { continue }
-        most_turn = std.num.max(most_turn, kit.turn[k])
-        loose += w.counts[k] * kit.passes[k]
+        most_turn = std.num.max(most_turn, kit.about[k].turn)
+        loose += w.counts[k] * kit.about[k].returns
         if w.closing[k].len() > 0 { junctions.push(k) }
     }
     let transits: i64 = 0
     let turns: i64 = 0
     for (from, to, n, able) in owned {
         for s in from..to {
-            if !able[w.stubs[s].port] { continue }
+            if able >> w.stubs[s].port & 1 == 0 { continue }
             let q = at.onto(w.stubs[s].at.turned_round(), w.anchor)
             if w.tables.allows(q, loose.to_u64(), slack, w.nodes) {
                 transits += n
-                turns += n * kit.turn[w.kinds[w.stubs[s].piece]]
+                turns += n * kit.about[w.kinds[w.stubs[s].piece]].turn
                 break
             }
         }
     }
-    let targets: Vec<P> = []
-    if w.reversing { for s in w.stubs { targets.push(s.at.turned_round()) } }
-    w.stack[t].outlook = Outlook { transits, turns, targets, junctions, most_turn }
+    w.stack[t].outlook = Outlook { transits, turns, junctions, most_turn }
 }
 
 /// What is left with so many pieces used.
@@ -888,12 +798,12 @@ fn Walk.budget<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.St
     let most_turns: i64 = 0
     let pass_turns: i64 = 0
     for k in w.stock {
-        let free = kit.passes[k]
+        let free = kit.about[k].returns
         if w.counts[k] == 0 || free == 0 || slots - 1 + transits <= w.tables.transit_floor(k) { continue }
         most_passes = std.num.max(most_passes, free)
         passes += w.counts[k] * free
-        most_turns = std.num.max(most_turns, free * kit.turn[k])
-        pass_turns += w.counts[k] * free * kit.turn[k]
+        most_turns = std.num.max(most_turns, free * kit.about[k].turn)
+        pass_turns += w.counts[k] * free * kit.about[k].turn
     }
     transits += std.num.min(slots * most_passes, passes)
     free_turns += std.num.min(slots * most_turns, pass_turns)
@@ -905,26 +815,26 @@ fn Walk.can_end<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
     let moves = budget.moves
     let free_turns = budget.free_turns
     if extra is .Some(kind) {
-        if w.reversing && kit.spare[kind] > 0 { return true }  // its own open ends are asked about once it lies there
-        let free = kit.passes[kind]
+        if w.wish.reversing && kit.about[kind].spare > 0 { return true }  // its own open ends are asked about once it lies there
+        let free = kit.about[kind].returns
         if free > 0 && budget.slots + w.stack[t].outlook.transits > w.tables.transit_floor(kind) {
             moves += free
-            free_turns += free * kit.turn[kind]
+            free_turns += free * kit.about[kind].turn
         }
     }
     let turns = budget.turns + free_turns
     let slack = w.query_slack(t)
-    if at.turn_to(w.anchor) <= turns && w.tables.allows(at, moves.to_u64(), slack, w.nodes) { return true }
-    if !w.reversing { return false }
-    for i in 0..w.stack[t].outlook.targets.len() {
-        let q = at.onto(w.stack[t].outlook.targets[i], w.anchor)
+    if w.wish.plain && at.turn_to(w.anchor) <= turns && w.tables.allows(at, moves.to_u64(), slack, w.nodes) { return true }
+    if !w.wish.reversing { return false }
+    for i in 0..w.stubs.len() {
+        let q = at.onto(w.stubs[i].at.turned_round(), w.anchor)
         if q.turn_to(w.anchor) <= turns && w.tables.allows(q, moves.to_u64(), slack, w.nodes) { return true }
     }
     if budget.slots <= 0 { return false }
     // A junction laid later gives new ends to close into: from its other end the walk must come back to one of them.
     for i in 0..w.stack[t].outlook.junctions.len() {
         let kind = w.stack[t].outlook.junctions[i]
-        let tail = std.num.min((budget.slots - 1) * w.stack[t].outlook.most_turn, w.turn_left - kit.turn[kind]) + free_turns
+        let tail = std.num.min((budget.slots - 1) * w.stack[t].outlook.most_turn, w.turn_left - kit.about[kind].turn) + free_turns
         let key = Later { kind, moves: moves - 1, turns: tail, slack: if slack is .Some(s) { s.to_bits() } else { 0 } }
         let possible = false
         if w.later.lookup(key) is .Some(known) { possible = known } else {
@@ -944,15 +854,15 @@ fn Walk.can_end<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
 
 /// The walk has closed. If this is new, and nothing overlaps, it becomes a candidate.
 fn Walk.emit<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, gap: f64, into: Option<End>) {
-    let marks = w.marks(kit, gap == 0.0, into)
-    if w.found.lookup(marks) is .Some(known) { if known <= gap { return } }
+    let marks = signature(kit, w.kinds, w.base.len(), w.legs, into, gap == 0.0, w.fresh)
+    if w.found.lookup(marks) is .Some(known) { if known.0 <= gap { return } }
     let layout = w.assemble(into)
     if layout.overlaps(kit.all, kit.shapes, w.base.len()) {
         w.dropped += 1
         return
     }
-    w.waiting = .Some((marks, gap))
-    w.ready = .Some(Found { layout, legs: w.legs.clone(), gap, reversing: into.is_some() })
+    w.waiting = .Some((marks.clone(), gap))
+    w.ready = .Some(Found { layout, legs: w.legs.clone(), gap, reversing: into.is_some(), marks })
 }
 
 /// The layout as it stands, with its last joint.
@@ -965,7 +875,7 @@ fn Walk.assemble<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
             .Lay { kind, entry, exit } => {
                 let piece = out.put(kind, w.frames[laid].pose())
                 laid += 1
-                out.connect(end, End { piece, port: entry })
+                if end != NOWHERE { out.connect(end, End { piece, port: entry }) }
                 end = End { piece, port: exit }
             }
             .Through { piece, entry, exit } => {
@@ -976,59 +886,4 @@ fn Walk.assemble<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
     }
     out.connect(end, into ?? w.target)
     out
-}
-
-/// What two walks have in common when they are the same layout. A walk that closes into a junction can drive the loop behind it
-/// either way round: the smaller of the two descriptions counts.
-fn Walk.marks<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, exact: bool, into: Option<End>) -> Vec<Mark> {
-    let seen: Vec<Mark> = []
-    let laid = w.base.len()
-    for leg in w.legs {
-        match leg {
-            .Lay { kind, entry, exit } => {
-                seen.push(Mark { who: laid, kind, entry, exit })
-                laid += 1
-            }
-            .Through { piece, entry, exit } => seen.push(Mark { who: piece, kind: w.kinds[piece], entry, exit })
-        }
-    }
-    let .Some(stub) = into else { return w.renumbered(kit, seen, .None) }
-    let out = w.renumbered(kit, seen, into)
-    if !exact { return out }
-    let first = seen.find_index { m => m.who == stub.piece }
-    let .Some(k) = first else { return out }
-    let m = seen[k]
-    if !kit.all.list[m.kind].exits(m.entry).contains(stub.port) { return out }
-    let round: Vec<Mark> = []
-    for i in 0..k { round.push(seen[i]) }
-    round.push(Mark { exit: stub.port, ..m })
-    let i = seen.len()
-    while i > k + 1 {
-        i -= 1
-        round.push(Mark { entry: seen[i].exit, exit: seen[i].entry, ..seen[i] })
-    }
-    let other = w.renumbered(kit, round, .Some(End { piece: stub.piece, port: m.exit }))
-    for i in 0..out.len() { if out[i] != other[i] { return if out[i] < other[i] { out } else { other } } }
-    out
-}
-
-/// New pieces get their numbers as they first appear, and each way through a piece the name that stands for it.
-fn Walk.renumbered<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, seen: Vec<Mark>, into: Option<End>) -> Vec<Mark> {
-    let base = w.base.len()
-    let fresh: Vec<u64> = []
-    let out: Vec<Mark> = []
-    for m in seen {
-        let (entry, exit) = canonical(m.kind, m.entry, m.exit)
-        out.push(Mark { who: ordinal(mut fresh, base, m.who), kind: kit.letter[m.kind], entry, exit })
-    }
-    if into is .Some(e) { out.push(Mark { who: ordinal(mut fresh, base, e.piece), kind: std.u64.MAX, entry: e.port, exit: 0 }) }
-    out
-}
-
-fn ordinal(mut fresh: Vec<u64>, base: u64, who: u64) -> u64 {
-    if who < base { return who }
-    let known = fresh.find_index { f => f == who }
-    if known is .Some(i) { return base + i }
-    fresh.push(who)
-    base + fresh.len() - 1
 }

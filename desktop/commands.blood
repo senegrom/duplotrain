@@ -1,0 +1,191 @@
+/// The commands that need no search.
+namespace duplotrain
+
+/// The pieces of the box, with those of the files laid over them.
+fn pieces_with(files: Vec<str>) -> duplo.Pieces needs { std.sys.Fs } fails { Halt } {
+    let all = duplo.Catalogue.new()
+    try {
+        for path in files { all.add(path, read_json(path)?)? }
+        all.pieces()?
+    } catch { duplo.Refused { text } => fail wrong_use("bad catalogue file: $text") }
+}
+
+/// The layout file that a command was given, and what there is to know about its pieces.
+fn open_layout(call: Call) -> (duplo.Kit, duplo.Layout) needs { std.sys.Fs } fails { Halt } {
+    let all = pieces_with(call.words("--catalog"))?
+    let l = try { duplo.Layout.from_json(all, read_json(call.file)?)? } catch { duplo.Refused { text } => fail wrong_use("bad layout file: $text") }
+    let used: Vec<u64> = [kind for (kind, _) in l.counts()]
+    (duplo.Kit.of(move all, used), l)
+}
+
+/// A sentence that has one look all over.
+fn Screen.tell(s: Screen, text: str, look: Look) needs { std.sys.Stdio } fails { std.sys.IoError } { s.say([(text.clone(), look)])? }
+
+/// A sentence that ends in the name of a file.
+fn Screen.tell_file(s: Screen, text: str, path: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = sentence([(text.clone(), PLAIN)])
+    line.add(" ", PLAIN)
+    line.add(path, BOLD)
+    s.show(line)?
+}
+
+// ---- pieces and sets ----
+
+fn pieces_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
+    let all = pieces_with(call.words("--catalog"))?
+    if call.has("--json") {
+        let list: Vec<duplo.Json> = [piece_json(p) for p in all.list]
+        std.sys.Stdio.write_out("${indented(.List(list))}\n")?
+        return
+    }
+    let rows: Vec<Vec<Marked>> = []
+    for p in all.list {
+        let name = plain(p.name)
+        if p.provisional { name.add(" (provisional)", DIM) }
+        rows.push([plain(p.id), move name, plain("${p.ports.len()}"), plain(std.text.join(p.parts, ", ")), plain(p.notes)])
+    }
+    let columns: Vec<Column> = [Column { title: "id", bold: true }, Column { title: "name" }, Column { title: "ports", right: true }, Column { title: "parts" }, Column { title: "notes", most: 60 }]
+    s.table(Table { title: "DUPLO track pieces", columns, rows })?
+}
+
+fn piece_json(p: duplo.Piece) -> duplo.Json {
+    let kinds: Vec<duplo.Json> = [.Text(port.kind.name()) for port in p.ports]
+    let sealed: Vec<duplo.Json> = [duplo.number_of(i) for i in 0..p.ports.len() if p.ports[i].sealed]
+    let parts: Vec<duplo.Json> = [.Text(n.clone()) for n in p.parts]
+    .Table([
+        duplo.field("id", .Text(p.id.clone())), duplo.field("name", .Text(p.name.clone())), duplo.field("category", .Text(p.category.clone()))
+        duplo.field("ports", duplo.number_of(p.ports.len())), duplo.field("port_kinds", .List(kinds)), duplo.field("sealed_ports", .List(sealed))
+        duplo.field("part_numbers", .List(parts)), duplo.field("provisional", .Bool(p.provisional)), duplo.field("notes", .Text(p.notes.clone()))
+    ])
+}
+
+fn sets_command(s: Screen) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let all = duplo.box_of_pieces()
+    let rows: Vec<Vec<Marked>> = []
+    for t in duplo.train_sets() {
+        let pieces: Vec<str> = ["${n}x ${all[kind].id}" for (kind, n) in t.pieces]
+        let stones: Vec<str> = ["${n}x ${duplo.STONES[stone].replace("stone_", "")}" for (stone, n) in t.stones]
+        rows.push([plain(t.code), plain("${t.name} (${t.year})"), plain(std.text.join(pieces, ", ")), plain(if stones.is_empty() { "-" } else { std.text.join(stones, ", ") }), plain(set_notes(t.code))])
+    }
+    let columns: Vec<Column> = [Column { title: "set", bold: true }, Column { title: "name" }, Column { title: "track pieces" }, Column { title: "action stones" }, Column { title: "notes", most: 60 }]
+    s.table(Table { title: "Known DUPLO train sets (use with: solve --set 10882)", columns, rows })?
+}
+
+/// What is worth knowing about a set beyond its pieces.
+fn set_notes(code: str) -> str {
+    match code {
+        "10874" => "Push-and-go powered loco; 3 plain straights + 1 rail-with-plate (35965)."
+        "10875" => "2 plain straights + 1 rail-with-plate (35965); the two 35966 slight slopes are the crane approach."
+        "10872" => "The four bridge pieces span exactly 8 straights (1024 mm) of run."
+        "10425" => "The straight is the new rail-with-plates 5370; buffer 35967 in reddish orange; plus the 96 mm off-ramp (4785) and a tunnel arch (scenery, not track). Its white 'rail accessory no. 7' action stone is a 2025-generation function brick not yet modelled."
+        "10426" => "8 plain straights + 1 rail-with-plates 5370. The redesigned bridge moulds (5086 lower x2, 5087 upper x2) keep the classic 8-straight 1024 mm span and are mapped onto the 6392/6393 geometry; its 'rail accessory no. 8' stone is not yet modelled."
+        "10427" => "1 plain straight + 1 rail-with-plate (35965). Its three action stones, 'rail accessory' no. 9 to 11, are of the 2025 generation and not yet modelled."
+        "10428" => "1 plain straight, 2 rails-with-plate (35965) and 1 rail-with-plates (5370). Its five action stones, 'rail accessory' no. 11 to 15, are of the 2025 generation and not yet modelled."
+        "10882" => "Track expansion pack: also includes one red stop stone (38507)."
+        _ => ""
+    }
+}
+
+// ---- check ----
+
+/// The end of `check` for a layout that is not accepted: everything has been said.
+fn not_accepted() -> Halt { Halt { code: 1, text: "" } }
+
+fn check_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
+    let (kit, l) = open_layout(call)?
+    let (width, height) = size_of_layout(kit, l)
+    s.tell("${l.len()} pieces, ${duplo.no_places(Curve.of(l, kit.all).length() / 10.0)} cm of track, ${duplo.no_places(width / 10.0)} x ${duplo.no_places(height / 10.0)} cm footprint", PLAIN)?
+    let issues = l.joint_issues(kit.all)
+    let closed = l.is_closed(kit.all)
+    if closed && issues.is_empty() {
+        s.tell("Fully closed: every connector is exactly mated.", GREEN)?
+        s.tell("Joint geometry checked; collisions elsewhere are not checked.", PLAIN)?
+        return
+    }
+    let only_gaps = issues.all({ i => i.is_play() })
+    if closed { s.tell("Fully linked, but ${if only_gaps { "not exactly closed." } else { "some joints have problems." }}", YELLOW)? } else if l.len() == 0 {
+        s.tell("Empty layout; no closed track.", YELLOW)?
+    } else { s.tell_open_ends(l, kit.all)? }
+    let total = duplo.Sum.new()
+    for i in issues {
+        s.tell("  Joint ${i.a.show()} <-> ${i.b.show()}: ${std.text.join(i.problems, ", ")}; planar gap ${six_digits(i.gap)} mm, height difference ${six_digits(i.height)} mm, heading error ${i.turn} deg", PLAIN)?
+        total.add(i.gap)
+    }
+    if issues.is_empty() { fail not_accepted() }
+    if !only_gaps {
+        s.tell("Incompatible joint(s); planar slop cannot repair these.", RED)?
+        fail not_accepted()
+    }
+    s.tell("Forced fit: total planar gap ${six_digits(total.get())} mm.", PLAIN)?
+    if !closed { fail not_accepted() }
+    let slop = call.length("--slop")
+    if slop > 0.0 && total.get() <= slop {
+        s.tell("Within requested slop budget ${six_digits(slop)} mm; physical fit not verified.", PLAIN)?
+        return
+    }
+    s.tell("Not accepted as closed within slop budget ${six_digits(slop)} mm.", PLAIN)?
+    fail not_accepted()
+}
+
+/// The near misses, the ends that meet for nothing, and those that nothing there could ever join.
+fn Screen.tell_open_ends(s: Screen, l: duplo.Layout, all: duplo.Pieces) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ends = l.open_ends(all)
+    s.tell("${ends.len()} open end(s).", YELLOW)?
+    for g in closest_gaps(l, all, 5) {
+        // A gap is planar: ends one above the other are no near miss.
+        let (_, _, up) = l.pose_of(all, g.b).apart(l.pose_of(all, g.a))
+        let height = if up != 0.0 { ", ${six_digits(up.abs())} mm apart in height" } else { "" }
+        s.tell("  Open ends ${g.a.show()} <-> ${g.b.show()}: gap ${six_digits(g.size)} mm$height", PLAIN)?
+    }
+    for (a, b) in l.meeting_pairs(all) { if !l.kinds_mate(all, a, b) { s.tell("  Open ends ${a.show()} <-> ${b.show()} meet but cannot join: ${duplo.BRIDGE_JOINT}", PLAIN)? } }
+    for e in ends {
+        if ends.any({ other => could_join(l, all, e, other) }) { continue }
+        let piece = all.list[l.placed[e.piece].kind]
+        s.tell("  Open end ${e.show()}: ${piece.id} '${piece.ports[e.port].name}', with no other end to join", PLAIN)?
+    }
+}
+
+// ---- classify ----
+
+fn classify_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
+    let (kit, l) = open_layout(call)?
+    // A joint that cannot exist would be driven through as if it did.
+    if l.joint_issues(kit.all).len() > 0 { fail trouble("classify needs track whose joints fit exactly; `duplotrain check` lists them") }
+    let v = try { classify(l, kit.all, call.count("--max-runs"))? } catch { duplo.Refused { text } => fail trouble(text) }
+    if v.runs == 0 { fail trouble("nothing to classify: no drivable track") }
+    s.tell_step("locally looping", v.locally, "some placement runs forever")?
+    s.tell_step("looping", v.looping, "every placement runs forever")?
+    s.tell_step("completely looping", v.completely, "and every run covers all track")?
+    s.tell_step("perfectly looping", v.perfectly, "and sweeps every tile both ways")?
+    s.tell("${v.runs} simulated runs", DIM)?
+    if v.counterexample is .Some(c) {
+        let tongues: Vec<str> = ["$piece: $port" for (piece, port) in c.tongues]
+        let detail = if tongues.is_empty() { "" } else { " with tongues {${std.text.join(tongues, ", ")}}" }
+        s.tell("first failure: a train entering piece ${c.start.piece} via port ${c.start.port}$detail -> ${c.outcome}", PLAIN)?
+    }
+}
+
+/// A step of the ladder: whether it holds, and what that means.
+fn Screen.tell_step(s: Screen, name: str, holds: bool, meaning: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    s.say([("  $name${" ".repeat(21 - name.len())}", PLAIN), if holds { ("yes", GREEN) } else { ("no", RED) }, ("   ", PLAIN), (meaning.clone(), DIM)])?
+}
+
+// ---- pictures ----
+
+/// A picture without an ending is a PNG.
+fn picture_name(path: str) -> str { if ending_at(path, on_windows()) < path.len() { path.clone() } else { "$path.png" } }
+
+fn picture(kit: duplo.Kit, l: duplo.Layout, title: Option<str>, path: str) needs { std.sys.Fs } fails { Halt } {
+    try { write_picture(draw_layout(kit, l, title), path)? } catch { duplo.Refused { text } => fail trouble("cannot write $path: $text") }
+}
+
+fn render_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
+    let (kit, l) = open_layout(call)?
+    if l.len() == 0 { fail trouble("nothing to render: the layout is empty") }
+    let out = call.word("--out") ?? ""
+    let source = tidy(call.file, on_windows())
+    let path = if out.is_empty() { "${source[..ending_at(source, on_windows())]}.png" } else { picture_name(out) }
+    if is_same_file(path, call.file) { fail call.command.misuse("the picture would replace the layout file; name it with -o") }
+    picture(kit, l, .None, path)?
+    s.tell_file("Wrote", path)?
+}

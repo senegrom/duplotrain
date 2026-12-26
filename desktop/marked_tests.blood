@@ -1,0 +1,45 @@
+/// Texts and sentences in lines, held against what rich 15 made of them.
+namespace duplotrain
+
+fn shown_in(m: Marked, width: u64, looks: bool) -> str { duplo.text_of(a_screen(width, looks).painted(m)) }
+
+test "a text is broken between words, and a word that is too long at the end of the line" {
+    let m = plain("Wrote ")
+    m.add("E:/a/very/long/path/to/some/picture.png", BOLD)
+    assert shown_in(m, 20, false) == "Wrote \nE:/a/very/long/path/\nto/some/picture.png\n"
+    assert shown_in(m, 20, true) == "Wrote \n\u{1b}[1mE:/a/very/long/path/\u{1b}[0m\n\u{1b}[1mto/some/picture.png\u{1b}[0m\n"
+    assert shown_in(plain("one   two  \n\n three"), 5, false) == "one  \ntwo  \n\n thre\ne\n"
+}
+
+test "wide characters take two cells, marks and joined characters none" {
+    assert shown_in(plain("日本語の線路 one"), 7, false) == "日本語\nの線路 \none\n"
+    assert shown_in(plain("a\u{200b}b e\u{301}te\u{301} ☀\u{fe0f}👨\u{200d}👩\u{200d}👧"), 8, false) == "a\u{200b}b e\u{301}te\u{301}\n☀\u{fe0f}👨\u{200d}👩\u{200d}👧\n"
+}
+
+test "a tab goes on to the next multiple of eight cells, also behind characters that take no room" {
+    assert shown_in(plain("a\tb\t12345678\tc\n\t\td"), 60, false) == "a       b       12345678        c\n                d\n"
+    let m = Marked.of("a ", DIM)
+    m.add("\tb", DIM)
+    assert shown_in(m, 60, true) == "\u{1b}[2ma \u{1b}[0m\u{1b}[2m      \u{1b}[0m\u{1b}[2mb\u{1b}[0m\n"  // every part for itself
+    // A joiner takes the blank with it.
+    assert shown_in(plain("\u{200d}\u{200d}\tx"), 60, false) == "\u{200d}\u{200d} x\n"
+}
+
+test "numbers, brackets, quotes and names before a bracket have colours of their own" {
+    let found = sentence([("12", BOLD), (" distinct loop(s) found (1,234 states searched in 0.1s, ", PLAIN), ("stopped: node_limit", YELLOW), (")", PLAIN)])
+    assert shown_in(found, 200, true) == "\u{1b}[1;36m12\u{1b}[0m distinct \u{1b}[1;35mloop\u{1b}[0m\u{1b}[1m(\u{1b}[0ms\u{1b}[1m)\u{1b}[0m found \u{1b}[1m(\u{1b}[0m\u{1b}[1;36m1\u{1b}[0m,\u{1b}[1;36m234\u{1b}[0m states searched in \u{1b}[1;36m0.\u{1b}[0m1s, \u{1b}[33mstopped: node_limit\u{1b}[0m\u{1b}[1m)\u{1b}[0m\n"
+    assert shown_in(sentence([("ends <-> 1e-07 mm, ramp 'high'", PLAIN)]), 200, true) == "ends \u{1b}[1m<\u{1b}[0m\u{1b}[1;95m-\u{1b}[0m\u{1b}[1m>\u{1b}[0m \u{1b}[1;36m1e-07\u{1b}[0m mm, ramp \u{1b}[32m'high'\u{1b}[0m\n"
+    // The look of a part lies over them.
+    assert shown_in(sentence([("9 left", DIM)]), 200, true) == "\u{1b}[1;2;36m9\u{1b}[0m\u{1b}[2m left\u{1b}[0m\n"
+}
+
+test "a number must not run into a word" {
+    let plain_ones: [str; 4] = ["n0", "4_", "8e12x", "7e+"]
+    for t in plain_ones { assert shown_in(sentence([(t.clone(), PLAIN)]), 20, true) == "$t\n" }
+    assert shown_in(sentence([("x-3 2.5e-7 1.2.3 .5", PLAIN)]), 40, true) == "x-\u{1b}[1;36m3\u{1b}[0m \u{1b}[1;36m2.5e-7\u{1b}[0m \u{1b}[1;36m1.2\u{1b}[0m.\u{1b}[1;36m3\u{1b}[0m .\u{1b}[1;36m5\u{1b}[0m\n"
+}
+
+test "without colours a look keeps its weight" {
+    let s = Screen { colours: false, ..a_screen(80, true) }
+    assert duplo.text_of(s.painted(sentence([("9 left", DIM)]))) == "\u{1b}[1;2m9\u{1b}[0m\u{1b}[2m left\u{1b}[0m\n"
+}

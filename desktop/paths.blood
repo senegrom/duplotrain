@@ -1,0 +1,39 @@
+/// Names of files.
+namespace duplotrain
+
+/// Whether paths are written as on Windows here.
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// A path written the usual way: one separator between its parts, none at its end, and no `.` among them.
+pub fn tidy(path: str, windows: bool) -> str {
+    let text = if windows { path.replace("/", "\\") } else { path.clone() }
+    let mark = if windows { "\\" } else { "/" }
+    let drive: u64 = if windows && text.len() > 1 && text.byte(1) == ':' { 2 } else { 0 }
+    let rest = text[drive..].clone()
+    // Two separators at the beginning, but not three, mean something else than one.
+    let roots: u64 = if drive == 0 && rest.starts_with(mark.repeat(2)) && (windows || !rest.starts_with(mark.repeat(3))) { 2 } else if rest.starts_with(mark) { 1 } else { 0 }
+    let parts: Vec<str> = []
+    for p in rest.split(mark) { if !p.is_empty() && p != "." { parts.push(p.clone()) } }
+    let out = "${text[..drive]}${mark.repeat(roots)}${std.text.join(parts, mark)}"
+    if out.is_empty() { "." } else { out }
+}
+
+/// The path of something in a folder whose own path is tidy. A drive alone, `c:`, means the folder that is open there.
+pub fn inside(folder: str, name: str, windows: bool) -> str {
+    let mark = if windows { "\\" } else { "/" }
+    if folder.ends_with(mark) || windows && folder.ends_with(":") { "$folder$name" } else { "$folder$mark$name" }
+}
+
+/// Where the ending of a file's name begins, with its dot, or the length of the path if it has none. Dots at the beginning of the
+/// name do not count.
+pub fn ending_at(path: str, windows: bool) -> u64 {
+    let name: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || (windows && path.byte(i) == '\\') { name = i + 1 } }
+    while name < path.len() && path.byte(name) == '.' { name += 1 }
+    let i = path.len()
+    while i > name {
+        i -= 1
+        if path.byte(i) == '.' { return i }
+    }
+    path.len()
+}

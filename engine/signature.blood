@@ -1,0 +1,156 @@
+/// What makes two layouts the same, however a walk came to them.
+///
+/// A layout is described by the pieces in the order of the walk, with the ports it came in and went out by. A loop can be driven from any piece on, both
+/// ways round, and laid as its mirror image: the smallest of all these descriptions stands for it.
+namespace duplo
+
+/// One visit of a piece: its number, its kind, and the ports.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Mark { who: u64, kind: u64, entry: u64, exit: u64 }
+
+/// The description of the layout that a walk has built from `base` pieces that were there. `kinds` has those of all pieces, `into` is the junction it closes
+/// into, if it does not close where it was meant to. A search without a base is `fresh`: it does not matter where such a layout lies.
+pub fn signature(kit: Kit, kinds: Vec<u64>, base: u64, legs: Vec<Leg>, into: Option<End>, exact: bool, fresh: bool) -> Vec<Mark> {
+    let seen: Vec<Mark> = []
+    let laid = base
+    for leg in legs {
+        match leg {
+            .Lay { kind, entry, exit } => {
+                seen.push(Mark { who: laid, kind, entry, exit })
+                laid += 1
+            }
+            .Through { piece, entry, exit } => seen.push(Mark { who: piece, kind: kinds[piece], entry, exit })
+        }
+    }
+    let .Some(stub) = into else { return if fresh { around(kit, seen) } else { renumbered(kit, seen, base) } }
+    let walks: Vec<(Vec<Mark>, u64)> = [(seen.clone(), stub.port)]
+    let first = seen.find_index { m => m.who == stub.piece }
+    if exact && first is .Some(k) {
+        // The loop behind the junction can be driven either way round. (If its ends do not quite meet, the gap lies elsewhere then.)
+        let m = seen[k]
+        if kit.all.list[m.kind].exits(m.entry).contains(stub.port) {
+            let round: Vec<Mark> = []
+            for i in 0..k { round.push(seen[i]) }
+            round.push(Mark { exit: stub.port, ..m })
+            for i in 1..seen.len() - k { round.push(seen[seen.len() - i].driven_back()) }
+            walks.push((round, m.exit))
+        }
+    }
+    if fresh {
+        // The walk could as well have begun at another open port of its first piece that leads to the same place.
+        for i in 0..walks.len() {
+            let m = walks[i].0[0]
+            let port = walks[i].1
+            let taken: u64 = if stub.piece == m.who { 1u64 << port } else { 0 }
+            for q in walks[i].0 { if q.who == m.who { taken |= 1u64 << q.entry | 1u64 << q.exit } }
+            for way in kit.about[m.kind].ways {
+                if way.exit != m.exit || taken >> way.entry & 1 == 1 { continue }
+                let other = walks[i].0.clone()
+                other[0].entry = way.entry
+                walks.push((other, port))
+            }
+        }
+    }
+    let best: Vec<Mark> = []
+    for (walk, port) in walks {
+        keep_smaller(mut best, joined(kit, walk, base, stub.piece, port))
+        if !fresh { continue }
+        if mirrored(kit, walk) is .Some(image) {
+            let m = walk[walk.find_index { m => m.who == stub.piece } ?? 0]
+            keep_smaller(mut best, joined(kit, image, base, stub.piece, kit.about[m.kind].way(m.entry, m.exit).mirrored[port]))
+        }
+    }
+    best
+}
+
+fn Mark.driven_back(m: Mark) -> Mark { Mark { entry: m.exit, exit: m.entry, ..m } }
+
+fn Traits.way(t: Traits, entry: u64, exit: u64) -> view Way { t.ways[t.ways.find_index({ w => w.entry == entry && w.exit == exit }) ?? 0] }
+
+/// The walk laid as its mirror image, if there is a piece for every part of it.
+fn mirrored(kit: Kit, seen: Vec<Mark>) -> Option<Vec<Mark>> {
+    let out: Vec<Mark> = []
+    for m in seen {
+        let .Some(twin) = kit.about[m.kind].way(m.entry, m.exit).twin else { return .None }
+        out.push(Mark { entry: twin.0, exit: twin.1, ..m })
+    }
+    .Some(out)
+}
+
+fn keep_smaller(mut best: Vec<Mark>, other: Vec<Mark>) {
+    for i in 0..best.len() {
+        if best[i] == other[i] { continue }
+        if best[i] < other[i] { return }
+        break
+    }
+    best = other.clone()
+}
+
+/// A visit with the names that stand for it: new pieces are numbered as they first appear, and each way through a piece has one name.
+fn Mark.named(m: Mark, kit: Kit, mut fresh: Vec<u64>, base: u64) -> Mark {
+    let (entry, exit) = kit.about[m.kind].way(m.entry, m.exit).same
+    Mark { who: ordinal(mut fresh, base, m.who), kind: kit.letter[m.kind], entry, exit }
+}
+
+fn ordinal(mut fresh: Vec<u64>, base: u64, who: u64) -> u64 {
+    if who < base { return who }
+    let known = fresh.find_index { f => f == who }
+    if known is .Some(i) { return base + i }
+    fresh.push(who)
+    base + fresh.len() - 1
+}
+
+fn renumbered(kit: Kit, seen: Vec<Mark>, base: u64) -> Vec<Mark> {
+    let fresh: Vec<u64> = []
+    let out: Vec<Mark> = []
+    for m in seen { out.push(m.named(kit, mut fresh, base)) }
+    out
+}
+
+/// The same with the port that the walk closes into.
+fn joined(kit: Kit, seen: Vec<Mark>, base: u64, piece: u64, port0: u64) -> Vec<Mark> {
+    let fresh: Vec<u64> = []
+    let out: Vec<Mark> = []
+    let port = port0
+    for m in seen { out.push(m.named(kit, mut fresh, base)) }
+    if piece >= base {
+        let first = seen.find_index { m => m.who == piece }
+        if first is .Some(i) { port = kit.about[seen[i].kind].way(seen[i].entry, seen[i].exit).ports[port0] }
+    }
+    out.push(Mark { who: ordinal(mut fresh, base, piece), kind: std.u64.MAX, entry: port, exit: 0 })
+    out
+}
+
+/// A description that is being written: which of the walks, where it begins, and the pieces that it has numbered.
+struct Runner { walk: u64, start: u64, fresh: Vec<u64> }
+
+/// The smallest description of a loop.
+fn around(kit: Kit, seen: Vec<Mark>) -> Vec<Mark> {
+    let n = seen.len()
+    let walks: Vec<Vec<Mark>> = [seen.clone()]
+    if mirrored(kit, seen) is .Some(image) { walks.push(image.clone()) }
+    for i in 0..walks.len() {
+        let back: Vec<Mark> = []
+        for k in 1..=n { back.push(walks[i][n - k].driven_back()) }
+        walks.push(back)
+    }
+    let live: Vec<Runner> = []
+    for walk in 0..walks.len() { for start in 0..n { live.push(Runner { walk, start, fresh: [] }) } }
+    // Mark by mark, and only those go on that have been the smallest so far.
+    let out: Vec<Mark> = []
+    for k in 0..n {
+        let next: Vec<Runner> = []
+        let best = Mark { who: std.u64.MAX, kind: 0, entry: 0, exit: 0 }
+        for i in 0..live.len() {
+            let r = live[i].clone()
+            let here = walks[r.walk][(r.start + k) % n].named(kit, mut r.fresh, 0)
+            if best < here { continue }
+            if here < best { next.clear() }
+            best = here
+            next.push(r)
+        }
+        out.push(best)
+        live = next
+    }
+    out
+}

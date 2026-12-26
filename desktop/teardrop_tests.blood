@@ -1,0 +1,41 @@
+namespace duplotrain
+
+test "is_stem_tailed tells a teardrop that sends the train back from one that keeps it" {
+    let all = duplo.Pieces.new()
+    for words in [TEARDROP, "S*2 $TEARDROP", "switch.0.1 L R*2 S R*6 S R*2 L", "crossing.0.1 $TEARDROP", "switch.0.1 L R*10 switch.2.0"] { assert is_stem_tailed(all, teardrop(all, words)?) }
+    for words in ["L switch.1.0 L*11", "L switch.2.0 R*11", "crossing.0.1 L switch.1.0 L*11"] { assert !is_stem_tailed(all, teardrop(all, words)?) }
+    assert !is_stem_tailed(all, found(closed(all, "L*12")?, 0.0))
+}
+
+test "is_stem_tailed looks at a teardrop that grew from other track as at any, if its loop is all its own" {
+    let all = duplo.Pieces.new()
+    let t = teardrop(all, "S*2 $TEARDROP")?
+    let legs = t.legs.clone()
+    t.legs = [legs[i] for i in 2..legs.len()]  // the two straights lay there before,
+    assert is_stem_tailed(all, t)
+    t.legs = [legs[i] for i in 3..legs.len()]  // and here the switch as well
+    assert !is_stem_tailed(all, t)
+}
+
+test "is_stem_tailed is false where a walk drove through a junction again" {
+    let all = duplo.Pieces.new()
+    let t = teardrop(all, TEARDROP)?
+    t.legs.push(.Through { piece: 0, entry: 1, exit: 0 })
+    assert !is_stem_tailed(all, t)
+}
+
+test "dogbone makes track that is perfect without a stone" {
+    let all = duplo.Pieces.new()
+    for (words, pieces) in [(TEARDROP, 28u64), ("S $TEARDROP", 29), ("switch.0.1 L S R*6 S R*4 L", 32)] {
+        if dogbone(all, teardrop(all, words)?, 2) is .Some(l) {
+            assert l.len() == pieces && l.is_closed(all) && l.stones.len() == 0 && l.joint_issues(all).len() == 0
+            assert classify(l, all, MOST_RUNS)?.perfectly
+        } else { assert false }
+    }
+}
+
+test "dogbone wants the tail at the stem, and no other end open" {
+    let all = duplo.Pieces.new()
+    for words in ["L switch.1.0 L*11", "switch.0.1 L R*10 switch.2.0", "crossing.0.1 $TEARDROP"] { assert dogbone(all, teardrop(all, words)?, 2).is_none() }
+    assert dogbone(all, found(closed(all, "L*12")?, 0.0), 2).is_none()
+}

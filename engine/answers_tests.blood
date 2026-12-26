@@ -1,0 +1,61 @@
+/// What the page is told about a layout, and what `Check layout` reports.
+namespace duplo
+
+/// Lays a whole layout in place of the one that is there.
+fn Page.import(mut p: Page, l: Layout) {
+    let file = std.bytes.Bytes.new()
+    l.to_json(p.session.kit.all).write(mut file, false)
+    p.ask("import", "\"data\":${text_of(file)}")
+}
+
+fn Page.is_so(p: Page, key: str) -> bool { p.told(key) is .Bool(yes) && yes }
+
+fn Page.length(p: Page, key: str) -> u64 { if p.told(key) is .List(items) { items.len() } else { 99999 } }
+
+test "a ring with a joint that does not fit is closed, but not exactly" {
+    let p = Page.new()
+    let ring = closed_up(p.session.kit.all, chain(p.session.kit.all, "curve 0>1 *12")?)?
+    p.import(ring)
+    assert p.refusal() == "" && p.is_so("layout.closed")
+    assert p.is_so("layout.exactly_closed") && p.length("layout.joint_issues") == 0
+    p.ask("check", "")
+    assert p.is_so("connector_closed") && p.length("joint_issues") == 0
+    ring.placed[4].at = ring.placed[4].at.then(spot_of("1", "0", "0", 0))
+    p.import(ring)
+    assert p.is_so("layout.closed") && !p.is_so("layout.exactly_closed") && p.length("layout.joint_issues") == 2
+    p.ask("check", "")
+    assert !p.is_so("connector_closed") && p.length("joint_issues") == 2
+}
+
+test "a report names 200 overlaps and says that there are more" {
+    let p = Page.new()
+    p.ask("unlimited", "\"on\":true")
+    for (n, told, whole) in [(20u64, 190u64, true), (21, 200, false)] {
+        let pile = Layout.empty(p.session.kit.all)
+        for _ in 0..n { let _ = pile.put(STRAIGHT, Pose.origin()) }
+        p.import(pile)
+        p.ask("check", "")
+        assert p.length("overlaps") == told && p.is_so("overlap_check_complete") == whole
+    }
+}
+
+test "what is laid and what is owned are told as missing only if more is laid" {
+    let p = Page.new()
+    p.ask("inventory", "\"counts\":{\"straight\":2}")
+    p.lay("straight 2")
+    p.ask("check", "")
+    assert p.length("missing") == 0
+    p.ask("unlimited", "\"on\":true")
+    p.lay("straight")
+    p.ask("unlimited", "\"on\":false")
+    p.ask("check", "")
+    assert p.length("missing") == 1
+}
+
+test "places in a drawing have two decimals at most" {
+    let o = Out.new()
+    o.open('[')
+    for x in [1.23456f64, -0.005, 128.0, 34.2975] { o.short(x) }
+    o.close(']')
+    assert text_of(o.bytes) == "[1.23,-0.01,128.0,34.3]"
+}

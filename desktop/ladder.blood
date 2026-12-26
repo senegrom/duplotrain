@@ -1,0 +1,134 @@
+/// Where a layout stands on the looping ladder: what becomes of a train, wherever it is put down and however the switches point.
+namespace duplotrain
+
+pub const MOST_RUNS: u64 = 100000
+const MOST_PASSES: u64 = 100000  // of one run
+const COUNTLESS: u64 = 1_000_000_000_000_000  // no budget is larger
+
+/// Each step of the ladder needs the one before.
+pub struct Verdict {
+    locally: bool  // some train runs for ever
+    looping: bool  // every train does
+    completely: bool  // and comes over all track
+    perfectly: bool  // and in the part that repeats sweeps every route from end to end, both ways
+    runs: u64
+    counterexample: Option<Failure>
+}
+
+/// The first run that shows why the ladder ends where it does, with the port that each switch pointed to when it began.
+pub struct Failure { start: duplo.End, tongues: Vec<(u64, u64)>, outcome: str }
+
+const NOT_ALL: str = "endless but does not cover the whole track"
+const NOT_BOTH_WAYS: str = "endless but some tile is never traversed both ways"
+
+/// Tries every train. No verdict if that takes more than `most_runs` runs.
+pub fn classify(l: duplo.Layout, all: duplo.Pieces, most_runs: u64) -> Verdict fails { duplo.Refused } {
+    if l.len() == 0 { fail duplo.Refused { text: "nothing to classify" } }
+    let t = Trains.on(l, all)
+    if t.count() > most_runs { fail t.too_many(most_runs) }
+    let out = Verdict { locally: false, looping: true, completely: true, perfectly: true, runs: 0, counterexample: .None }
+    t.send(all, { start, tongues, run =>
+        out.look_at(t.drive, all, start, tongues, run)
+        true
+    })?
+    if !out.locally { return Verdict { looping: false, completely: false, perfectly: false, ..out } }
+    out
+}
+
+/// Whether a layout is perfectly looping. One that is not is found out after a few trains, however many there are. No verdict if
+/// `most_runs` trains do all they should and there are still more.
+pub fn is_perfect(l: duplo.Layout, all: duplo.Pieces, most_runs: u64) -> bool fails { duplo.Refused } {
+    let t = Trains.on(l, all)
+    let good: u64 = 0
+    let bad = false
+    t.send(all, { _, _, run =>
+        if t.drive.sweeps_all(all, run) { good += 1 } else { bad = true }
+        !bad && good < most_runs
+    })?
+    if bad { return false }
+    if t.count() > good { fail t.too_many(most_runs) }
+    good > 0
+}
+
+/// All trains there can be on a layout: one from each of these places for every way that the switches can point.
+struct Trains { drive: duplo.Drive, starts: Vec<duplo.End> }
+
+fn Trains.on(l: duplo.Layout, all: duplo.Pieces) -> Trains {
+    let drive = duplo.Drive.new(all, l)
+    let starts = drive.starts(all)
+    Trains { drive, starts }
+}
+
+/// How many that are, or a number above `COUNTLESS`.
+fn Trains.count(t: Trains) -> u64 {
+    let out = t.starts.len()
+    for s in t.drive.switches { if out <= COUNTLESS { out *= s.choices.len() } }
+    out
+}
+
+fn Trains.too_many(t: Trains, most_runs: u64) -> duplo.Refused {
+    let needed = if t.count() > COUNTLESS { "more than ${in_threes("$COUNTLESS")}" } else { in_threes("${t.count()}") }
+    duplo.Refused { text: "classification needs $needed runs, exceeding --max-runs=${in_threes("$most_runs")}; increase --max-runs to classify this layout" }
+}
+
+/// Sends one train after the other, for as long as `go_on` says so when it sees where a train started, the ports that the
+/// switches pointed to, and its run.
+fn Trains.send(t: Trains, all: duplo.Pieces, go_on: (duplo.End, Vec<u64>, duplo.Run) -> bool) fails { duplo.Refused } {
+    if t.starts.is_empty() { return }
+    let switches = t.drive.switches
+    let setting: Vec<u64> = Vec.filled(switches.len(), 0)
+    while true {
+        let tongues: Vec<u64> = [switches[i].choices[setting[i]] for i in 0..setting.len()]
+        for start in t.starts {
+            let .Some(run) = t.drive.run(all, start, tongues, MOST_PASSES) else { fail duplo.Refused { text: "a train exceeded its ${in_threes("$MOST_PASSES")}-step budget; no verdict was made" } }
+            if !go_on(start, tongues, run) { return }
+        }
+        // The last switch changes first. After its last way the one before it goes on, and after the last way of all this is over.
+        let i = setting.len()
+        while i > 0 && setting[i - 1] + 1 == switches[i - 1].choices.len() {
+            i -= 1
+            setting[i] = 0
+        }
+        if i == 0 { return }
+        setting[i - 1] += 1
+    }
+}
+
+fn Verdict.look_at(mut v: Verdict, d: duplo.Drive, all: duplo.Pieces, start: duplo.End, tongues: Vec<u64>, run: duplo.Run) {
+    v.runs += 1
+    let failed = ""
+    if run.outcome != .Endless {
+        if v.looping { failed = run.outcome.name() }
+        v.looping = false
+        v.completely = false
+        v.perfectly = false
+    } else {
+        v.locally = true
+        if v.completely && !covers_all(d, run) {
+            failed = NOT_ALL
+            v.completely = false
+            v.perfectly = false
+        } else if v.perfectly && !d.sweeps_all(all, run) {
+            failed = NOT_BOTH_WAYS
+            v.perfectly = false
+        }
+    }
+    if failed.len() > 0 { v.counterexample = .Some(Failure { start, tongues: [(d.switches[i].piece, tongues[i]) for i in 0..tongues.len()], outcome: failed }) }
+}
+
+/// Whether a run came to every piece that a train can drive through.
+fn covers_all(d: duplo.Drive, run: duplo.Run) -> bool {
+    let seen = run.visited(d.layout.len())
+    for i in 0..seen.len() { if d.drivable[i] && !seen[i] { return false } }
+    true
+}
+
+/// A whole number with a comma after every three digits.
+pub fn in_threes(digits: str) -> str {
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

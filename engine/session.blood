@@ -12,8 +12,9 @@ pub struct Session {
     stones: Vec<(u64, i64)>
     unlimited: bool = false
     history: Vec<Layout>  // the last one is the layout now
-    edits: Vec<Edit>
-    future: Vec<(Layout, Edit)> = []
+    edits: Vec<Edit>  // for each of them how it came to be, and what was owned then
+    future: Vec<Layout> = []  // the same for what has been undone, the next one last
+    undone: Vec<Edit> = []
     offers: Vec<Offer> = []  // what a search has published
     offers_revision: i64 = -1
     revision: i64 = 0
@@ -38,7 +39,8 @@ pub fn Session.new(instance: str) -> Session {
     let first = Edit { inventory: inventory.clone(), stones: stones.clone(), unlimited: false, label: "layout change" }
     let palette = palette_json(kit)
     let boxes = sets_json(kit, sets)
-    Session { kit, sets, palette, boxes, inventory, stones, history: [Layout.empty()], edits: [first], instance: instance.clone() }
+    let empty = Layout.empty(kit.all)
+    Session { kit, sets, palette, boxes, inventory, stones, history: [empty], edits: [first], instance: instance.clone() }
 }
 
 fn Session.layout(s: Session) -> view Layout { s.history[s.history.len() - 1] }
@@ -96,6 +98,7 @@ fn Session.commit(mut s: Session, move layout: Layout, move inventory: Vec<(u64,
         let _ = s.edits.try_remove(0)
     }
     s.future.clear()
+    s.undone.clear()
     s.move_on()
 }
 
@@ -114,15 +117,18 @@ fn Session.take_over(mut s: Session, e: Edit) {
 
 fn Session.undo(mut s: Session) {
     if s.history.len() < 2 { return }
-    if s.history.try_pop() is .Some(layout) { if s.edits.try_pop() is .Some(edit) { s.future.push((layout.clone(), edit.clone())) } }
+    let .Some(layout) = s.history.try_pop() else { return }
+    let .Some(edit) = s.edits.try_pop() else { return }
+    s.future.push(layout)
+    s.undone.push(edit)
     let last = s.edits[s.edits.len() - 1].clone()
     s.take_over(last)
     s.move_on()
 }
 
 fn Session.redo(mut s: Session) {
-    let .Some(next) = s.future.try_pop() else { return }
-    let (layout, edit) = next
+    let .Some(layout) = s.future.try_pop() else { return }
+    let .Some(edit) = s.undone.try_pop() else { return }
     s.take_over(edit)
     s.history.push(layout)
     s.edits.push(edit)
@@ -390,17 +396,22 @@ pub fn Session.dispatch(mut s: Session, path: str, body: str) -> std.bytes.Bytes
         }
         Conflict { .. } => {
             o = Out.new()
-            o.open('{')
-            o.key("__error")
-            o.text("The session changed in another tab, or this page is out of date. Your action was not applied. Review the refreshed layout and try again.")
-            o.key("code")
-            o.text("stale_revision")
-            o.key("state")
-            o.state(s, .None)
-            o.close('}')
+            o.conflict(s, "__error")
         }
     }
     o.bytes
+}
+
+/// The answer to a page that does not know the session as it is now. `key` is the name of the message.
+pub fn Out.conflict(mut o: Out, s: Session, key: str) {
+    o.open('{')
+    o.key(key)
+    o.text("The session changed in another tab, or this page is out of date. Your action was not applied. Review the refreshed layout and try again.")
+    o.key("code")
+    o.text("stale_revision")
+    o.key("state")
+    o.state(s, .None)
+    o.close('}')
 }
 
 fn Session.serve(mut s: Session, path: str, text: str, mut o: Out) fails { Refused, Conflict } {
@@ -435,7 +446,7 @@ fn Session.serve(mut s: Session, path: str, text: str, mut o: Out) fails { Refus
         "/api/undo" => s.undo()
         "/api/redo" => s.redo()
         "/api/remove" => s.remove(body)?
-        "/api/clear" => { if s.layout().len() > 0 { s.push(Layout.empty(), "clear layout")? } }
+        "/api/clear" => { if s.layout().len() > 0 { s.push(Layout.empty(s.kit.all), "clear layout")? } }
         "/api/inventory" => s.count(body)?
         "/api/unlimited" => s.set_unlimited(body)?
         "/api/add_set" => s.add_set(body)?

@@ -1,0 +1,98 @@
+/// What holds for pieces that the box does not have. A user's file may bring any, also some that nobody would build.
+namespace duplo
+
+fn read_own(text: str) -> Pieces fails { Refused } {
+    let c = Catalogue.new()
+    c.add("own.json", Json.read(text)?)?
+    c.pieces()?
+}
+
+/// A piece of one route, which is a straight line. `run` is its length as JSON.
+fn a_line(id: str, run: str) -> str { "{\"id\": \"$id\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": $run}]}]}" }
+
+test "a number may have any exponent, also the smallest whole number there is" {
+    for power in ["-9223372036854775808", "-9223372036854775809", "9223372036854775807", "65", "-65"] {
+        let said = try {
+            let _ = read_own("[${a_line("odd", "\"1e$power\"")}]")?
+            "read"
+        } catch { Refused { text } => text }
+        assert said == "cannot read a catalogue number from '1e$power'"
+    }
+    assert read_own("[${a_line("fine", "\"64e-64\"")}]")?.list.len() == REAL_PIECES + 1
+}
+
+/// What is said about a piece that consists of straights, one list of lengths for each path. Nothing if it can be read.
+fn said_of(paths: Vec<Vec<str>>) -> str {
+    let texts: Vec<str> = []
+    for i in 0..paths.len() {
+        let runs: Vec<str> = ["{\"type\": \"straight\", \"run\": \"$run\"}" for run in paths[i]]
+        texts.push("{\"start\": {\"y\": ${i * 100}}, \"segments\": [${std.text.join(runs, ",")}]}")
+    }
+    try {
+        let _ = read_own("[{\"id\": \"odd\", \"paths\": [${std.text.join(texts, ",")}]}]")?
+        ""
+    } catch { Refused { text } => text }
+}
+
+test "a piece has 128 segments at most, on however many paths" {
+    let ones: Vec<str> = ["1" for _ in 0..64]
+    assert said_of([ones.clone(), ones.clone()]) == ""
+    assert said_of([ones.clone(), ones, ["1"]]) == "piece 'odd' may have at most 128 segments in all"
+}
+
+test "the places along a path may not need ever longer fractions" {
+    // No two of these numbers below the line have a factor in common, so that every sum is as long as both together.
+    let zeros = std.text.join(["0" for _ in 0..59], "")
+    let nines = std.text.join(["9" for _ in 0..60], "")
+    assert said_of([["100", "1/1${zeros}0", "1/1${zeros}1"]]) == ""
+    assert said_of([["100", "1/1${zeros}0", "1/1${zeros}1", "1/$nines"]]) == "the places along a path may use at most 512 bits in a numerator or denominator"
+}
+
+test "no train comes in by a sealed port, also where a junction has one" {
+    let all = read_own("""
+        [{"id": "fork", "sealed_ports": [2], "paths": [
+            {"segments": [{"type": "arc", "radius": 256, "degrees": 30}]}, {"segments": [{"type": "arc", "radius": 256, "degrees": -30}]}
+        ]}]
+        """)?
+    let l = Layout.empty(all)
+    let _ = l.put(REAL_PIECES, Pose.origin())
+    assert Drive.new(all, l).starts(all) == [End { piece: 0, port: 0 }, End { piece: 0, port: 1 }]
+}
+
+test "a level ramp is a straight, and the same route twice is not the same as once" {
+    let all = read_own("""
+        [{"id": "level", "paths": [{"segments": [{"type": "straight", "run": 64}, {"type": "ramp", "run": 64, "rise": 0}]}]},
+         {"id": "doubled", "paths": [
+            {"segments": [{"type": "straight", "run": 64}]}, {"segments": [{"type": "straight", "run": 64}]}, {"start": {"y": 100}, "segments": [{"type": "straight", "run": 64}]}
+         ]}]
+        """)?
+    assert all.list[REAL_PIECES].entries() == [0]
+    // Turned round it has its routes at the same places, but two where there was one.
+    assert all.list[REAL_PIECES + 1].entries() == [0, 1, 2, 3]
+}
+
+test "a box with many long pieces needs little memory for each" {
+    let lines: Vec<str> = [a_line("long$i", "9000") for i in 0..100]
+    let all = read_own("[${std.text.join(lines, ",")}]")?
+    let used: Vec<u64> = [i for i in 0..all.list.len()]
+    let before = std.perf.heap_bytes()  // all that was ever asked for, also what has been given back
+    let kit = Kit.of(move all, used)
+    assert kit.about.len() == used.len() && std.perf.heap_bytes() - before < 100 * 3300000
+}
+
+test "a teardrop has one description, also if its first piece has two ways to the same end" {
+    // Two junctions side by side, the second one is the first turned round: 0 and 4 lead to 1, 5 and 2 lead to 3.
+    let kit = Kit.of(read_own("""
+        [{"id": "pair", "paths": [
+            {"segments": [{"type": "straight", "run": 128}]},
+            {"start": {"x": 128, "y": {"alg": [-856, 0, 128, 0]}, "heading_deg": 150}, "segments": [{"type": "arc", "radius": 256, "degrees": 30}]},
+            {"start": {"y": {"alg": [256, 0, -128, 0]}, "heading_deg": 330}, "segments": [{"type": "arc", "radius": 256, "degrees": 30}]},
+            {"start": {"x": 128, "y": -600, "heading_deg": 180}, "segments": [{"type": "straight", "run": 128}]}
+        ]}]
+        """)?, [CURVE, REAL_PIECES])
+    let from_0: Vec<Leg> = [.Lay { kind: REAL_PIECES, entry: 0, exit: 1 }, .Lay { kind: CURVE, entry: 0, exit: 1 }]
+    let from_2: Vec<Leg> = [.Lay { kind: REAL_PIECES, entry: 2, exit: 3 }, .Lay { kind: CURVE, entry: 0, exit: 1 }]
+    let one = signature(kit, [REAL_PIECES, CURVE], 0, from_0, .Some(End { piece: 0, port: 3 }), true, true)
+    let other = signature(kit, [REAL_PIECES, CURVE], 0, from_2, .Some(End { piece: 0, port: 1 }), true, true)
+    assert kit.about[REAL_PIECES].way(4, 1).same == (2, 3) && one == other
+}

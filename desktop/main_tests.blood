@@ -1,0 +1,14 @@
+/// How the program ends when its output has nowhere to go.
+namespace duplotrain
+
+test "a full disk is an error, a reader that has gone is none worth a word, and without any output the work goes on" {
+    provide { std.sys.Host, std.os.Libc, WindowsConsole } {
+        for word in ["pieces", "--version"] {
+            let words: Vec<str> = [word.clone()]
+            assert (provide { std.sys.Stdio.Null } { outcome(words) }) == Halt { code: 0, text: "" }
+            assert (provide { std.sys.Stdio.BrokenPipe } { outcome(words) }) == Halt { code: 1, text: "" }
+            assert (provide { std.sys.Stdio.Full } { outcome(words) }) == Halt { code: 1, text: "Error: cannot write the output: No space left on device\n" }
+        }
+        assert (provide { std.sys.Stdio.Full } { outcome(["check"]) }).code == 2
+    }
+}

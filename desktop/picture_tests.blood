@@ -1,0 +1,212 @@
+/// Pictures as files: what is in them, their names, and what happens when they cannot be written.
+namespace duplotrain
+
+/// A small picture with one mark of every kind.
+fn sample() -> Picture {
+    let edge = Pen { colour: 0x8d949c, width: 0.8, sharp: true }
+    let marks: Vec<Mark> = [
+        .Shape { corners: square(10.0, 10.0, 50.0, 30.0), fill: 0xb9bec4, edge }
+        .Patch { corners: square(50.0, 10.0, 70.0, 30.0), fill: 0xd6a44c }
+        .Line { points: [Dot { x: 10.0, y: 15.5 }, Dot { x: 70.0, y: 15.5 }, Dot { x: 75.0, y: 20.0 }], pen: Pen { colour: 0x6d7278, width: 1.6, cap: .Square } }
+        .Disc { middle: Dot { x: 70.0, y: 20.0 }, radius: 3.0, fill: 0xd0342c, edge: Pen { colour: 0xffffff, width: 1.0 } }
+        .Arrow { from: Dot { x: 70.0, y: 20.0 }, to: Dot { x: 90.0, y: 20.0 }, colour: 0xd0342c }
+        .Words { at: Dot { x: 12.0, y: 42.0 }, text: "3 <a> & 'b' \u{4e2d}", size: 7.0, colour: 0x000000 }
+        .Words { at: Dot { x: 60.0, y: 40.0 }, text: ")", size: 20.48, colour: 0x5a4a33 }
+    ]
+    Picture { page: duplo.Rect { left: -7.2, low: -7.2, right: 107.2, high: 57.2 }, field: duplo.Rect { left: 0.0, low: 0.0, right: 100.0, high: 40.0 }, marks }
+}
+
+fn number_at(bytes: Vec<u8>, at: u64) -> u64 { (bytes[at].to_u64() << 24) | (bytes[at + 1].to_u64() << 16) | (bytes[at + 2].to_u64() << 8) | bytes[at + 3].to_u64() }
+
+test "an arrow keeps clear of both ends, and its head does not reach over them" {
+    // From matplotlib: where the line begins and where the tip is, for arrows of these lengths. The head is 4 long and 4 wide.
+    let ends: Vec<(f64, f64, f64)> = [(30.0, 2.0, 26.658), (4.1, 2.0, 0.758), (3.0, 2.0, 1.658), (1.5, 0.0, 0.158)]
+    for (long, start, tip) in ends {
+        // To the upper left: 3 to the left for 4 up.
+        let (head, shaft) = arrow_parts(Dot { x: 10.0, y: 20.0 }, Dot { x: 10.0 - 0.6 * long, y: 20.0 + 0.8 * long })
+        let up = Dot { x: -0.6, y: 0.8 }
+        let from = Dot { x: 10.0, y: 20.0 }
+        let expected = [(shaft[0], start, 0.0f64), (shaft[1], tip, 0.0), (head[0], tip - 4.0, 2.0), (head[1], tip, 0.0), (head[2], tip - 4.0, -2.0)]
+        assert shaft.len() == 2 && head.len() == 3
+        for (d, along, left) in expected { assert distance_between(d, up.beside(from, along, left)) < 0.001 }
+    }
+}
+
+test "a PNG file holds the pixels, 150 to the inch" {
+    let file = png_file(sample())?
+    let signature: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+    assert file.slice(0, 8) == signature
+    let names = ""
+    let data: Vec<u8> = []
+    let at: u64 = 8
+    while at < file.len() {
+        let long = number_at(file, at)
+        let body = file.slice(at + 4, at + 8 + long)
+        assert std.hash.crc32(body).to_u64() == number_at(file, at + 8 + long)
+        let name = std.text.from_utf8_slice(body.view_of()[..4])?
+        names.push("$name ")
+        if name == "IHDR" { assert number_at(body, 4) == 238 && number_at(body, 8) == 134 && body.slice(12, 17) == [8u8, 2, 0, 0, 0] }
+        if name == "pHYs" { assert number_at(body, 4) == 5906 && number_at(body, 8) == 5906 && body[12] == 1 }
+        if name == "IDAT" { data = body.slice(4, body.len()) }
+        at += 12 + long
+    }
+    assert names == "IHDR pHYs IDAT IEND "
+    let rows = std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options.default())?
+    assert rows.len() == 134 * (1 + 3 * 238)
+    // Some places, counted in points like the marks: the page, the field, the shape, the patch, a rail, the dot, the arrow's line and its head.
+    let seen: Vec<(f64, f64, u32)> = [
+        (-5.0, 50.0, 0xffffff), (2.0, 2.0, 0xf4f2ee), (30.0, 25.0, 0xb9bec4), (60.0, 25.0, 0xd6a44c), (30.0, 15.5, 0x6d7278), (70.0, 20.0, 0xd0342c), (78.0, 20.0, 0xd0342c), (85.0, 20.0, 0xd0342c)
+    ]
+    for (x, y, colour) in seen {
+        let from = (134 - ((y + 7.2) * FINE).to_u64() - 1) * (1 + 3 * 238) + 1 + 3 * ((x + 7.2) * FINE).to_u64()
+        assert (rows[from].to_u32() << 16) | (rows[from + 1].to_u32() << 8) | rows[from + 2].to_u32() == colour
+    }
+}
+
+test "a picture with too many pixels is refused, not begun" {
+    let p = sample()
+    p.page.right = 900000.0
+    let refused = try { png_file(p)?; "" } catch { duplo.Refused { text } => text }
+    assert refused == "Image size of 1875015x134 pixels is too large"
+}
+
+/// Whether the tags of an XML text fit into each other, and nothing stands in it that has to be written another way.
+fn is_well_formed(text: str) -> bool {
+    let open: Vec<str> = []
+    let parts = text.split("<")
+    if !parts[0].is_empty() { return false }
+    for i in 1..parts.len() {
+        let end = parts[i].find(">") ?? 0
+        let tag = "${parts[i][..end]}"
+        if tag.is_empty() || tag.split("'").len() % 2 == 0 { return false }
+        let after = parts[i].split("&")
+        for k in 1..after.len() { if !(after[k].starts_with("amp;") || after[k].starts_with("lt;") || after[k].starts_with("gt;") || after[k].starts_with("apos;")) { return false } }
+        if tag.starts_with("?") || tag.ends_with("/") { continue }
+        if tag.starts_with("/") {
+            let .Some(last) = open.try_pop() else { return false }
+            if "/$last" != tag { return false }
+        } else {
+            let words = tag.split(" ")
+            open.push(words[0].clone())
+        }
+    }
+    open.is_empty()
+}
+
+test "an SVG file is well-formed, and says in words what it draws as shapes" {
+    let text = std.text.from_utf8_slice(svg_file(sample()))?
+    assert is_well_formed(text) && !is_well_formed("<a><b></a>") && !is_well_formed("<a b='c & d'/>")
+    assert text.contains("width='114.4pt' height='64.4pt' viewBox='0 0 114.4 64.4'")
+    assert text.contains("aria-label='3 &lt;a&gt; &amp; &apos;b&apos; \u{4e2d}'")
+    assert text.contains("<circle cx='77.2' cy='37.2' r='3.0' fill='#d0342c' stroke='#ffffff' stroke-width='1.0'")
+    // Only arrows and words lie outside of the group that is cut off at the edge of the field.
+    let inside = text[text.find("<g clip-path")?..text.find("</g>")?]
+    assert inside.contains("#b9bec4") && inside.contains("<circle") && !inside.contains("aria-label") && text.split("<g ").len() == 2
+    // Every mark as it has to be written: x begins at the left edge of the page, 7.2 before the field, and y at its upper edge, 57.2 above the field's lower one.
+    let elements: Vec<str> = [
+        "<path fill='#f4f2ee' d='M7.2 57.2L107.2 57.2L107.2 17.2L7.2 17.2Z'/>"
+        "<path fill='#b9bec4' stroke='#8d949c' stroke-width='0.8' d='M17.2 47.2L57.2 47.2L57.2 27.2L17.2 27.2Z'/>"
+        "<path fill='#d6a44c' stroke='#d6a44c' stroke-width='0.3' d='M57.2 47.2L77.2 47.2L77.2 27.2L57.2 27.2Z'/>"
+        "<path fill='none' stroke='#6d7278' stroke-width='1.6' stroke-linecap='square' stroke-linejoin='round' d='M17.2 41.7L77.2 41.7L82.2 37.2'/>"
+        "<circle cx='77.2' cy='37.2' r='3.0' fill='#d0342c' stroke='#ffffff' stroke-width='1.0' stroke-linejoin='round'/>"
+        "<path fill='none' stroke='#d0342c' stroke-width='1.2' stroke-linejoin='round' d='M79.2 37.2L93.858 37.2'/>"
+        "<path fill='#d0342c' stroke='#d0342c' stroke-width='1.2' stroke-linejoin='round' d='M89.858 35.2L93.858 37.2L89.858 39.2Z'/>"
+        "<path fill='#5a4a33' aria-label=')' d='M68.84 1.66L70.44 1.66Q71.94 4.02 72.685 6.28Q73.43 8.54 73.43 10.77Q73.43 13.01 72.685 15.28Q71.94 17.55 70.44 19.9L68.84 19.9Q"
+    ]
+    assert_in_order(text, elements)
+}
+
+/// The parts stand in the text, one after the other.
+fn assert_in_order(text: str, parts: Vec<str>) {
+    let from: u64 = 0
+    for part in parts {
+        let at = (try text.find_from(part, from)).ok()
+        assert "$part: ${at.is_some()}" == "$part: true"
+        from = (at ?? 0) + part.len()
+    }
+}
+
+test "a PDF file has one page, and its table tells where each part begins" {
+    let file = pdf_file(sample())
+    let find = std.text.from_utf8_lossy(file)
+    assert file.view_of()[..8].to_vec() == std.bytes.of_str("%PDF-1.4") && find.ends_with("%%EOF\n")
+    let table = file.slice(file.len() - 200, file.len())
+    let tail = std.text.from_utf8_lossy(table)
+    let start = std.num.parse_u64(tail[tail.find("startxref\n")? + 10..tail.find("\n%%EOF")?])?
+    let rows = std.text.from_utf8_slice(file.view_of()[start..])?.split("\n")
+    assert rows[0] == "xref" && rows[1] == "0 5" && rows[2].len() == 19 && rows[7] == "trailer" && rows[8] == "<</Size 5/Root 1 0 R>>"
+    for n in 1..5u64 {
+        let at = std.num.parse_u64(rows[n + 2][..10])?
+        let begins = "$n 0 obj"
+        assert file.view_of()[at..at + begins.len()].to_vec() == std.bytes.of_str(begins)
+    }
+    let page = std.num.parse_u64(rows[5][..10])?
+    let content = std.num.parse_u64(rows[6][..10])?
+    assert std.text.from_utf8_slice(file.view_of()[page..content])?.contains("/MediaBox[0 0 114.4 64.4]")
+    // What is painted: numbers and words that PDF knows, as many states taken back as saved.
+    let from = content + std.text.from_utf8_lossy(file.view_of()[content..content + 60]).find("stream\n")? + 7
+    let long = std.num.parse_u64(std.text.from_utf8_slice(file.view_of()[content + 18..content + 30])?.split("/")[0])?
+    let packed = file.slice(from, from + long)
+    assert std.text.from_utf8_slice(file.view_of()[from + long..start])? == "\nendstream\nendobj\n"
+    let paint = std.text.from_utf8_slice(std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options.default())?)?
+    let words: Vec<str> = ["m", "l", "c", "h", "f", "b", "S", "w", "J", "j", "rg", "RG", "q", "Q", "W", "n"]
+    let depth: i64 = 0
+    for word in paint.split_whitespace() {
+        if word == "q" { depth += 1 }
+        if word == "Q" { depth -= 1 }
+        assert depth >= 0 && (words.contains(word) || (try std.num.parse_f64(word)).is_ok() && !word.contains("e"))
+    }
+    assert depth == 0
+    // Every mark as it has to be written: the page begins 7.2 to the left of the field and below it.
+    let square = "57.2 17.2 l\n57.2 37.2 l\n17.2 37.2 l\nb\n"
+    let marks: Vec<str> = [
+        "0.957 0.949 0.933 rg\n7.2 7.2 m\n107.2 7.2 l\n107.2 47.2 l\n7.2 47.2 l\nf\n"
+        "q\n7.2 7.2 m\n107.2 7.2 l\n107.2 47.2 l\n7.2 47.2 l\nW n\n"
+        "0.725 0.745 0.769 rg\n0.553 0.58 0.612 RG\n0.8 w\n0 J 0 j\n17.2 17.2 m\n$square"
+        "0.839 0.643 0.298 rg\n0.839 0.643 0.298 RG\n0.3 w\n0 J 0 j\n57.2 17.2 m\n77.2 17.2 l\n77.2 37.2 l\n57.2 37.2 l\nb\n"
+        "0.427 0.447 0.471 RG\n1.6 w\n2 J 1 j\n17.2 22.7 m\n77.2 22.7 l\n82.2 27.2 l\nS\n"
+        "0.816 0.204 0.173 rg\n1 1 1 RG\n1 w\n0 J 1 j\n80.2 27.2 m\n80.2 28.857 78.857 30.2 77.2 30.2 c\n75.543 30.2 74.2 28.857 74.2 27.2 c\n"
+        "Q\n0.816 0.204 0.173 rg\n0.816 0.204 0.173 RG\n1.2 w\n0 J 1 j\n79.2 27.2 m\n93.858 27.2 l\nS\n89.858 29.2 m\n93.858 27.2 l\n89.858 25.2 l\nb\n"
+        "0.353 0.29 0.2 rg\n68.84 62.74 m\n70.44 62.74 l\n71.44 61.167 72.188 59.627 72.685 58.12 c\n"
+    ]
+    assert_in_order(paint, marks)
+}
+
+fn complaint(p: Picture, path: str) -> str needs { std.sys.Fs } { try { write_picture(p, path)?; "" } catch { duplo.Refused { text } => text } }
+
+test "a picture is written in the format that its name ends with" {
+    provide { std.sys.MemFs } {
+        let p = sample()
+        std.sys.Fs.make_dir_all("out.d")?
+        for name in ["a.png", "a.PNG", "out.d/b.svg", "c.Pdf"] { assert complaint(p, name) == "" }
+        for name in ["a.png", "a.PNG"] { assert std.sys.Fs.read(name)?.view_of()[1..4].to_vec() == std.bytes.of_str("PNG") }
+        assert std.sys.Fs.read("out.d/b.svg")?.view_of()[..5].to_vec() == std.bytes.of_str("<?xml") && std.sys.Fs.read("c.Pdf")?.view_of()[..5].to_vec() == std.bytes.of_str("%PDF-")
+        assert complaint(p, "picture.XYZ") == "Format 'xyz' is not supported (supported formats: pdf, png, svg)"
+        assert complaint(p, "out.d/it's.jpg") == "Format 'jpg' is not supported (supported formats: pdf, png, svg)"
+        for name in ["out.d/none", "dots.."] { assert complaint(p, name) == "Format '' is not supported (supported formats: pdf, png, svg)" }
+        for name in ["picture.XYZ", "out.d/none", "dots.."] { assert !std.sys.Fs.exists(name)? }
+    }
+}
+
+test "what the disk refuses is told in words" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.with_prefix("picture")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert complaint(sample(), folder.join("missing/p.png")?) == "No such file or directory"
+        std.sys.Fs.make_dir_all(folder.join("folder.png")?)?
+        assert !complaint(sample(), folder.join("folder.png")?).is_empty()
+    }
+}
+
+test "a picture goes into the file that is there, so a protected one stays as it is" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.with_prefix("picture")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // Another name of the same file shows the picture as well, and nothing is left of what was there.
+        let one = folder.join("one.png")?
+        let other = folder.join("other.png")?
+        std.sys.Fs.write(one, Vec.filled(100000, 7u8))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(one), std.path.OsPath.from_str(other))?
+        assert complaint(sample(), one) == "" && std.sys.Fs.read(other)? == png_file(sample())?
+    }
+}

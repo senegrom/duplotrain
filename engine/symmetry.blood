@@ -1,0 +1,97 @@
+/// Which ways to lay a piece come to the same, and which are mirror images of each other. Found by comparing where the track lies, never by the piece's name.
+namespace duplo
+
+/// A way through a piece. `same` is the first way that puts the same track in the same place, and `twin` the first that lays its mirror image, if one
+/// does. In both the ports have other names: port `i` of this way is where `ports[i]` and `mirrored[i]` are there.
+pub struct Way { entry: u64, exit: u64, same: (u64, u64), ports: Vec<u64>, twin: Option<(u64, u64)>, mirrored: Vec<u64> }
+
+/// The shape of a segment: how long it is or its radius, how high it climbs, and what it turns; driven `back` from its end, or turned `over`.
+fn Segment.shape(s: Segment, back: bool, over: bool) -> (Alg, Alg, i64) {
+    match s {
+        .Straight { run } => (run.clone(), Alg.whole(0), 0)
+        .Ramp { run, rise } => (run.clone(), if back { rise.neg() } else { rise.clone() }, 0)
+        .Arc { radius, degrees } => (radius.clone(), Alg.whole(0), if back != over { -degrees } else { degrees })
+    }
+}
+
+/// Whether route `r` lies on route `q` when its ports have come to `to`.
+fn Route.covers(r: Route, q: Route, to: Vec<u64>, over: bool) -> bool {
+    let n = r.segments.len()
+    let back = to[r.from] == q.to && to[r.to] == q.from
+    if n != q.segments.len() || !back && (to[r.from] != q.from || to[r.to] != q.to) { return false }
+    for i in 0..n { if r.segments[if back { n - 1 - i } else { i }].shape(back, over) != q.segments[i].shape(false, false) { return false } }
+    true
+}
+
+/// Where every port lies when the piece is joined by each of them.
+fn Piece.views(p: Piece) -> Vec<Vec<Place>> {
+    let out: Vec<Vec<Place>> = []
+    for entry in 0..p.ports.len() {
+        let frame = p.frame(entry)
+        let places: Vec<Place> = [frame.then(q.at).exact() for q in p.ports]
+        out.push(places)
+    }
+    out
+}
+
+/// The piece joined by port `one`, or its mirror image if `over` says so: if all its track lies where it lies when it is joined by port `other`, the port
+/// there for each of its ports. `views` are those of the piece.
+fn Piece.fold(p: Piece, views: Vec<Vec<Place>>, one: u64, other: u64, over: bool) -> Option<Vec<u64>> {
+    let to: Vec<u64> = []
+    for i in 0..p.ports.len() {
+        let at = if over { views[one][i].mirrored() } else { views[one][i].clone() }
+        let .Some(k) = views[other].find_index { q => q == at } else { return .None }
+        if p.ports[i].kind != p.ports[k].kind || p.ports[i].sealed != p.ports[k].sealed { return .None }
+        to.push(k)
+    }
+    let free: Vec<u64> = [i for i in 0..p.routes.len()]
+    for r in p.routes {
+        let .Some(k) = free.find_index { i => r.covers(p.routes[i], to, over) } else { return .None }
+        let _ = free.try_remove(k)
+    }
+    .Some(to)
+}
+
+/// All ways through a piece, those through sealed ports among them.
+pub fn Piece.ways(p: Piece) -> Vec<Way> {
+    let n = p.ports.len()
+    let views = p.views()
+    let out: Vec<Way> = []
+    for entry in 0..n {
+        let folds: Vec<Option<Vec<u64>>> = [p.fold(views, entry, other, false) for other in 0..=entry]
+        for exit in p.exits(entry) {
+            if (out.any { w => w.entry == entry && w.exit == exit }) { continue }
+            let way = Way { entry, exit, same: (entry, exit), ports: [i for i in 0..n], twin: .None, mirrored: [] }
+            for w in out {
+                let .Some(to) = folds[w.entry] else { continue }
+                if to[exit] != w.exit { continue }
+                way.same = (w.entry, w.exit)
+                way.ports = to.clone()
+                break
+            }
+            out.push(way)
+        }
+    }
+    for entry in 0..n {
+        let folds: Vec<Option<Vec<u64>>> = [p.fold(views, entry, other, true) for other in 0..n]
+        for i in 0..out.len() {
+            if out[i].entry != entry { continue }
+            let exit = out[i].exit
+            let first = out.find_index { w => if folds[w.entry] is .Some(to) { to[exit] == w.exit } else { false } }
+            let .Some(k) = first else { continue }
+            out[i].twin = .Some((out[k].entry, out[k].exit))
+            out[i].mirrored = folds[out[k].entry].clone() ?? []
+        }
+    }
+    out
+}
+
+/// The ports that make a difference when the piece is joined by one of them.
+pub fn Piece.entries(p: Piece) -> Vec<u64> {
+    let views = p.views()
+    let out: Vec<u64> = []
+    for port in 0..p.ports.len() {
+        if !p.ports[port].sealed && !(out.any { other => p.fold(views, port, other, false).is_some() }) { out.push(port) }
+    }
+    out
+}

@@ -1,0 +1,153 @@
+/// HTTP/1.1 as the editor's server speaks it: the head of a request, why one is turned down, and answers. Nothing here waits
+/// or sends; host.blood does.
+namespace duplotrain.http
+
+/// What a request says before its body. The names of its fields are in small letters.
+pub struct Head { method: str = "", path: str = "", version: str = "", fields: Vec<(str, str)> = [] }
+
+/// Why a request is turned down: the status, and the words for whoever sent it.
+pub struct Refusal { status: str, text: str }
+
+/// What has come from a client and is not used yet.
+pub struct Reader {
+    input: std.bytes.Bytes
+    seen: u64 = 0  // how much of that has been searched for the end of a head
+    ended: bool = false  // no more will come
+}
+
+pub enum Step {
+    More  // has to come before anything can be said
+    Nothing  // but the end, or an empty line: there is no request
+    Broken(Refusal)  // it cannot be read
+    Whole(Head)  // the body follows
+}
+
+/// Any page in the browser can send heads, over hundreds of connections at once. Together they must not fill the memory.
+const LONGEST_HEAD: u64 = 131072
+const TLS: u8 = 0x16  // what it begins with
+
+pub fn Reader.new() -> Reader { Reader { input: std.bytes.Bytes.new() } }
+
+/// Takes out the head of the next request, which ends with an empty line.
+pub fn Reader.next(mut r: Reader) -> Step {
+    let bytes = r.input.view_of()
+    // A browser that was told https waits for an answer. It hears at once that there will be none.
+    if bytes.len() > 0 && bytes[0] == TLS { return .Broken(Refusal { status: "400 Bad Request", text: "only HTTP is spoken here, not HTTPS" }) }
+    while r.seen < bytes.len() {
+        let at = r.seen
+        if at == LONGEST_HEAD { return .Broken(Refusal { status: "431 Request Header Fields Too Large", text: "request head too long" }) }
+        r.seen += 1
+        if bytes[at] != '\n' { continue }
+        let end = if at > 0 && bytes[at - 1] == '\r' { at - 1 } else { at }  // of the line before
+        if end == 0 { return .Nothing }
+        if bytes[end - 1] != '\n' { continue }
+        let head = try Head.of(std.text.from_utf8_lossy(bytes[0..end - 1]))
+        r.input.consume(r.seen)
+        r.seen = 0
+        return match head { .Ok(h) => .Whole(h), .Err(e) => .Broken(e) }
+    }
+    if r.ended { .Nothing } else { .More }
+}
+
+/// Reads the lines of a head.
+fn Head.of(text: str) -> Head fails { Refusal } {
+    let lines = text.split("\n")
+    let words = lines[0].trim().split(" ")
+    if words.len() != 3 { fail Refusal { status: "400 Bad Request", text: "bad request line" } }
+    if words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0" { fail Refusal { status: "505 HTTP Version Not Supported", text: "only HTTP/1.1 is spoken here" } }
+    let head = Head { method: words[0].clone(), path: words[1].clone(), version: words[2].clone() }
+    for i in 1..lines.len() {
+        let name = before(lines[i], ":")
+        if !is_word(name) || name.len() == lines[i].len() { fail Refusal { status: "400 Bad Request", text: "bad header field" } }
+        head.fields.push((name.lower(), lines[i][name.len() + 1..].trim()))
+    }
+    head
+}
+
+/// Whether a text is not empty and has nothing but visible ASCII letters.
+fn is_word(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) > '~' { return false } }
+    text.len() > 0
+}
+
+/// The part of a text before a mark, or all of it.
+pub fn before(text: str, mark: str) -> str { text[0..text.find(mark) ?? text.len()] }
+
+// ---- what is asked and what is refused ----
+
+/// The values of all fields with this name.
+fn Head.all(h: Head, name: str) -> Vec<str> { [f.1.clone() for f in h.fields if f.0 == name] }
+
+/// Turns down what must not get in, whatever it asks for. The server is bound to this computer, but any page in the browser
+/// can send requests here, and a foreign name can be made to point here. So the names are compared letter by letter: no
+/// other spelling of the address, no forwarded names.
+pub fn Head.check(h: Head, port: u16) fails { Refusal } {
+    if h.method == "OPTIONS" { fail Refusal { status: "403 Forbidden", text: "cross-origin editor access is not enabled" } }
+    if h.method != "GET" && h.method != "POST" { fail Refusal { status: "501 Not Implemented", text: "unsupported method" } }
+    let hosts = h.all("host")
+    if hosts.len() != 1 || !is_here(hosts[0].lower(), port) { fail Refusal { status: "403 Forbidden", text: "invalid local editor host" } }
+    let origins = h.all("origin")
+    if origins.len() > 1 || origins.len() == 1 && origins[0] != "http://${hosts[0].lower()}" { fail Refusal { status: "403 Forbidden", text: "cross-origin editor request forbidden" } }
+    let sites = h.all("sec-fetch-site")
+    if (h.method == "POST" || h.path.starts_with("/api/")) && (sites.len() > 1 || sites.len() == 1 && sites[0] != "same-origin" && sites[0] != "none") {
+        fail Refusal { status: "403 Forbidden", text: "cross-site editor request forbidden" }
+    }
+    // JSON also for an empty body: a form, or a page that may not ask first, cannot send that type. Leave to ask is never given.
+    if h.method == "POST" {
+        let types = h.all("content-type")
+        if types.len() != 1 || before(types[0], ";").trim().lower() != "application/json" { fail Refusal { status: "415 Unsupported Media Type", text: "editor requests require application/json" } }
+    }
+}
+
+fn is_here(host: str, port: u16) -> bool { host == "127.0.0.1:$port" || host == "localhost:$port" || port == 80 && (host == "127.0.0.1" || host == "localhost") }
+
+/// How long the body is.
+pub fn Head.length(h: Head) -> u64 fails { Refusal } {
+    let lengths = h.all("content-length")
+    if h.all("transfer-encoding").len() > 0 || lengths.len() > 1 { fail Refusal { status: "409 Conflict", text: "unsupported or ambiguous request framing" } }
+    if lengths.len() == 0 { return 0 }
+    if lengths[0].starts_with("+") { fail Refusal { status: "409 Conflict", text: "invalid request length" } }
+    std.num.parse_u64(lengths[0]) ?? fail Refusal { status: "409 Conflict", text: "invalid request length" }
+}
+
+/// Whether the client wants to send its next request over the same connection.
+pub fn Head.keeps(h: Head) -> bool {
+    let kept = false
+    for value in h.all("connection") {
+        for option in value.split(",") {
+            let word = option.trim().lower()
+            if word == "close" { return false }
+            if word == "keep-alive" { kept = true }
+        }
+    }
+    kept && h.version == "HTTP/1.1"
+}
+
+/// Whether the client waits for a word before it sends the body.
+pub fn Head.waits(h: Head) -> bool {
+    let expected = h.all("expect")
+    expected.len() > 0 && expected[0].lower() == "100-continue" && h.version == "HTTP/1.1"
+}
+
+// ---- answers ----
+
+/// What every answer says: keep no copy, take it for what it says it is, show it in no frame, give it to no other site.
+const RULES: str = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n"
+
+/// The word a client can wait for before it sends its body.
+pub fn push_go_on(mut out: std.bytes.Bytes) {
+    out.push_str("HTTP/1.1 100 Continue\r\n")
+    out.push_str(RULES)
+}
+
+/// The head of an answer. `status` is the number with its words, `kind` the type of the body.
+pub fn push_head(mut out: std.bytes.Bytes, status: str, kind: str, length: u64, closes: bool, now: std.time.Timestamp) {
+    out.push_str("HTTP/1.1 $status\r\nServer: duplotrain\r\nDate: ${std.time.format_civil(std.time.utc(now), "%a, %d %b %Y %T GMT")}\r\nContent-Type: $kind\r\nContent-Length: $length\r\n")
+    if closes { out.push_str("Connection: close\r\n") }
+    out.push_str(RULES)
+}
+
+/// A body as text.
+pub fn utf8(bytes: [u8]) -> str fails { duplo.Refused } {
+    try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => fail duplo.Refused { text: "request body is no UTF-8 text" } }
+}

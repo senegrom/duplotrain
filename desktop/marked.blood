@@ -1,0 +1,226 @@
+/// Text with colours and weights, and how it is broken into the lines of a terminal: word by word, as the library rich 15 does it.
+namespace duplotrain
+
+/// The colour and the weight of text. What a look does not say, the text around it decides.
+@derive(Copy, Eq)
+pub struct Look { colour: u8, on: u8, said: u8 }  // the terminal's number of the colour, 0 for none; attributes as the bits below
+
+const IS_BOLD: u8 = 1
+const IS_DIM: u8 = 2
+const IS_ITALIC: u8 = 4
+
+pub const PLAIN: Look = Look { colour: 0, on: 0, said: 0 }
+pub const BOLD: Look = Look { colour: 0, on: 1, said: 1 }
+pub const DIM: Look = Look { colour: 0, on: 2, said: 2 }
+pub const ITALIC: Look = Look { colour: 0, on: 4, said: 4 }
+pub const RED: Look = Look { colour: 31, on: 0, said: 0 }
+pub const GREEN: Look = Look { colour: 32, on: 0, said: 0 }
+pub const YELLOW: Look = Look { colour: 33, on: 0, said: 0 }
+
+/// This look where `below` has been painted already.
+fn Look.over(top: Look, below: Look) -> Look {
+    Look { colour: if top.colour != 0 { top.colour } else { below.colour }, on: (below.on & ~top.said) | top.on, said: below.said | top.said }
+}
+
+/// The look of one character. `seam` says that a look begins or ends before it, also if the one there was the same.
+@derive(Copy)
+struct Paint { look: Look, seam: bool = false }
+
+/// Text with a look for every character.
+pub struct Marked { chars: Vec<u32>, paint: Vec<Paint> }
+
+/// A piece of a line that looks the same all over.
+pub struct Inked { chars: Vec<u32>, look: Look }
+
+pub enum Side { Free, Left, Right, Middle }
+
+/// The characters of a text without those that ring, go back or feed the page.
+fn shown(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for char in text.chars() {
+        let c: u32 = char
+        if c != 7 && c != 8 && !(c >= 11 && c <= 13) { out.push(c) }
+    }
+    out
+}
+
+pub fn Marked.of(text: str, look: Look) -> Marked {
+    let chars = shown(text)
+    let paint = Vec.filled(chars.len(), Paint { look })
+    Marked { chars, paint }
+}
+
+pub fn plain(text: str) -> Marked { Marked.of(text, PLAIN) }
+
+fn Marked.append(mut m: Marked, other: Marked) {
+    let at = m.chars.len()
+    m.chars.append_copy(other.chars)
+    m.paint.append_copy(other.paint)
+    if at < m.paint.len() { m.paint[at].seam = m.paint[at].look != PLAIN }
+}
+
+pub fn Marked.add(mut m: Marked, text: str, look: Look) { m.append(Marked.of(text, look)) }
+
+/// Lays a look over a part of the text.
+fn Marked.mark(mut m: Marked, from: u64, to: u64, look: Look) {
+    for i in from..to { m.paint[i].look = look.over(m.paint[i].look) }
+    for i in [from, to] { if i < m.paint.len() { m.paint[i].seam = true } }
+}
+
+fn Marked.part(m: Marked, from: u64, to: u64) -> Marked { Marked { chars: m.chars.view_of()[from..to].to_vec(), paint: m.paint.view_of()[from..to].to_vec() } }
+
+/// The lines that the text itself has.
+fn Marked.own_lines(m: Marked) -> Vec<Marked> {
+    let out: Vec<Marked> = []
+    let from: u64 = 0
+    for i in 0..m.chars.len() {
+        if m.chars[i] == '\n' {
+            out.push(m.part(from, i))
+            from = i + 1
+        }
+    }
+    out.push(m.part(from, m.chars.len()))
+    out
+}
+
+/// Every tab as a blank, and as many more as it takes to the next multiple of eight cells.
+fn Marked.without_tabs(m: Marked) -> Marked {
+    if !m.chars.contains('\t') { return m.clone() }
+    let out = plain("")
+    let at: u64 = 0  // cells
+    let from: u64 = 0
+    for i in 0..=m.chars.len() {
+        let tab = i < m.chars.len() && m.chars[i] == '\t'
+        if !tab && i < m.chars.len() { continue }
+        let piece = m.part(from, if tab { i + 1 } else { i })
+        from = i + 1
+        if tab {
+            let last = piece.chars.len() - 1
+            piece.chars[last] = ' '
+            let fill = (8 - (at + cells(piece.chars)) % 8) % 8
+            let look = piece.paint[last].look
+            for _ in 0..fill {
+                piece.chars.push(' ')
+                piece.paint.push(Paint { look })
+            }
+        }
+        at += cells(piece.chars)
+        out.append(piece)
+    }
+    out
+}
+
+/// Where a text has to be broken so that its words fit into `room` cells. A longer word is cut if `fold` says so, or else left to stick out.
+fn breaks(text: Vec<u32>, room: u64, fold: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let used: u64 = 0
+    let from: u64 = 0
+    while from < text.len() {
+        // A word goes with the blanks behind it, and the first one also with those before it.
+        let i = from
+        while i < text.len() && duplo.is_blank(text[i]) { i += 1 }
+        if i == text.len() { break }
+        while i < text.len() && !duplo.is_blank(text[i]) { i += 1 }
+        let end = i
+        while i < text.len() && duplo.is_blank(text[i]) { i += 1 }
+        let whole = cells(text.view_of()[from..i])
+        let bare = cells(text.view_of()[from..end])
+        if used + bare <= room { used += whole } else if bare > room {
+            if fold {
+                let at = from
+                let pieces = chopped(text.view_of()[from..i], room)
+                for k in 0..pieces.len() {
+                    if at > 0 { out.push(at) }
+                    if k + 1 == pieces.len() { used = cells(text.view_of()[at..i]) } else { at += pieces[k] }
+                }
+            } else {
+                if from > 0 { out.push(from) }
+                used = whole
+            }
+        } else if used > 0 && from > 0 {
+            out.push(from)
+            used = whole
+        }
+        from = i
+    }
+    out
+}
+
+/// Cuts the text to `length` characters.
+fn Marked.keep(mut m: Marked, length: u64) {
+    m.chars.truncate(length)
+    m.paint.truncate(length)
+}
+
+fn Marked.trim_end(mut m: Marked) {
+    let end = m.chars.len()
+    while end > 0 && duplo.is_blank(m.chars[end - 1]) { end -= 1 }
+    m.keep(end)
+}
+
+/// Cuts what does not fit into `room` cells, with three dots or without.
+fn Marked.cut(mut m: Marked, room: u64, dots: bool) {
+    if cells(m.chars) <= room { return }
+    let chars = fitted(m.chars, if dots { room - 1 } else { room })
+    if dots { chars.push(0x2026) }
+    m.keep(chars.len())
+    m.chars = chars
+}
+
+fn Marked.pad_left(mut m: Marked, count: u64) {
+    let out = plain(" ".repeat(count))
+    out.append(m)
+    m = out
+}
+
+fn Marked.pad_right(mut m: Marked, count: u64) { m.append(plain(" ".repeat(count))) }
+
+/// The text in lines of at most `room` cells, from 1 on. `fold` cuts words that are longer than a line; without it they end in three dots.
+pub fn Marked.lines(m: Marked, room: u64, side: Side, fold: bool) -> Vec<Marked> {
+    let out: Vec<Marked> = []
+    for own in m.own_lines() {
+        let text = own.without_tabs()
+        let from: u64 = 0
+        let ends = breaks(text.chars, room, fold)
+        ends.push(text.chars.len())
+        for to in ends {
+            let line = text.part(from, to)
+            from = to
+            // Blanks may stand past the end of the line: they go.
+            while line.chars.len() > room && duplo.is_blank(line.chars[line.chars.len() - 1]) { line.keep(line.chars.len() - 1) }
+            match side {
+                .Free => line.cut(room, !fold)
+                .Left => {
+                    line.cut(room, !fold)
+                    line.pad_right(room - std.num.min(room, cells(line.chars)))
+                }
+                .Right => {
+                    line.trim_end()
+                    line.cut(room, !fold)
+                    line.pad_left(room - cells(line.chars))
+                }
+                .Middle => {
+                    line.trim_end()
+                    line.cut(room, !fold)
+                    let free = room - cells(line.chars)
+                    line.pad_left(free / 2)
+                    line.pad_right(free - free / 2)
+                }
+            }
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// The parts of a line, painted over `base`.
+fn Marked.inked(m: Marked, base: Look) -> Vec<Inked> {
+    let out: Vec<Inked> = []
+    let from: u64 = 0
+    for to in 1..=m.chars.len() {
+        if to < m.chars.len() && !m.paint[to].seam && m.paint[to].look == m.paint[from].look { continue }
+        out.push(Inked { chars: m.chars.view_of()[from..to].to_vec(), look: m.paint[from].look.over(base) })
+        from = to
+    }
+    out
+}

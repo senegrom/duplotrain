@@ -1,0 +1,206 @@
+/// The track of a layout as a curve in space, whatever pieces it is laid with: how long it is, and which layouts are the same.
+namespace duplotrain
+
+/// A straight line in space, the same for both ways along it: its heading (0 to 11 times 15 degrees), how far to the left of the
+/// origin it passes, what it climbs with every millimetre, and its height where the origin is beside it.
+@derive(Eq, Hash)
+struct Axis { heading: i64, left: duplo.Alg, grade: duplo.Alg, height: duplo.Alg }
+
+/// Track along an axis, from one place on it to another.
+struct Run { axis: Axis, from: duplo.Alg, to: duplo.Alg }
+
+/// A circle that lies flat.
+@derive(Eq, Hash)
+struct Ring { x: duplo.Alg, y: duplo.Alg, z: duplo.Alg, radius: duplo.Alg }
+
+/// Track round a ring: bit `i` says that it runs from 15 * `i` degrees to 15 degrees more, seen from the centre.
+struct Bend { ring: Ring, steps: u32 }
+
+/// Runs and bends that are as long as they can be. What lies on each other counts once, so it does not matter where one piece
+/// ends and the next begins.
+pub struct Curve { runs: Vec<Run>, bends: Vec<Bend> }
+
+/// Track while it is being collected.
+struct Heap { lines: Map<Axis, Vec<(duplo.Alg, duplo.Alg)>>, rings: Map<Ring, u32> }
+
+pub fn Curve.of(l: duplo.Layout, all: duplo.Pieces) -> Curve {
+    let heap = Heap { lines: Map.new(), rings: Map.new() }
+    for p in l.placed { for r in all.list[p.kind].routes { heap.add(r, p.at.exact()) } }
+    heap.sorted()
+}
+
+/// To the left, and then turned by so many steps of 15 degrees.
+fn level_step(left: duplo.Alg, turn: i64) -> duplo.Place { duplo.Place { x: duplo.Alg.whole(0), y: left.clone(), z: duplo.Alg.whole(0), heading: duplo.floor_rem(turn, duplo.HEADINGS) } }
+
+fn Heap.add(mut h: Heap, r: duplo.Route, frame: duplo.Place) {
+    let none = duplo.Alg.whole(0)
+    let at = frame.then(r.start)
+    for s in r.segments {
+        match s {
+            .Straight { run } => at = h.add_run(at, run, none)
+            .Ramp { run, rise } => at = h.add_run(at, run, rise)
+            .Arc { radius, degrees } => {
+                let steps = degrees / 15
+                let side = if steps > 0 { radius.clone() } else { radius.neg() }
+                let centre = at.then(level_step(side, steps))
+                let first = if steps > 0 { at.heading - 6 } else { at.heading + 6 + steps }
+                let bits: u32 = 0
+                for i in 0..steps.abs() { bits |= 1u32 << duplo.floor_rem(first + i, duplo.HEADINGS).to_u32() }
+                let ring = Ring { x: centre.x.clone(), y: centre.y.clone(), z: centre.z.clone(), radius: radius.clone() }
+                let known = h.rings.lookup(ring) ?? 0
+                h.rings.insert(ring, known | bits)
+                at = centre.then(level_step(side.neg(), 0))
+            }
+        }
+    }
+}
+
+/// The answer is where the run ends.
+fn Heap.add_run(mut h: Heap, at: duplo.Place, ahead: duplo.Alg, up: duplo.Alg) -> duplo.Place {
+    let end = at.then(duplo.Place { x: ahead.clone(), y: duplo.Alg.whole(0), z: up.clone(), heading: 0 })
+    let back = at.heading >= 12
+    let from = if back { end.clone() } else { at.clone() }
+    let heading = at.heading % 12
+    let (along, left) = duplo.turned(from.x, from.y, -heading)
+    let grade = (if back { up.neg() } else { up.clone() }).mul(inverse(ahead))
+    let height = from.z.sub(grade.mul(along))
+    let to = along.add(ahead)
+    h.lines.push_entry(Axis { heading, left, grade, height }, (along, to))
+    end
+}
+
+/// 1 / `x` for an `x` that is not 0. The product of a number with its three conjugates (sqrt2 or sqrt3 or both with the other sign) is a fraction.
+fn inverse(x: duplo.Alg) -> duplo.Alg {
+    let b = x.b.neg()
+    let c = x.c.neg()
+    let d = x.d.neg()
+    let rest = duplo.Alg { a: x.a.clone(), b: b.clone(), c: x.c.clone(), d: d.clone() }.mul(duplo.Alg { a: x.a.clone(), b: x.b.clone(), c: c.clone(), d }).mul(duplo.Alg { a: x.a.clone(), b, c, d: x.d.clone() })
+    let whole = try { x.mul(rest).a.recip()? } catch { std.DivByZero {} => rational.Rational.zero() }
+    rest.mul(duplo.Alg.fraction(whole))
+}
+
+/// Their order by size, exactly.
+pub fn in_order(x: duplo.Alg, y: duplo.Alg) -> Ordering { x.sub(y).sign().cmp(0) }
+
+fn Heap.sorted(move h: Heap) -> Curve {
+    let out = Curve { runs: [], bends: [] }
+    for (axis, parts) in h.lines.entries() {
+        let sorted = parts.clone()
+        sorted.sort_by { a, b => in_order(a.0, b.0) }
+        let (from, to) = sorted[0].clone()
+        for (next, end) in sorted {
+            if in_order(next, to) == .Greater {
+                out.runs.push(Run { axis: axis.clone(), from: from.clone(), to: to.clone() })
+                from = next.clone()
+                to = end.clone()
+            } else if in_order(end, to) == .Greater { to = end.clone() }
+        }
+        out.runs.push(Run { axis: axis.clone(), from, to })
+    }
+    for (ring, steps) in h.rings.entries() { out.bends.push(Bend { ring: ring.clone(), steps }) }
+    out
+}
+
+/// In millimetres.
+pub fn Curve.length(c: Curve) -> f64 {
+    let sum = rational.Rational.zero()
+    for r in c.runs {
+        let ahead = r.to.sub(r.from)
+        let up = r.axis.grade.mul(ahead)
+        sum = sum.add(exactly(ahead.mul(ahead).add(up.mul(up)).to_f64().sqrt()))
+    }
+    for b in c.bends { sum = sum.add(exactly(b.ring.radius.to_f64() * ((15 * b.steps.popcount()).to_f64() * (std.f64.PI / 180.0)))) }
+    sum.to_f64()
+}
+
+fn exactly(x: f64) -> rational.Rational { rational.Rational.from_f64(x) ?? rational.Rational.zero() }
+
+// ---- the same curve ----
+
+/// What curves have in common that can be laid onto each other: moved, turned by steps of 15 degrees, or turned over. Two curves
+/// are the same exactly when their forms are equal.
+@derive(Eq, Hash)
+pub struct Form { text: str }
+
+/// A way to lay a curve down: turned over first, if at all, and then round.
+@derive(Copy)
+struct Way { over: bool, turn: i64 }
+
+fn Way.heading(w: Way, h: i64) -> i64 { duplo.floor_rem(if w.over { w.turn - h } else { w.turn + h }, duplo.HEADINGS) }
+
+/// Where the 15 degrees of a bend that begin at `i` times 15 degrees come to lie.
+fn Way.step(w: Way, i: i64) -> i64 { w.heading(if w.over { i + 1 } else { i }) }
+
+fn Way.place(w: Way, x: duplo.Alg, y: duplo.Alg, z: duplo.Alg, heading: i64) -> Vec<rational.Rational> {
+    let (px, py) = duplo.turned(x, if w.over { y.neg() } else { y.clone() }, w.heading(heading))
+    [px.a, px.b, px.c, px.d, py.a, py.b, py.c, py.d, z.a.clone(), z.b.clone(), z.c.clone(), z.d.clone()]
+}
+
+/// Of all ways to lay the curve down the one whose numbers come first stands for it. Only ways with the same headings in the
+/// first place need their numbers compared.
+pub fn Curve.form(c: Curve) -> Form {
+    let ways: Vec<Way> = []
+    let least: Vec<u64> = []
+    for over in [false, true] {
+        for turn in 0..duplo.HEADINGS {
+            let w = Way { over, turn }
+            let headings = c.headings(w)
+            if ways.len() > 0 && headings > least { continue }
+            if ways.len() == 0 || headings < least {
+                ways.clear()
+                least = headings
+            }
+            ways.push(w)
+        }
+    }
+    let best = c.laid(ways[0])
+    for i in 1..ways.len() {
+        let other = c.laid(ways[i])
+        if other < best { best = other }
+    }
+    // As text, for that takes a tenth of the room: a search keeps the forms of all it has found.
+    let out = std.bytes.Bytes.new()
+    for part in best {
+        for q in part { out.push_str("$q ") }
+        out.push_byte('\n')
+    }
+    Form { text: duplo.text_of(out) }
+}
+
+/// How many runs and bends there are for each heading.
+fn Curve.headings(c: Curve, w: Way) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(24, 0)
+    for r in c.runs { out[(w.heading(r.axis.heading) % 12).to_u64()] += 1 }
+    for b in c.bends { for i in 0..duplo.HEADINGS { if b.steps >> i.to_u32() & 1 == 1 { out[w.step(i).to_u64()] += 1u64 << 32 } } }
+    out
+}
+
+/// The ends of all runs and the centres and steps of all bends, in order, as seen from the first of all these points.
+fn Curve.laid(c: Curve, w: Way) -> Vec<Vec<rational.Rational>> {
+    let points: Vec<Vec<rational.Rational>> = []
+    for r in c.runs { for t in [r.from.clone(), r.to.clone()] { points.push(w.place(t, r.axis.left, r.axis.height.add(r.axis.grade.mul(t)), r.axis.heading)) } }
+    for b in c.bends { points.push(w.place(b.ring.x, b.ring.y, b.ring.z, 0)) }
+    if points.len() == 0 { return [] }
+    let first: u64 = 0
+    for i in 1..points.len() { if points[i] < points[first] { first = i } }
+    let origin = points[first].clone()
+    for p in mut points { for i in 0..12u64 { p[i] = p[i].sub(origin[i]) } }
+    let out: Vec<Vec<rational.Rational>> = []
+    for i in 0..c.runs.len() {
+        let ends = points.slice(2 * i, 2 * i + 2)
+        ends.sort()
+        let part = ends[0].clone()
+        part.append_cloned(ends[1])
+        out.push(part)
+    }
+    for i in 0..c.bends.len() {
+        let bend = c.bends[i]
+        let steps: i64 = 0
+        for k in 0..duplo.HEADINGS { if bend.steps >> k.to_u32() & 1 == 1 { steps |= 1i64 << w.step(k) } }
+        let part = points[2 * c.runs.len() + i].clone()
+        for q in [bend.ring.radius.a.clone(), bend.ring.radius.b.clone(), bend.ring.radius.c.clone(), bend.ring.radius.d.clone(), rational.Rational.from_i64(steps)] { part.push(q.clone()) }
+        out.push(part)
+    }
+    out.sort()
+    out
+}

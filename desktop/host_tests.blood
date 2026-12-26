@@ -1,0 +1,482 @@
+/// The server on a network in memory, with a clock that jumps to whatever comes next: all time limits, to the nanosecond.
+namespace duplotrain.host
+
+const MS: u64 = 1_000_000
+
+/// The services of a server, without a network, a clock or chance.
+bundle Quiet = { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Random.Fixed }
+
+fn dial(h: Host) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(h.port), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+fn say(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.send(fd, std.bytes.of_str(text))? }
+
+/// Everything that has come to a client, "|" for the end.
+fn heard(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    while true {
+        let count = try { std.sys.Net.recv_upto(fd, mut got, 65536)? } catch { std.sys.IoError { kind, .. } => {
+            if !(kind is .WouldBlock) { got.push_str("lost") }
+            break
+        } }
+        if count == 0 {
+            got.push_byte('|')
+            break
+        }
+    }
+    duplo.text_of(got)
+}
+
+/// Lets the server work for a time.
+fn run(mut h: Host, time: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let end = std.sys.Clock.now() + time
+    while std.sys.Clock.now() < end { h.turn(end - std.sys.Clock.now())? }
+    h.turn(0)?
+}
+
+fn post(h: Host, path: str, more: str, length: u64) -> str { "POST $path HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\nContent-Type: application/json\r\n${more}Content-Length: $length\r\n\r\n" }
+
+const KEEP: str = "Connection: keep-alive\r\n"
+const FOREIGN: str = "Origin: https://foreign.invalid\r\n"
+
+/// Asks the editor over a connection of its own.
+fn ask(mut h: Host, path: str, body: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let c = dial(h)?
+    defer std.sys.Net.close_quiet(move c)
+    say(c, "${post(h, path, "", body.len())}$body")?
+    h.turn(0)?
+    h.turn(0)?
+    heard(c)
+}
+
+/// The status of the only answer, and whether the end followed. Empty if nothing came.
+fn told(text: str) -> str { if text.len() < 12 { text.clone() } else { "${text[9..12]}${if text.ends_with("|") { "|" } else { "" }}" } }
+
+test "bytes that trickle in cannot draw out a refusal" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, post(h, "/api/clear", FOREIGN, 100))?
+        h.turn(0)?
+        h.turn(0)?
+        for _ in 0..2 {
+            run(mut h, 100 * MS)?
+            say(c, "x")?
+        }
+        run(mut h, 50 * MS - 1)?
+        assert heard(c) == ""
+        run(mut h, 1)?
+        assert told(heard(c)) == "403|"
+    }
+}
+
+test "a refused body is waited for no longer than it takes to come, and only what is missing of it" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, "${post(h, "/api/clear", FOREIGN, 3)}ab")?
+        run(mut h, 100 * MS)?
+        assert heard(c) == ""
+        say(c, "c")?
+        h.turn(0)?
+        assert told(heard(c)) == "403|"
+        // One that was read whole and then refused is not waited for again.
+        let d = dial(h)?
+        defer std.sys.Net.close_quiet(move d)
+        say(d, "${post(h, "/api/clear", "", 1)}x")?
+        h.turn(0)?
+        h.turn(0)?
+        assert told(heard(d)) == "409|"
+    }
+}
+
+test "what cannot be read is refused at once, whatever body the request before it had" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, "${post(h, "/api/state", KEEP, 2)}{}")?
+        h.turn(0)?
+        h.turn(0)?
+        assert told(heard(c)) == "200"
+        say(c, "nonsense\r\n\r\n")?
+        h.turn(0)?
+        assert told(heard(c)) == "400|"
+    }
+}
+
+test "of a refused body no more than 64 KB is taken in" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, post(h, "/api/clear", FOREIGN, 100000))?
+        h.turn(0)?
+        h.turn(0)?
+        let piece = "x".repeat(65535)
+        say(c, piece)?
+        run(mut h, 100 * MS)?
+        assert heard(c) == ""
+        say(c, "x")?
+        h.turn(0)?
+        assert told(heard(c)) == "403|"
+    }
+}
+
+test "a body has ten seconds in all, however often some of it comes" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, post(h, "/api/clear", "", 100))?
+        h.turn(0)?
+        h.turn(0)?
+        for _ in 0..9 {
+            run(mut h, SECOND)?
+            say(c, "x")?
+        }
+        run(mut h, SECOND - 1)?
+        assert heard(c) == ""
+        run(mut h, 1)?
+        let answer = heard(c)
+        assert told(answer) == "408|" && answer.contains("{\"error\":\"request body timed out\"}")
+    }
+}
+
+test "a head has ten seconds in all, and none is answered that does not end" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        h.turn(0)?
+        run(mut h, 5 * SECOND)?
+        say(c, "GET / HTTP/1.1\r\n")?
+        h.turn(0)?
+        for _ in 0..9 {
+            run(mut h, SECOND)?
+            say(c, "X: y\r\n")?
+        }
+        run(mut h, SECOND - 1)?
+        assert heard(c) == ""
+        run(mut h, 1)?
+        assert heard(c) == "|"
+    }
+}
+
+test "a kept connection has ten seconds for its next request, each time anew" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        h.turn(0)?
+        for _ in 0..3 {
+            run(mut h, 10 * SECOND - 1)?
+            say(c, "${post(h, "/api/state", KEEP, 2)}{}")?
+            h.turn(0)?
+            assert told(heard(c)) == "200"
+        }
+        run(mut h, 10 * SECOND - 1)?
+        assert heard(c) == ""
+        run(mut h, 1)?
+        assert heard(c) == "|"
+    }
+}
+
+test "after the last answer the client has half a second to close, or 64 KB to send" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        for much in [false, true] {
+            let c = dial(h)?
+            defer std.sys.Net.close_quiet(move c)
+            say(c, "GET / HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\n\r\n")?
+            h.turn(0)?
+            h.turn(0)?
+            assert told(heard(c)) == "200|"
+            assert std.sim.NetCtrl.open_socket_count() == 3
+            if much {
+                let piece = "x".repeat(65535)
+                say(c, piece)?
+                run(mut h, 100 * MS)?
+                assert std.sim.NetCtrl.open_socket_count() == 3
+                say(c, "x")?
+                h.turn(0)?
+            } else {
+                for _ in 0..4 {
+                    run(mut h, 100 * MS)?
+                    say(c, "x")?
+                }
+                run(mut h, 100 * MS - 1)?
+                assert std.sim.NetCtrl.open_socket_count() == 3
+                run(mut h, 1)?
+            }
+            assert std.sim.NetCtrl.open_socket_count() == 2
+        }
+    }
+}
+
+test "who asks much at once has one answer in each turn, and the others have theirs" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        let d = dial(h)?
+        defer std.sys.Net.close_quiet(move d)
+        h.turn(0)?
+        let once = "${post(h, "/api/state", KEEP, 2)}{}"
+        say(c, "${once.repeat(5)}POST /api")?
+        for _ in 0..5 {
+            say(d, once)?
+            h.turn(SECOND)?
+            assert told(heard(c)) == "200" && told(heard(d)) == "200"
+        }
+        // The rest of a sixth has its ten seconds from then on.
+        run(mut h, 10 * SECOND - 1)?
+        assert heard(c) == ""
+        run(mut h, 1)?
+        assert heard(c) == "|"
+    }
+}
+
+test "of requests that come faster than they are answered only a piece at a time is read" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        let once = "${post(h, "/api/state", KEEP, 2)}{}"
+        say(c, once.repeat(1000))?
+        h.turn(0)?
+        for _ in 0..9 {
+            h.turn(0)?
+            assert h.callers[0].reader.input.len() < PIECE
+        }
+    }
+}
+
+/// Clients that stop reading: nothing can be sent to them.
+layer Stuck: std.sys.Net needs { std.sys.Net } {
+    fn send_from(_fd: std.os.Fd, _tx: std.bytes.Bytes, _from: u64) -> u64 fails { std.sys.IoError } { fail std.sys.io(.WouldBlock, "") }
+    ..
+}
+
+test "an answer that a client does not take is not followed by another" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        let body = "{\"piece\":\"straight\",\"entry\":0,\"at\":null,\"revision\":0}"
+        say(c, "${post(h, "/api/attach", KEEP, body.len())}$body")?
+        provide { Stuck } {
+            h.turn(0)?
+            let begun = std.sys.Clock.now()
+            h.turn(0)?
+            assert h.session.revision == 1  // done, whether the client hears of it or not
+            // The poller reports this client in every turn, and still the server rests in between.
+            for _ in 0..9 { h.turn(SECOND)? }
+            assert std.sys.Clock.now() - begun == 10 * MS
+            std.sim.ClockCtrl.advance(9990 * MS - 1)
+            h.turn(0)?
+            assert heard(c) == ""
+            h.turn(0)?
+            assert heard(c) == "|"
+        }
+    }
+}
+
+/// A computer that sleeps for an hour while the server waits. When it wakes, the poller's time is over, and it does not tell
+/// what came just before.
+layer Asleep: std.sys.Poll needs { std.sys.Poll, std.sim.ClockCtrl } {
+    fn wait(mut _p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, _most: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        std.sim.ClockCtrl.advance(3600 * SECOND)
+        0
+    }
+    ..
+}
+
+test "what has come is answered, however long the computer slept or the server was busy with others" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let whole = "${post(h, "/api/state", KEEP, 2)}{}"
+        for cut in [0u64, 10, whole.len() - 2, whole.len() - 1] {
+            let c = dial(h)?
+            defer std.sys.Net.close_quiet(move c)
+            say(c, whole[0..cut])?
+            h.turn(0)?
+            h.turn(0)?
+            say(c, whole[cut..])?
+            provide { Asleep } { h.turn(0)? }
+            assert told(heard(c)) == "200"
+            // What is not whole by then is given up.
+            say(c, whole[0..cut])?
+            h.turn(0)?
+            provide { Asleep } { h.turn(0)? }
+            assert told(heard(c)) == if cut < whole.len() - 2 { "|" } else { "408|" }
+        }
+    }
+}
+
+test "a search is over when nobody has asked for it for 20 minutes" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        assert told(ask(mut h, "/api/attach", "{\"piece\":\"curve\",\"entry\":0,\"at\":null,\"revision\":0}")?) == "200|"
+        let begun = ask(mut h, "/api/search/start", "{\"revision\":1}")?
+        let from = begun.find("\"job_id\":\"")? + 10
+        let tick = "{\"revision\":1,\"job_id\":\"${begun[from..from + 32]}\"}"
+        run(mut h, 1200 * SECOND)?
+        assert told(ask(mut h, "/api/search/tick", tick)?) == "200|"
+        run(mut h, 1200 * SECOND + MS)?
+        assert ask(mut h, "/api/search/tick", tick)?.contains("{\"error\":\"Search expired after 20 minutes of inactivity; start again\"}")
+    }
+}
+
+test "callers wait for a server that does not get to run, as many as two browsers bring and more" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let callers: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+        defer callers.drain_with { move c => std.sys.Net.close_quiet(move c) }
+        for _ in 0..BACKLOG {
+            callers.push_linear(dial(h)?)
+            say(callers[callers.len_linear() - 1], "GET /editor.css HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\n\r\n")?
+        }
+        h.turn(0)?
+        h.turn(0)?
+        let answered: u64 = 0
+        for c in callers.view_linear() { if told(heard(c)) == "200|" { answered += 1 } }
+        assert answered == 64
+    }
+}
+
+/// Many clients that leave without a word, in the middle of a head or a body, or with an answer on its way.
+fn come_and_go() -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sim.NetCtrl } fails { std.sys.IoError, std.os.Errno } {
+    let h = Host.open(0)?
+    defer Host.close(move h)
+    for i in 0u64..300 {
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        let words = ["", "GET / HT", "${post(h, "/api/clear", "", 100)}x", "${post(h, "/api/state", KEEP, 2)}{}", "GET / HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\n\r\n", post(h, "/api/clear", FOREIGN, 100)]
+        say(c, words[i % 6])?
+        if i % 4 > 0 { h.turn(0)? }
+        if i % 4 > 1 { h.turn(0)? }
+    }
+    run(mut h, SECOND)?
+    h.callers.len_linear() == 0 && std.sim.NetCtrl.open_socket_count() == 1
+}
+
+test "clients that come and go leave nothing behind, however they go" {
+    provide { Quiet } {
+        assert come_and_go()?
+        assert std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+/// A network that takes and gives little at a time, late, and sometimes says that nothing goes.
+const SLOW: std.sim.NetFaults = std.sim.NetFaults { short_io: true, eagain_one_in: 3, max_jitter_ns: 10 * MS }
+
+/// An answer without its head, in which the time stands.
+fn body_of(answer: str) -> str { answer[answer.find("\r\n\r\n") ?? answer.len()..] }
+
+test "requests that come in bits and answers that leave in bits are whole in the end" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        for (request, wanted) in [("GET /editor.js HTTP/1.1\r\nHost: localhost:${h.port}\r\n\r\n", "200|"), ("${post(h, "/api/state", KEEP, 2)}{}", "200"), ("${post(h, "/api/state", FOREIGN, 2)}{}", "403|")] {
+            let first = ""
+            for seed in 0u64..10 {
+                let c = dial(h)?
+                defer std.sys.Net.close_quiet(move c)
+                say(c, request)?
+                std.sim.TapeCtrl.seed(seed)
+                std.sim.NetCtrl.set_faults(if seed == 0 { std.sim.NetFaults.none() } else { SLOW })
+                run(mut h, 5 * SECOND)?
+                std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+                run(mut h, SECOND)?
+                let answer = heard(c)
+                assert told(answer) == wanted
+                if seed == 0 { first = body_of(answer).clone() }
+                assert body_of(answer) == first
+            }
+        }
+    }
+}
+
+/// Clients that do anything at any time, over a network that also loses connections. Whether nothing of them is left in the end.
+fn storm(seed: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sim.NetCtrl, std.sim.TapeCtrl } fails { std.sys.IoError, std.os.Errno } {
+    let h = Host.open(0)?
+    defer Host.close(move h)
+    let texts = ["${post(h, "/api/state", KEEP, 2)}{}", "${post(h, "/api/undo", FOREIGN, 5000)}x", "GET /editor.css HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\n\r\n", "GET / HTTP/9\r\n\r\n", post(h, "/api/nowhere", "Expect: 100-continue\r\n", 9)]
+    std.sim.TapeCtrl.seed(seed)
+    std.sim.NetCtrl.set_faults(std.sim.NetFaults { reset_one_in: 50, max_jitter_ns: SECOND, ..SLOW })
+    let clients: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
+    defer clients.drain_with { move c => std.sys.Net.close_quiet(move c) }
+    for _ in 0..200 {
+        let count = clients.len_linear()
+        let deed = if count == 0 { 0 } else { std.sim.TapeCtrl.pick(8) }
+        if deed < 2 { clients.push_linear(dial(h)?) } else {
+            let who = std.sim.TapeCtrl.pick(count)
+            let text = texts[std.sim.TapeCtrl.pick(texts.len())].clone()
+            if deed < 5 {
+                let cut = if deed == 2 { std.sim.TapeCtrl.pick(text.len()) } else { text.len() }
+                let _ = try { say(clients[who], text[0..cut])? }
+            } else if deed == 5 { let _ = try { std.sys.Net.shutdown_write(clients[who])? } } else if deed == 6 { let _ = heard(clients[who]) } else {
+                if (try clients.swap_remove(who)) is .Ok(c) { std.sys.Net.close_quiet(move c) }
+            }
+        }
+        h.turn(std.sim.TapeCtrl.pick(4) * SECOND)?
+    }
+    std.sim.NetCtrl.set_faults(std.sim.NetFaults.none())
+    let left = clients.len_linear()
+    run(mut h, 30 * SECOND)?
+    h.callers.len_linear() == 0 && std.sim.NetCtrl.open_socket_count() == 1 + left && told(ask(mut h, "/api/state", "{}")?) == "200|"
+}
+
+test "whatever clients do and the network does, the server goes on" { provide { Quiet } { for seed in 0u64..100 { assert storm(seed)? } } }
+
+/// A system that has no descriptor left for another connection.
+layer Full: std.sys.Net needs { std.sys.Net } {
+    fn accept_nonblocking(_listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io_of(std.os.EMFILE, "") }
+    ..
+}
+
+test "when no more connections can be opened, those that are open go on, and the server rests between its tries" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        h.turn(0)?
+        let d = dial(h)?
+        defer std.sys.Net.close_quiet(move d)
+        provide { Full } {
+            let begun = std.sys.Clock.now()
+            for _ in 0..5 { h.turn(SECOND)? }
+            assert std.sys.Clock.now() - begun == 50 * MS
+            say(c, "${post(h, "/api/state", KEEP, 2)}{}")?
+            h.turn(0)?
+            assert told(heard(c)) == "200"
+        }
+        say(d, "${post(h, "/api/state", KEEP, 2)}{}")?
+        h.turn(0)?
+        h.turn(0)?
+        assert told(heard(d)) == "200"
+    }
+}

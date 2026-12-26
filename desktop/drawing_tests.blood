@@ -1,0 +1,338 @@
+/// What is drawn of a layout: the parts of its track with the heights that order them, joints, stones and labels.
+namespace duplotrain
+
+// ---- layouts to draw ----
+
+/// Pieces nose to tail, each entered by its first port of the pair and left by the second one, like a train's way through them.
+fn chain(all: duplo.Pieces, steps: Vec<(u64, u64, u64)>) -> duplo.Layout fails { duplo.Refused } {
+    let l = duplo.Layout.empty(all)
+    for i in 0..steps.len() {
+        let (kind, entry, _) = steps[i]
+        if i == 0 { let _ = l.put(kind, all.list[kind].frame(entry)) } else {
+            let _ = l.attach(all, kind, entry, duplo.End { piece: i - 1, port: steps[i - 1].2 })?
+        }
+    }
+    l
+}
+
+/// The pieces of the box and those of a catalogue file.
+fn own_pieces(text: str) -> duplo.Pieces fails { duplo.Refused } {
+    let c = duplo.Catalogue.new()
+    c.add("own.json", duplo.Json.read(text)?)?
+    c.pieces()?
+}
+
+/// A place in millimetres, but for the height, which counts in twentieths of one. The heading counts steps of 15 degrees.
+fn place(x: i64, y: i64, z: i64, heading: i64) -> duplo.Pose {
+    duplo.Pose.of(duplo.Place { x: duplo.Alg.whole(x), y: duplo.Alg.whole(y), z: duplo.Alg.fraction(duplo.part(z, 20)), heading })
+}
+
+/// Pieces that lie on their own. `backwards` puts the last one first, which must not change what is seen.
+fn lying(all: duplo.Pieces, pieces: Vec<(u64, duplo.Pose)>, backwards: bool) -> duplo.Layout {
+    let l = duplo.Layout.empty(all)
+    for i in 0..pieces.len() {
+        let p = pieces[if backwards { pieces.len() - 1 - i } else { i }]
+        let _ = l.put(p.0, p.1.clone())
+    }
+    l
+}
+
+fn routes_of(all: duplo.Pieces, kind: u64) -> Vec<Vec<duplo.Point>> { routes_from_floor(all, lying(all, [(kind, place(0, 0, 0, 0))], false))[0].clone() }
+
+/// The texts of a picture but its title, in the order of the alphabet.
+fn labels_of(p: Picture) -> str {
+    let out: Vec<str> = []
+    for m in p.marks { if m is .Words { text, .. } { out.push(text.clone()) } }
+    let _ = out.try_pop()
+    out.sort()
+    std.text.join(out, " ")
+}
+
+fn title_of(p: Picture) -> str { if p.marks[p.marks.len() - 1] is .Words { text, .. } { text.clone() } else { "" } }
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
+
+// ---- colours ----
+
+test "heights have their colours, and mix them in between" {
+    assert elevation_colour(0.0) == 0xb9bec4 && elevation_colour(-3.0) == 0xb9bec4
+    assert elevation_colour(76.8) == 0xd6a44c && elevation_colour(460.8) == 0xe1e6ee && elevation_colour(2000.0) == 0xe1e6ee
+    assert elevation_colour(38.4) == 0xc7b188  // half way: 199.5, 177 and 136
+}
+
+// ---- parts of a piece ----
+
+test "climbing track is cut between its sleepers, and flat track stays whole" {
+    let all = duplo.Pieces.new()
+    let straight = track_chunks(routes_of(all, duplo.STRAIGHT), 32.0, 0.0, [])
+    assert straight.len() == 1 && straight[0].edges.is_none() && straight[0].decks.len() == 1 && straight[0].sleepers.len() == 4
+    let ramp = track_chunks(routes_of(all, duplo.RAMP), 32.0, 0.0, [])
+    // One part for each sleeper. Only the ends of the route have lines across.
+    assert ramp.len() == 10 && ramp.all { c => c.sleepers.len() == 1 }
+    let lines = [if c.edges is .Some(e) { e.len() } else { 0 } for c in ramp]
+    assert lines == [3u64, 2, 2, 2, 2, 2, 2, 2, 2, 3]
+    let tints: Vec<f64> = []
+    for i in 0..10u64 {
+        assert !ramp[i].band.late && ramp[i].band.height > 0.0 && ramp[i].band.height < 57.6
+        if i > 0 { assert ramp[i].band.height > ramp[i - 1].band.height }
+        for deck in ramp[i].decks { tints.push(deck.0) }
+        // The sleeper lies well clear of the cuts, where the next deck begins.
+        let at = (ramp[i].sleepers[0][0].x + ramp[i].sleepers[0][1].x) / 2.0
+        for deck in ramp[i].decks {
+            for d in deck.1 {
+                assert i == 0 || d.x > ramp[i].decks[0].1[0].x - 0.001
+                if i > 0 { assert at - ramp[i].decks[0].1[0].x >= 10.0 }
+            }
+        }
+        if i < 9 { assert ramp[i + 1].decks[0].1[0].x - at >= 10.0 }
+    }
+    // The colour changes about every 18 mm, more often than the track is cut.
+    assert tints.len() >= 18
+    for i in 1..tints.len() { assert tints[i] > tints[i - 1] }
+}
+
+test "a road plate is drawn to its full length, and its rails end where the track does" {
+    let all = duplo.Pieces.new()
+    let plate = track_chunks(routes_of(all, duplo.LEVEL_CROSSING), 80.0, 16.0, [])
+    assert plate.len() == 1 && plate[0].decks.len() == 1
+    let deck = plate[0].decks[0].1
+    let corners: Vec<(f64, f64)> = [(-16.0, 80.0), (-16.0, -80.0), (144.0, 80.0), (144.0, -80.0)]
+    for (x, y) in corners { assert deck.any { d => near(d.x, x) && near(d.y, y) } }
+    assert deck.all { d => d.x > -16.001 && d.x < 144.001 && d.y > -80.001 && d.y < 80.001 }
+    for rail in plate[0].rails { assert near(rail[0].x, 0.0) && near(rail[rail.len() - 1].x, 128.0) }
+    // One line goes round the whole plate, and none lies across it where its track ends.
+    let edges = plate[0].edges.clone().get()?
+    assert edges.len() == 1 && edges[0].len() == deck.len() + 1
+    assert near(edges[0][0].x, edges[0][deck.len()].x) && near(edges[0][0].y, edges[0][deck.len()].y)
+    let straight = track_chunks(routes_of(all, duplo.STRAIGHT), 32.0, 0.0, [])
+    assert straight[0].decks[0].1.all { d => d.x > -0.001 && d.x < 128.001 }
+}
+
+/// The heights of the parts, and a star at those that are painted after the others of that height.
+fn bands(routes: Vec<Vec<duplo.Point>>, overhang: f64, rims: Vec<Rim>) -> str { std.text.join(["${duplo.rounded(c.band.height, 2)}${if c.band.late { "*" } else { "" }}" for c in track_chunks(routes, 32.0, overhang, rims)], " ") }
+
+fn rim(x: f64, y: f64, z: f64, reach: f64) -> Rim { Rim { at: duplo.Point { x, y, z }, reach } }
+
+test "track that ends on a plate's rim is of the plate's height and painted after it" {
+    let all = duplo.Pieces.new()
+    let straight = routes_of(all, duplo.STRAIGHT)
+    assert bands(straight, 0.0, []) == "0.0"
+    // The end of a plate where the track ends, a joint's play off, or as far away as its rim reaches.
+    for r in [rim(128.0, 0.0, 0.0, 16.0), rim(131.0, 2.0, 0.0, 16.0), rim(0.0, 16.0, 0.0, 16.0)] { assert bands(straight, 0.0, [r]) == "0.0*" }
+    // The band is of the plate's own height: track that ends a hair lower is painted after it, too.
+    assert bands(straight, 0.0, [rim(128.0, 0.0, 0.04, 16.0)]) == "0.04*"
+    // Between two plates of nearly the same height, after the higher one.
+    let pairs = [
+        (rim(128.0, 0.0, -0.04, 16.0), rim(0.0, 0.0, 0.0, 16.0)), (rim(0.0, 0.0, -0.04, 16.0), rim(128.0, 0.0, 0.0, 16.0))
+        (rim(128.0, 0.0, -0.04, 16.0), rim(130.0, 0.0, 0.0, 16.0))
+    ]
+    for (low, level) in pairs { assert bands(straight, 0.0, [low, level]) == "0.0*" && bands(straight, 0.0, [level, low]) == "0.0*" }
+    // Out of its reach, at another height, or a plate that the track only crosses.
+    for r in [rim(144.5, 0.0, 0.0, 16.0), rim(128.0, 0.0, 0.1, 16.0), rim(128.0, 0.0, 5.6, 16.0), rim(64.0, 0.0, 0.0, 16.0)] { assert bands(straight, 0.0, [r]) == "0.0" }
+}
+
+test "of a climb only the part at the plate lies on its rim" {
+    let all = duplo.Pieces.new()
+    let ramp = routes_of(all, duplo.RAMP)
+    let own = [c.band for c in track_chunks(ramp, 32.0, 0.0, [])]
+    // The rim, how many parts lie on it from the foot and from the top, and their height. A rim takes a second part once it reaches that far, 29.6 mm.
+    let cases: Vec<(Rim, u64, u64, f64)> = [
+        (rim(320.0, 0.0, 57.6, 16.0), 0, 1, 57.6), (rim(320.0, 0.0, 57.56, 16.0), 0, 1, 57.56), (rim(0.0, 0.0, 0.0, 16.0), 1, 0, 0.0)
+        (rim(0.0, 0.0, 0.04, 16.0), 1, 0, 0.04), (rim(0.0, 0.0, 0.0, 29.0), 1, 0, 0.0), (rim(0.0, 0.0, 0.0, 30.0), 2, 0, 0.0)
+        (rim(320.0, 0.0, 57.6, 29.0), 0, 1, 57.6), (rim(320.0, 0.0, 57.6, 30.0), 0, 2, 57.6)
+    ]
+    for (r, foot, top, height) in cases {
+        let now = [c.band for c in track_chunks(ramp, 32.0, 0.0, [r])]
+        assert now.len() == own.len()
+        for i in 0..now.len() {
+            let on_rim = i < foot || i >= now.len() - top
+            assert now[i].late == on_rim && now[i].height == if on_rim { height } else { own[i].height }
+        }
+    }
+    // Of two plates of one height the one that reaches farther counts, whichever was laid first.
+    let near_one = rim(0.0, 0.0, 0.0, 16.0)
+    let far_one = rim(0.0, 0.0, 0.0, 30.0)
+    let pairs: Vec<Vec<Rim>> = [[near_one, far_one], [far_one, near_one]]
+    for both in pairs { assert bands(ramp, 0.0, both) == bands(ramp, 0.0, [far_one]) }
+}
+
+test "a flat piece lies on a rim as a whole, and a plate lies on none" {
+    let all = duplo.Pieces.new()
+    let switch = routes_of(all, duplo.SWITCH)
+    let ramp = routes_of(all, duplo.RAMP)
+    let straight = routes_of(all, duplo.STRAIGHT)
+    for branch in switch {
+        let end = branch[branch.len() - 1]
+        assert bands(switch, 0.0, [Rim { at: end, reach: 16.0 }]) == "0.0* 0.0*"
+        assert bands(switch, 0.0, [Rim { at: duplo.Point { z: 5.6, ..end }, reach: 16.0 }]) == "0.0 0.0"
+    }
+    // A climb beside a flat route keeps its own heights.
+    assert bands([straight[0].clone(), ramp[0].clone()], 0.0, [rim(128.0, 0.0, 0.0, 16.0)]) == "0.0* ${bands(ramp, 0.0, [])}"
+    assert bands([ramp[0].clone(), straight[0].clone()], 0.0, [rim(320.0, 0.0, 57.6, 16.0)]).ends_with(" 57.6* 0.0")
+    let plate = routes_of(all, duplo.LEVEL_CROSSING)
+    assert bands(plate, 16.0, [rim(0.0, 0.0, 0.0, 16.0), rim(128.0, 0.0, 0.0, 16.0)]) == "0.0"
+    assert bands(ramp, 16.0, [rim(320.0, 0.0, 57.6, 16.0)]) == bands(ramp, 0.0, [])
+}
+
+// ---- the whole list ----
+
+test "flat track is one shape with its edge for every route, then all sleepers, then all rails" {
+    let kit = duplo.Kit.new()
+    let steps: Vec<(u64, u64, u64)> = [(duplo.CURVE, 0, 1), (duplo.STRAIGHT, 0, 1), (duplo.SWITCH, 0, 1), (duplo.CURVE, 0, 1)]
+    let p = draw_layout(kit, chain(kit.all, steps)?, .None)?
+    let order = ""
+    for m in p.marks {
+        match m {
+            .Shape { edge, .. } => { order.push(if edge.width == 0.8 && edge.sharp { "d" } else { "?" }) }
+            .Line { pen, .. } => { order.push(if pen.width == 2.2 { "s" } else if pen.width == 1.6 { "r" } else { "?" }) }
+            .Disc { .. } => { order.push("o") }
+            .Arrow { .. } => { order.push(">") }
+            _ => { order.push(".") }
+        }
+    }
+    // Five routes, a switch has two of them. Ports in the order of the pieces: the free ones have an arrow.
+    assert order == "dddddssssssssssssssssssssrrrrrrrrrro>oooooo>oo>."
+}
+
+test "heights count from the lowest track, and labels stand clear of stones" {
+    let kit = duplo.Kit.new()
+    // Down from a crest the heights of the way itself are below zero. Up to a crest, the straight there stands on bricks.
+    let down = chain(kit.all, [(duplo.SPAN, 1, 0), (duplo.RAMP, 1, 0), (duplo.STRAIGHT, 0, 1)])?
+    let up = chain(kit.all, [(duplo.RAMP, 0, 1), (duplo.SPAN, 0, 1), (duplo.STRAIGHT, 0, 1)])?
+    assert labels_of(draw_layout(kit, down, .None)?) == "+29mm +67mm" && labels_of(draw_layout(kit, up, .None)?) == "+29mm +67mm +77mm"
+    let before = draw_layout(kit, up, .None)?
+    up.stones.push(duplo.Clip { piece: 2, stone: duplo.DIRECTION_STONE, port: .None })
+    let after = draw_layout(kit, up, .None)?
+    let heights: Vec<f64> = []
+    for p in [before, after] { for m in p.marks { if m is .Words { at, text, .. } { if text != title_of(p) { heights.push(at.y) } } } }
+    assert heights.len() == 6 && near(heights[0], heights[3]) && near(heights[1], heights[4]) && near(heights[2] - 12.0, heights[5])
+}
+
+test "track on slight slopes has a label once it stands a brick high" {
+    let kit = duplo.Kit.new()
+    // A slope rises 5.6 mm. Track less than a brick (19.2 mm) up rests on its joints; four slopes up it stands on bricks.
+    let expected: Vec<(u64, str)> = [(1, ""), (3, ""), (4, "+22mm")]
+    for (slopes, text) in expected {
+        let steps: Vec<(u64, u64, u64)> = [(duplo.SLOPE, 0, 1) for _ in 0..slopes]
+        steps.push((duplo.STRAIGHT, 0, 1))
+        assert labels_of(draw_layout(kit, chain(kit.all, steps)?, .None)?) == text
+    }
+}
+
+test "track has a label from a whole brick up" {
+    let kit = duplo.Kit.new()
+    // One brick is 19.2 mm, 384 twentieths.
+    let rises: Vec<(i64, str)> = [(384, "+19mm"), (382, "")]
+    for (rise, text) in rises {
+        let l = lying(kit.all, [(duplo.STRAIGHT, place(0, 0, 0, 0)), (duplo.STRAIGHT, place(0, 200, rise, 0))], false)
+        assert labels_of(draw_layout(kit, l, .None)?) == text
+    }
+}
+
+test "a bridge piece has a label from more than 1 mm up" {
+    // Ramps from a catalogue that are 1.0 and 1.1 mm high in their middle, each alone on the floor.
+    let all = own_pieces("[{\"id\": \"low\", \"category\": \"bridge\", \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 120, \"rise\": 2}]}]}, {\"id\": \"high\", \"category\": \"bridge\", \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 120, \"rise\": 2.2}]}]}]")?
+    let low = all.find("low") ?? 0
+    let high = all.find("high") ?? 0
+    let kit = duplo.Kit.of(move all, [low, high])
+    assert labels_of(draw_layout(kit, lying(kit.all, [(low, place(0, 0, 0, 0))], false), .None)?) == ""
+    assert labels_of(draw_layout(kit, lying(kit.all, [(high, place(0, 0, 0, 0))], false), .None)?) == "+1mm"
+}
+
+test "a stone lies where it is clipped on, and stones that share a place lie side by side" {
+    let all = duplo.Pieces.new()
+    // One stone by each port, on the track, and the three in the middle beside each other, whichever way the track runs.
+    let flat: Vec<(f64, f64)> = [(11.52, 0.0), (64.0, -30.0), (116.48, 0.0), (64.0, 0.0), (64.0, 30.0)]
+    for heading in [0i64, 6] {
+        let l = lying(all, [(duplo.STRAIGHT, place(0, 0, 0, heading))], false)
+        let clips: Vec<(u64, Option<u64>)> = [(0, .Some(0)), (1, .None), (4, .Some(1)), (3, .None), (2, .None)]
+        for (stone, port) in clips { l.stones.push(duplo.Clip { piece: 0, stone, port }) }
+        let marks = stone_marks(all, l)
+        assert marks.len() == 5 && marks.all { m => m is .Disc { .. } }
+        for i in 0..5u64 {
+            let (x, y) = flat[i]
+            if marks[i] is .Disc { middle, radius, edge, .. } {
+                assert radius == 5.5 && edge.colour == 0xffffff
+                if heading == 0 { assert near(middle.x, x) && near(middle.y, y) } else { assert near(middle.x, -y) && near(middle.y, x) }
+            }
+        }
+        if marks[1] is .Disc { fill, .. } { assert fill == 0x237841 }
+    }
+}
+
+test "a bumper gets a bar, an open end an arrow unless it would leave the field" {
+    let kit = duplo.Kit.new()
+    let bars = 0u64
+    let arrows = 0u64
+    for m in draw_layout(kit, chain(kit.all, [(duplo.CURVE, 0, 1), (duplo.CURVE, 0, 1), (duplo.CURVE, 0, 1), (duplo.BUFFER, 0, 1)])?, .None)?.marks {
+        if m is .Line { pen, points } { if pen.width == 4.0 { bars += 1; assert points.len() == 2 } }
+        if m is .Arrow { .. } { arrows += 1 }
+    }
+    assert bars == 1 && arrows == 1
+    // One straight fills its field from end to end, whether it lies level or upright.
+    for heading in [0i64, 6] { for m in draw_layout(kit, lying(kit.all, [(duplo.STRAIGHT, place(0, 0, 0, heading))], false), .None)?.marks { assert !(m is .Arrow { .. }) } }
+}
+
+test "the page has room for all texts, and a margin round them" {
+    let kit = duplo.Kit.new()
+    // A long line of raised track: its field is so low that the labels, which make way for stones, reach out of it. The title is wider than the field.
+    let l = lying(kit.all, [(duplo.STRAIGHT, place(128 * i, 0, if i == 0 { 0 } else { 2000 }, 0)) for i in 0..60i64], false)
+    l.stones.push(duplo.Clip { piece: 30, stone: duplo.STOP_STONE, port: .None })
+    let p = draw_layout(kit, l, .Some("wide ".repeat(30)))?
+    let around = p.field
+    for m in p.marks {
+        if m is .Words { at, text, size, .. } {
+            around.grow(at.x, at.y - TEXT_DOWN * size)
+            around.grow(at.x + text_width(text, size), at.y + TEXT_UP * size)
+        }
+    }
+    assert around.left < -10.0 && around.low < -5.0 && around.right > p.field.right + 10.0 && around.high > p.field.high + 10.0
+    assert near(p.page.left, around.left - 7.2) && near(p.page.low, around.low - 7.2) && near(p.page.right, around.right + 7.2) && near(p.page.high, around.high + 7.2)
+}
+
+test "track that is too short for floats gets a field all the same" {
+    // So far out all points of this route are one.
+    let all = own_pieces("[{\"id\": \"dot\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": \"1/1000000000000000000000\"}]}]}]")?
+    let dot = all.find("dot") ?? 0
+    let kit = duplo.Kit.of(move all, [dot])
+    let p = draw_layout(kit, lying(kit.all, [(dot, place(1000000, 333, 0, 0))], false), .None)?
+    assert near(p.field.right, 498.96) && near(p.field.high, 498.96) && png_file(p)?.len() > 1000
+    let ends = 0u64
+    for m in p.marks {
+        if m is .Disc { middle, .. } {
+            ends += 1
+            assert near(middle.x, 249.48) && near(middle.y, 249.48)
+        }
+    }
+    assert ends == 2
+}
+
+test "a layout with kilometres of track is refused, not begun" {
+    // A few such pieces in a file would take all the memory that there is.
+    let all = own_pieces("[{\"id\": \"mile\", \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 9999, \"rise\": 5}]}]}]")?
+    let mile = all.find("mile") ?? 0
+    let kit = duplo.Kit.of(move all, [mile])
+    let far = [(mile, place(0, 100 * i, 0, 0)) for i in 0..600i64]
+    let refused = try { draw_layout(kit, lying(kit.all, far, false), .None)?; "" } catch { duplo.Refused { text } => text }
+    assert refused == "the layout has too much track for a picture"
+}
+
+test "the title counts the pieces by name, or is the one that is given" {
+    let kit = duplo.Kit.new()
+    let steps: Vec<(u64, u64, u64)> = [(duplo.CURVE, 0, 1) for _ in 0..12]
+    let ring = chain(kit.all, steps)?
+    assert title_of(draw_layout(kit, ring, .None)?) == "12 curve  |  58 x 58 cm"
+    let _ = ring.put(duplo.SWITCH, place(1000, 0, 0, 0))
+    let _ = ring.put(duplo.BUFFER, place(1000, 200, 0, 0))
+    assert title_of(draw_layout(kit, ring, .None)?).starts_with("1 buffer, 12 curve, 1 switch  |  ")
+    assert title_of(draw_layout(kit, ring, .Some("$$plain$$"))?) == "$$plain$$"
+    assert title_of(draw_layout(kit, duplo.Layout.empty(kit.all), .None)?) == "  |  0 x 0 cm"
+}
+
+test "a title is plain text, whatever the pieces are called" {
+    let all = own_pieces("[{\"id\": \"arc$$\\\\frac$$\", \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 30}]}]}]")?
+    let arc = all.find("arc$$\\frac$$") ?? 0
+    let steps: Vec<(u64, u64, u64)> = [(arc, 0, 1) for _ in 0..12]
+    let ring = chain(all, steps)?
+    assert title_of(draw_layout(duplo.Kit.of(move all, [arc]), ring, .None)?) == "12 arc$$\\frac$$  |  55 x 55 cm"
+}

@@ -1,0 +1,14 @@
+/// How much room characters take on a screen. The answers are those of the library rich.
+namespace duplotrain
+
+test "a wide character takes two cells, and a blank stands for one that is cut through" {
+    let japan: Vec<u32> = [0x65e5, 0x672c, 0x8a9e]
+    assert cells(japan) == 6 && cells(['a', 0x65e5]) == 3
+    assert fitted(japan, 1) == [' '] && fitted(japan, 3) == [0x65e5, ' '] && fitted(japan, 4) == [0x65e5, 0x672c] && fitted(japan, 7) == [0x65e5, 0x672c, 0x8a9e, ' ']
+}
+
+test "a sign that is asked to be a picture takes two cells, and marks take none" {
+    let heart: Vec<u32> = [0x2764, 0xfe0f]
+    assert cells([0x2764]) == 1 && cells(heart) == 2 && cells(['1', 0xfe0f]) == 2 && cells(['a', 0xfe0f]) == 1 && cells(['e', 0x301, 'x']) == 2
+    assert fitted(heart, 1) == [' '] && fitted(heart, 3) == [0x2764, 0xfe0f, ' '] && fitted(['e', 0x301, 'x'], 1) == ['e', 0x301]
+}

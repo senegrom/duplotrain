@@ -1,0 +1,96 @@
+/// How many switches can perfect track have? Tried here for all track there is with up to three switches.
+///
+/// To a train it only matters which ports of the switches plain track joins, and which arms end at a stone before a buffer: such
+/// an arm sends it back. A stone in the middle of track is two such arms. So however long the track is, there are only so many ways
+/// to wire a few switches. `theory/` has the reasons and goes on to more switches.
+namespace duplotrain
+
+/// Which ports are joined to each other, and which end at a stone.
+struct Wiring { joined: Vec<(duplo.End, duplo.End)>, capped: Vec<duplo.End> }
+
+/// All ways to wire these ports. In a `core` the two branches of a switch lead to other switches, and only a stem may end at a stone.
+fn wirings(ports: Vec<duplo.End>, core: bool) -> Vec<Wiring> {
+    if ports.len() == 0 { return [Wiring { joined: [], capped: [] }] }
+    let out: Vec<Wiring> = []
+    let first = ports[0]
+    if !core || first.port == 0 {
+        for w in wirings([ports[i] for i in 1..ports.len()], core) {
+            let more = w.clone()
+            more.capped.push(first)
+            out.push(more)
+        }
+    }
+    for k in 1..ports.len() {
+        if core && ports[k].piece == first.piece { continue }
+        for w in wirings([ports[i] for i in 1..ports.len() if i != k], core) {
+            let more = w.clone()
+            more.joined.push((first, ports[k]))
+            out.push(more)
+        }
+    }
+    out
+}
+
+fn ports_of(switches: u64) -> Vec<duplo.End> { [end(i / 3, i % 3) for i in 0..3 * switches] }
+
+fn Wiring.is_connected(w: Wiring, switches: u64) -> bool {
+    let reached: Vec<bool> = [i == 0 for i in 0..switches]
+    for _ in 0..switches { for (a, b) in w.joined { if reached[a.piece] || reached[b.piece] {
+        reached[a.piece] = true
+        reached[b.piece] = true
+    } } }
+    w.joined.len() > 0 && reached.all { r => r }
+}
+
+/// Track for a train that asks for no more than its joints: a straight for every arm and every way from port to port.
+fn Wiring.track(w: Wiring, all: duplo.Pieces, switches: u64) -> duplo.Layout {
+    let l = duplo.Layout.empty(all)
+    for _ in 0..switches { let _ = l.put(duplo.SWITCH, duplo.Pose.origin()) }
+    for (a, b) in w.joined {
+        let way = l.put(duplo.STRAIGHT, duplo.Pose.origin())
+        l.connect(a, end(way, 0))
+        l.connect(end(way, 1), b)
+    }
+    for a in w.capped {
+        let arm = l.put(duplo.STRAIGHT, duplo.Pose.origin())
+        l.connect(a, end(arm, 0))
+        l.connect(end(arm, 1), end(l.put(duplo.BUFFER, duplo.Pose.origin()), 0))
+        l.stones.push(duplo.Clip { piece: arm, stone: duplo.DIRECTION_STONE, port: .Some(1) })
+    }
+    l
+}
+
+fn perfect_wirings(all: duplo.Pieces, switches: u64, core: bool) -> Vec<Wiring> fails { duplo.Refused } {
+    let out: Vec<Wiring> = []
+    for w in wirings(ports_of(switches), core) { if w.is_connected(switches) && is_perfect(w.track(all, switches), all, MOST_RUNS)? { out.push(w.clone()) } }
+    out
+}
+
+test "with one switch only a teardrop whose tail ends at a stone is perfect" {
+    let all = duplo.Pieces.new()
+    let found = perfect_wirings(all, 1, false)?
+    assert found.len() == 1 && found[0].joined == [(end(0, 1), end(0, 2))] && found[0].capped == [end(0, 0)]
+}
+
+test "with two switches only the dogbone is perfect" {
+    let all = duplo.Pieces.new()
+    let found = perfect_wirings(all, 2, false)?
+    assert found.len() == 1 && found[0].capped.len() == 0
+    for pair in [(end(0, 0), end(1, 0)), (end(0, 1), end(0, 2)), (end(1, 1), end(1, 2))] { assert found[0].joined.contains(pair) }
+    for w in wirings(ports_of(2), false) {
+        let l = w.track(all, 2)
+        assert classify(l, all, MOST_RUNS)?.perfectly == is_perfect(l, all, MOST_RUNS)?
+    }
+}
+
+test "with three switches nothing is perfect" {
+    let all = duplo.Pieces.new()
+    assert wirings(ports_of(3), false).len() == 2620 && perfect_wirings(all, 3, false)?.len() == 0
+}
+
+/// A switch whose branches are joined to each other is no more than an arm that ends at a stone. So with every such switch taken for a
+/// stone, perfect track of any size leaves perfect track without one.
+test "without a loop at a switch nothing is perfect up to four switches" {
+    let all = duplo.Pieces.new()
+    for (switches, ways) in [(2u64, 8u64), (3, 116), (4, 5640)] { assert wirings(ports_of(switches), true).len() == ways && perfect_wirings(all, switches, true)?.len() == 0 }
+}

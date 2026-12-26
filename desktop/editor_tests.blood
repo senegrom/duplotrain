@@ -1,0 +1,22 @@
+namespace duplotrain
+
+fn commands_for(browser: str) -> Vec<str> fails { std.Malformed } {
+    let map = std.sys.EnvMap.from([("BROWSER", browser.clone()), ("SystemRoot", "C:\\Windows")])?
+    provide { std.sys.Env.Fixed(move map) } { [std.text.join(words, "|") for words in browser_commands("http://here/")] }
+}
+
+test "the system shows the page unless the user has chosen a browser" {
+    let system = match std.os.target() {
+        .Windows => "C:\\Windows\\System32\\rundll32.exe|url.dll,FileProtocolHandler|http://here/"
+        .MacOs => "open|http://here/"
+        _ => "xdg-open|http://here/"
+    }
+    assert commands_for("")? == [system.clone()]
+    assert commands_for("my own browser")? == ["my own browser|http://here/", system.clone()]
+    let mark = if std.os.target() is .Windows { ";" } else { ":" }
+    assert commands_for("one --tab=%s  --new$mark${mark}two")? == ["one|--tab=http://here/|--new", "two|http://here/", system.clone()]
+}
+
+test "a browser that is not there does no harm" {
+    provide { std.sys.Host } { assert !start_browser(["there-is-no-such-browser", "http://here/"]) }
+}

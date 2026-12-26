@@ -1,0 +1,251 @@
+/// Reads the command line the way the library click 8 does, with its answers to wrong use.
+namespace duplotrain
+
+const VERSION: str = "0.2.0"
+
+pub enum Value { Whole(std.bigint.BigInt), Length(f64), Words(str) }
+
+/// A command as it was called. `values` has what was given for each option, one entry for every time if it may be given several times;
+/// the name of a switch stands in `switches`.
+pub struct Call { command: Command, file: str, values: Vec<(str, Value)>, switches: Vec<str> }
+
+pub fn Call.has(c: Call, name: str) -> bool { c.switches.any { s => s == name } }
+
+/// Whether an option was given that takes a value.
+pub fn Call.has_value(c: Call, name: str) -> bool { c.values.any { v => v.0 == name } }
+
+/// The whole number given for an option, else the one that its help calls the default, or 0 if there is none.
+pub fn Call.whole(c: Call, name: str) -> std.bigint.BigInt {
+    for (n, v) in c.values { if n == name && v is .Whole(w) { return w.clone() } }
+    for o in c.command.options { if o.name == name && whole_number(o.shown) is .Some(w) { return w.clone() } }
+    std.bigint.BigInt.zero()
+}
+
+/// The same as a number to count up to.
+pub fn Call.count(c: Call, name: str) -> u64 { up_to_budget(c.whole(name)) }
+
+/// No computer counts to 10^15 while somebody waits.
+fn up_to_budget(n: std.bigint.BigInt) -> u64 {
+    let most: u64 = 1_000_000_000_000_000
+    if n > std.bigint.BigInt.from_u64(most) { most } else { n.to_u64_wrapping() }
+}
+
+pub fn Call.length(c: Call, name: str) -> f64 {
+    for (n, v) in c.values { if n == name && v is .Length(x) { return x } }
+    0.0
+}
+
+/// What was given for an option that takes one text or name.
+pub fn Call.word(c: Call, name: str) -> Option<str> {
+    for (n, v) in c.values { if n == name && v is .Words(w) { return .Some(w.clone()) } }
+    .None
+}
+
+/// Everything given for one that can be given several times.
+pub fn Call.words(c: Call, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (n, v) in c.values { if n == name && v is .Words(w) { out.push(w.clone()) } }
+    out
+}
+
+/// The command and the options that these arguments ask for.
+pub fn read_call(all: Vec<Command>, args: Vec<str>, width: u64) -> Call needs { std.sys.Fs } fails { Halt } {
+    if args.is_empty() { fail Halt { code: 2, text: main_page(all, width) } }
+    let at = main_options(all, args, width)?
+    if at == args.len() { fail main_misuse("Missing command.") }
+    let name = args[at]
+    if all.find_index({ c => c.name == name }) is .Some(k) { return all[k].call(args.view_of()[at + 1..].to_vec(), width)? }
+    // Behind a `--` there may still be options for the program.
+    let _ = main_options(all, args.view_of()[at..].to_vec(), width)?
+    fail main_misuse("No such command ${duplo.quoted(name)}.${did_you_mean(name, [c.name.clone() for c in all])}")
+}
+
+/// Goes past the options before the command, and answers them.
+fn main_options(all: Vec<Command>, args: Vec<str>, width: u64) -> u64 fails { Halt } {
+    let names: Vec<str> = ["--version", "--help"]
+    let first: Option<u64> = .None
+    let at: u64 = 0
+    while at < args.len() && args[at].starts_with("-") && args[at].len() > 1 {
+        let arg = args[at]
+        at += 1
+        if arg == "--" { break }
+        let name = before_equals(arg)
+        let .Some(k) = names.find_index { n => n == name } else { fail main_misuse(unknown_option(arg, names)) }
+        if name.len() < arg.len() { fail wrong_use("Option ${duplo.quoted(name)} does not take a value.") }
+        if first.is_none() { first = .Some(k) }
+    }
+    if first is .Some(k) { fail Halt { code: 0, text: if k == 0 { "duplotrain, version $VERSION\n" } else { main_page(all, width) } } }
+    at
+}
+
+fn before_equals(arg: str) -> str { arg[..arg.find("=") ?? arg.len()].clone() }
+
+/// `-abc` is taken for the short options a, b and c, so it is the first of them that is unknown.
+fn unknown_option(arg: str, names: Vec<str>) -> str {
+    let name = before_equals(arg)
+    if arg.starts_with("--") { return "No such option ${duplo.quoted(name)}.${did_you_mean(name, names)}" }
+    let letter = std.text.from_scalar(duplo.python_chars(arg)[1])
+    "No such option ${duplo.quoted("-$letter")}."
+}
+
+/// What was given for an option, still as text. A switch has none.
+struct Raw { option: u64, on: bool, text: str }
+
+fn Command.call(c: Command, args: Vec<str>, width: u64) -> Call needs { std.sys.Fs } fails { Halt } {
+    let raws: Vec<Raw> = []
+    let words: Vec<str> = []
+    let wants_help = c.take_options(args, mut raws, mut words)?
+    if wants_help { fail Halt { code: 0, text: c.page(width) } }
+    let out = Call { command: c.clone(), file: "", values: [], switches: [] }
+    // Every option is looked at when it comes up for the first time, and only the last of its values counts unless all do.
+    for i in 0..raws.len() {
+        let k = raws[i].option
+        if raws.view_of()[..i].any({ r => r.option == k }) { continue }
+        let o = c.options[k]
+        let given: Vec<u64> = []
+        for j in i..raws.len() { if raws[j].option == k { given.push(j) } }
+        if !o.many { given = [given[given.len() - 1]] }
+        for j in given {
+            match o.takes {
+                .Nothing => out.switches.push(o.name.clone())
+                .OnOff(off) => out.switches.push(if raws[j].on { o.name.clone() } else { off.clone() })
+                _ => out.values.push((o.name.clone(), c.value(o, raws[j].text)?))
+            }
+        }
+    }
+    let expected: u64 = if c.reads { 1 } else { 0 }
+    if words.len() < expected { fail c.misuse("Missing argument 'LAYOUT_FILE'.") }
+    if c.reads { out.file = c.path("'LAYOUT_FILE'", .Source, words[0])? }
+    if words.len() > expected {
+        let more = words.view_of()[expected..].to_vec()
+        fail c.misuse("Got unexpected extra argument${if more.len() > 1 { "s" } else { "" }} (${std.text.join(more, " ")})")
+    }
+    out
+}
+
+/// Sorts the arguments into options and other words, and tells whether help was asked for.
+fn Command.take_options(c: Command, args: Vec<str>, mut raws: Vec<Raw>, mut words: Vec<str>) -> bool fails { Halt } {
+    let long: Vec<(str, u64, bool)> = []
+    for k in 0..c.options.len() {
+        long.push((c.options[k].name.clone(), k, true))
+        if c.options[k].takes is .OnOff(off) { long.push((off.clone(), k, false)) }
+    }
+    long.push(("--help", c.options.len(), true))
+    let wants_help = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--" {
+            for w in args.view_of()[i..] { words.push(w.clone()) }
+            break
+        }
+        if !arg.starts_with("-") || arg.len() == 1 {
+            words.push(arg.clone())
+            continue
+        }
+        let name = before_equals(arg)
+        let inside: Option<str> = if name.len() < arg.len() { .Some(arg[name.len() + 1..].clone()) } else { .None }
+        let on = true
+        let k: u64 = 0
+        if long.find_index({ n => n.0 == name }) is .Some(at) {
+            k = long[at].1
+            on = long[at].2
+        } else {
+            let short: Option<u64> = if arg.starts_with("--") { .None } else { c.options.find_index { o => !o.short.is_empty() && arg.starts_with(o.short) } }
+            let .Some(at) = short else { fail c.misuse(unknown_option(arg, [n.0.clone() for n in long])) }
+            k = at
+            name = c.options[at].short.clone()
+            inside = if arg.len() > name.len() { .Some(arg[name.len()..].clone()) } else { .None }
+        }
+        if k == c.options.len() || c.options[k].takes is .Nothing | .OnOff(_) {
+            if inside.is_some() { fail wrong_use("Option ${duplo.quoted(name)} does not take a value.") }
+            if k == c.options.len() { wants_help = true } else { raws.push(Raw { option: k, on, text: "" }) }
+            continue
+        }
+        if inside.is_none() {
+            if i == args.len() { fail wrong_use("Option ${duplo.quoted(name)} requires an argument.") }
+            inside = .Some(args[i].clone())
+            i += 1
+        }
+        raws.push(Raw { option: k, on, text: inside ?? "" })
+    }
+    wants_help
+}
+
+/// The value that a text stands for.
+fn Command.value(c: Command, o: Opt, text: str) -> Value needs { std.sys.Fs } fails { Halt } {
+    let hint = if o.short.is_empty() { "'${o.name}'" } else { "'${o.short}' / '${o.name}'" }
+    match o.takes {
+        .Whole { low, high } => {
+            let .Some(n) = whole_number(text) else { fail c.misuse("Invalid value for $hint: ${duplo.quoted(text)} is not a valid integer range.") }
+            let fits = n >= std.bigint.BigInt.from_i64(low) && if high is .Some(h) { n <= std.bigint.BigInt.from_i64(h) } else { true }
+            if !fits { fail c.misuse("Invalid value for $hint: ${n.to_str()} is not in the range ${o.takes.range()}.") }
+            .Whole(n)
+        }
+        .Length => {
+            let .Some(x) = float_number(text) else { fail c.misuse("Invalid value for $hint: ${duplo.quoted(text)} is not a valid float range.") }
+            if x < 0.0 { fail c.misuse("Invalid value for $hint: ${duplo.float_text(x)} is not in the range x>=0.") }
+            if !x.is_finite() { fail c.misuse("Invalid value for $hint: must be finite") }
+            .Length(x)
+        }
+        .Source | .Target | .Folder => .Words(c.path(hint, o.takes, text)?)
+        _ => .Words(text.clone())
+    }
+}
+
+/// A path, if what is there now allows it.
+fn Command.path(c: Command, hint: str, takes: Takes, path: str) -> str needs { std.sys.Fs } fails { Halt } {
+    let kind = if takes is .Folder { "Directory" } else { "File" }
+    let start = "Invalid value for $hint: $kind ${duplo.quoted(path)}"
+    match kind_at(path) {
+        .None if takes is .Source => fail c.misuse("$start does not exist.")
+        .Some(.File) if takes is .Folder => fail c.misuse("$start is a file.")
+        .Some(.Dir) if !(takes is .Folder) => fail c.misuse("$start is a directory.")
+        _ => path.clone()
+    }
+}
+
+// ---- numbers ----
+
+/// The text without blanks at its ends and without the underscores that may stand between two digits, or nothing if one stands elsewhere.
+fn plain_number(text: str) -> Option<str> {
+    let t = std.bytes.of_str(duplo.stripped(text))
+    let out = std.bytes.Bytes.new()
+    for i in 0..t.len() {
+        if t[i] != '_' {
+            out.push_byte(t[i])
+            continue
+        }
+        if i == 0 || i + 1 == t.len() || !std.text.is_ascii_digit(t[i - 1]) || !std.text.is_ascii_digit(t[i + 1]) { return .None }
+    }
+    (try out.to_str()).ok()
+}
+
+/// A whole number of any size, as Python's `int` reads it.
+fn whole_number(text: str) -> Option<std.bigint.BigInt> {
+    let .Some(t) = plain_number(text) else { return .None }
+    let digits = if t.starts_with("+") || t.starts_with("-") { t[1..].clone() } else { t.clone() }
+    if digits.is_empty() || digits.len() > 4300 || !std.bytes.of_str(digits).all({ b => std.text.is_ascii_digit(b) }) { return .None }
+    let .Ok(n) = try std.bigint.BigInt.parse(digits) else { return .None }
+    .Some(if t.starts_with("-") { n.neg() } else { n })
+}
+
+/// A number with a point, a power of ten, or one of the words for what is none, as Python's `float` reads it.
+fn float_number(text: str) -> Option<f64> {
+    let .Some(t) = plain_number(text) else { return .None }
+    let below = t.starts_with("-")
+    let size = if below || t.starts_with("+") { t[1..].lower() } else { t.lower() }
+    let x = std.f64.INFINITY
+    if size == "nan" { return .Some(std.f64.NAN) }
+    if size != "inf" && size != "infinity" {
+        let mark = size.find("e") ?? size.len()
+        let whole = size[..mark]
+        if whole.starts_with("-") || whole.starts_with("+") || !std.bytes.of_str(whole).any({ b => std.text.is_ascii_digit(b) }) { return .None }
+        if whole.starts_with(".") { whole = "0$whole" }
+        if whole.ends_with(".") { whole.push("0") }
+        let .Ok(read) = try std.num.parse_f64("$whole${size[mark..]}") else { return .None }
+        x = read
+    }
+    .Some(if below { -x } else { x })
+}

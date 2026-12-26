@@ -118,7 +118,8 @@ def workflow_jobs():
 def test_ci_builds_once_tests_same_artifact_and_never_rebuilds_with_deploy_permissions():
     text, jobs = workflow_jobs()
     assert text.count("run: ruff check") == 1
-    assert text.count("run: node --test") == 1
+    # The page's tests and those that ask the program built from desktop/.
+    assert text.count("run: node --test") == 2
     assert text.count("run: python webapp/build.py") == 1
     assert "--pages" in jobs["build"]
     assert "pages: write" not in jobs["build"]
@@ -128,7 +129,8 @@ def test_ci_builds_once_tests_same_artifact_and_never_rebuilds_with_deploy_permi
     assert "EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}" in jobs["browser"]
     assert "filter='data'" in jobs["browser"]
     deploy = jobs["deploy"]
-    assert "needs: [quality, python, base-install, build, browser]" in deploy
+    assert ("needs: [quality, python, base-install, engine, program, build, browser, "
+            "browser-node]") in deploy
     assert "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'" in deploy
     assert "actions/checkout@" not in deploy
     # Its one command checks the artifact: nothing from the repository runs there.

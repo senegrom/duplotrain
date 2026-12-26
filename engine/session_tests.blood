@@ -1,0 +1,341 @@
+/// The editor's session as a page sees it: requests in JSON, one after the other. tests/data/sessions.jsonl.br has many more, for the module that the page runs.
+namespace duplo
+
+/// A page that has the session open and always knows its last revision.
+struct Page { session: Session, revision: i64, said: Json }
+
+fn Page.new() -> Page {
+    let p = Page { session: Session.new("00c0ffee00c0ffee"), revision: 0, said: .Null }
+    p.ask("state", "")
+    p
+}
+
+/// Asks `/api/what` with these fields and the revision, and keeps the answer.
+fn Page.ask(mut p: Page, what: str, fields: str) {
+    let revision = p.revision
+    p.said = read(text_of(p.session.dispatch("/api/$what", "{\"revision\":$revision${if fields.is_empty() { "" } else { ",$fields" }}}")))
+    if p.said.get("revision") is .Some(r) { p.revision = r.whole() ?? 0 }
+}
+
+/// What the last answer has under these keys.
+fn Page.told(p: Page, keys: str) -> Json {
+    let j = p.said.clone()
+    for key in keys.split(".") { j = if j.get(key) is .Some(inner) { inner.to_owned() } else { .Null } }
+    j
+}
+
+fn Page.number(p: Page, keys: str) -> i64 { p.told(keys).whole() ?? -1 }
+
+fn Page.words(p: Page, keys: str) -> str { p.told(keys).as_text() }
+
+/// Why the last request was refused, or nothing.
+fn Page.refusal(p: Page) -> str { if p.said.get("__error") is .Some(e) { e.as_text() } else { "" } }
+
+/// All that a saved session holds.
+fn Page.saved(p: Page) -> str {
+    let out = std.bytes.Bytes.new()
+    p.told("snapshot").write(mut out, false)
+    text_of(out)
+}
+
+fn Page.pieces(p: Page) -> u64 { p.session.layout().len() }
+
+fn Page.lay(mut p: Page, words: str) {
+    for part in words.split(", ") {
+        let word = part.split(" ")
+        for _ in 0..if word.len() > 1 { int_of(word[1]) } else { 1 } {
+            let n = p.pieces()
+            p.ask("attach", "\"piece\":\"${word[0]}\",\"entry\":0,\"at\":${if n == 0 { "null" } else { "[${n - 1},1]" }}")
+        }
+    }
+}
+
+/// Asks a search on until it pauses.
+fn Page.search(mut p: Page, fields: str) -> str {
+    p.ask("search/start", fields)
+    let id = p.words("job_id")
+    while p.words("status") == "running" { p.ask("search/tick", "\"job_id\":\"$id\"") }
+    id
+}
+
+// ---- changes, and the way back ----
+
+test "every change can be undone and done again, with the box as it was" {
+    let p = Page.new()
+    let states: Vec<str> = [p.saved()]
+    let steps: Vec<(str, str)> = [
+        ("attach", "\"piece\":\"curve\",\"entry\":0,\"at\":null"), ("attach", "\"piece\":\"straight\",\"entry\":0,\"at\":[0,1]"), ("stone", "\"placement\":1,\"id\":\"stone_stop\"")
+        ("inventory", "\"counts\":{\"straight\":3,\"stone_horn\":7}"), ("add_set", "\"code\":\"10882\""), ("unlimited", "\"on\":true"), ("remove", "\"placement\":0"), ("clear", "")
+    ]
+    for (what, fields) in steps {
+        p.ask(what, fields)
+        assert p.refusal() == "" && !states.contains(p.saved())
+        states.push(p.saved())
+    }
+    for i in 1..states.len() {
+        p.ask("undo", "")
+        assert p.saved() == states[states.len() - 1 - i]
+    }
+    assert p.told("can_undo") is .Bool(false)
+    for i in 1..states.len() {
+        p.ask("redo", "")
+        assert p.saved() == states[i]
+    }
+}
+
+test "a new change ends what could be done again, a refused one and one that changes nothing do not" {
+    let p = Page.new()
+    p.lay("straight 2")
+    p.ask("undo", "")
+    let revision = p.revision
+    let before = p.saved()
+    for (what, fields) in [
+        ("inventory", "\"counts\":{\"straight\":8}"), ("unlimited", "\"on\":false"), ("remove", "\"placement\":5"), ("attach", "\"piece\":\"straight\",\"entry\":0,\"at\":[0,7]"), ("import", "\"data\":{}"), ("restore", "\"data\":null"), ("apply", "\"index\":0")
+    ] {
+        p.ask(what, fields)
+        assert p.revision == revision && p.session.future.len() == 1
+    }
+    p.ask("state", "")
+    assert p.saved() == before
+    p.ask("attach", "\"piece\":\"curve\",\"entry\":0,\"at\":[0,1]")
+    assert p.revision == revision + 1 && p.session.future.len() == 0
+    // Nothing on the floor to clear: nothing happens.
+    let empty = Page.new()
+    empty.ask("clear", "")
+    assert empty.revision == 0
+}
+
+test "two hundred states are kept, and the oldest one stays" {
+    let p = Page.new()
+    for n in 0..230i64 { p.ask("inventory", "\"counts\":{\"straight\":$n}") }
+    for _ in 0..240u64 { p.ask("undo", "") }
+    assert p.session.history.len() == 1 && p.number("inventory.owned.straight") == 30 && p.session.future.len() == 199
+}
+
+test "a request counts only at the revision and for the program that the page has seen" {
+    let p = Page.new()
+    p.lay("straight 2")
+    let before = p.saved()
+    for fields in ["\"revision\":1,\"placement\":0", "\"revision\":3,\"placement\":0", "\"revision\":2.0,\"placement\":0", "\"revision\":\"2\",\"placement\":0", "\"placement\":0", "\"revision\":2,\"instance\":\"ffffffffffffffff\",\"placement\":0"] {
+        p.said = read(text_of(p.session.dispatch("/api/remove", "{$fields}")))
+        assert p.words("code") == "stale_revision" && p.number("state.revision") == 2 && p.pieces() == 2
+    }
+    p.ask("state", "")
+    assert p.saved() == before
+    p.ask("remove", "\"placement\":1,\"instance\":\"00c0ffee00c0ffee\"")
+    assert p.refusal() == "" && p.pieces() == 1
+}
+
+test "a project that is opened can be undone, and a session that comes back begins anew" {
+    let p = Page.new()
+    p.lay("straight 2")
+    let mine = p.saved()
+    let other = Page.new()
+    other.lay("curve 3")
+    let theirs = other.saved()
+    p.ask("project/open", "\"data\":{\"format\":\"duplotrain-project/1\",\"name\":\" A ring \",\"preferences\":{},\"session\":$theirs}")
+    assert p.saved() == theirs && p.words("project.name") == "A ring" && p.session.history.len() == 4
+    p.ask("undo", "")
+    assert p.saved() == mine
+    p.ask("restore", "\"data\":$theirs")
+    assert p.saved() == theirs && p.session.history.len() == 1 && p.session.edits.len() == 1 && p.session.future.len() == 0
+    // With one wrong part nothing of it is taken.
+    for (good, wrong) in [("\"unlimited\":false", "\"unlimited\":1"), ("\"curve\":", "\"curves\":"), ("\"stone_horn\":", "\"stone_blue\":"), ("duplotrain-session/1", "duplotrain-session/2"), ("duplotrain-layout/1", "duplotrain-layout/2")] {
+        assert theirs.contains(good)
+        p.ask("restore", "\"data\":${theirs.replace(good, wrong)}")
+        assert p.refusal() != ""
+        p.ask("state", "")
+        assert p.saved() == theirs
+    }
+}
+
+test "a saved session is measured as it is written with blanks, after commas and colons" {
+    let p = Page.new()
+    p.lay("curve 2, straight, switch")
+    p.ask("stone", "\"placement\":2,\"id\":\"stone_stop\"")
+    let file = std.bytes.Bytes.new()
+    p.told("snapshot").write(mut file, true)
+    let s = p.session.clone()
+    assert saved_bytes(s.kit.all, s.layout(), s.inventory, s.stones, false) == file.len().to_i64() && text_of(file).contains("\"heading\": ")
+}
+
+// ---- the box ----
+
+test "the box is what was bought, set by set" {
+    let p = Page.new()
+    p.ask("inventory", "\"counts\":{\"straight\":0,\"curve\":0,\"switch\":0,\"crossing\":0,\"level_crossing\":0,\"buffer\":0,\"slope\":0,\"ramp\":0,\"span\":0,\"stone_stop\":0,\"stone_direction\":0,\"stone_refuel\":0,\"stone_lights\":0,\"stone_horn\":0}")
+    for code in ["10874", "10875", "10872", "10425", "10426", "10427", "10428", "10882", "10874", " 10872 "] {
+        p.ask("add_set", "\"code\":\"$code\"")
+        assert p.refusal() == ""
+    }
+    for (id, n) in [("curve", 85i64), ("straight", 44), ("switch", 6), ("level_crossing", 2), ("buffer", 5), ("offramp", 2), ("slope", 2), ("ramp", 6), ("span", 6), ("crossing", 0)] { assert p.number("inventory.owned.$id") == n }
+    for (id, n) in [("stone_stop", 4i64), ("stone_direction", 3), ("stone_refuel", 3), ("stone_lights", 3), ("stone_horn", 5)] { assert p.number("stones.owned.$id") == n }
+    p.ask("add_set", "\"code\":\"9999\"")
+    assert p.refusal() == "unknown set '9999'; known sets: 10425, 10426, 10427, 10428, 10872, 10874, 10875, 10882"
+}
+
+test "nobody lays more than there is, unless the box is without limits" {
+    let p = Page.new()
+    p.ask("inventory", "\"counts\":{\"straight\":2,\"stone_stop\":1}")
+    p.lay("straight 3")
+    assert p.pieces() == 2 && p.refusal() == "no 'straight' left in the box (edit the inventory)"
+    p.ask("stone", "\"placement\":0,\"id\":\"stone_stop\"")
+    p.ask("stone", "\"placement\":1,\"id\":\"stone_stop\"")
+    assert p.refusal() == "no 'stone_stop' left (edit the inventory)" && p.session.layout().stones.len() == 1
+    p.ask("unlimited", "\"on\":true")
+    p.lay("straight 3")
+    p.ask("stone", "\"placement\":1,\"id\":\"stone_stop\"")
+    assert p.pieces() == 5 && p.session.layout().stones.len() == 2
+    p.ask("unlimited", "\"on\":false")
+    p.ask("check", "")
+    assert p.told("missing") is .List(missing) && missing.len() == 2 && missing[0].get("missing") is .Some(n) && n.whole() == .Some(3)
+}
+
+test "a count is a whole number from 0 to 10000, or the digits that were typed" {
+    let p = Page.new()
+    for (typed, n) in [("7", 7i64), ("\"12\"", 12), ("\"00010\"", 10), ("10000", 10000), ("\"0\"", 0)] {
+        p.ask("inventory", "\"counts\":{\"straight\":$typed}")
+        assert p.refusal() == "" && p.number("inventory.owned.straight") == n
+    }
+    for typed in ["-1", "10001", "1.0", "true", "null", "\"\"", "\"-1\"", "\" 1\"", "\"100000\"", "\"000010\"", "\"\u{661}\"", "[1]"] {
+        p.ask("inventory", "\"counts\":{\"curve\":3,\"straight\":$typed}")
+        assert p.refusal() == "counts must be whole numbers from 0 to 10000" && p.number("inventory.owned.curve") == -1 && left_of(p.session.inventory, CURVE) == 24
+    }
+}
+
+test "a layout has 1500 pieces and 200 stones at most" {
+    let p = Page.new()
+    p.ask("unlimited", "\"on\":true")
+    let all = p.session.kit.all.clone()
+    let row = Layout.empty(all)
+    for i in 0..1500i64 { let _ = row.put(STRAIGHT, .Grid(Spot { a: 2560 * i, ..ORIGIN })) }
+    for i in 0..200u64 { row.stones.push(Clip { piece: i, stone: 0, port: .None }) }
+    let file = std.bytes.Bytes.new()
+    row.to_json(all).write(mut file, false)
+    p.ask("import", "\"data\":${text_of(file)}")
+    assert p.refusal() == "" && p.pieces() == 1500
+    p.ask("attach", "\"piece\":\"straight\",\"entry\":0,\"at\":[1499,1]")
+    assert p.refusal() == "placements must be a list (limit 1500)" && p.pieces() == 1500
+    p.ask("stone", "\"placement\":300,\"id\":\"stone_stop\"")
+    assert p.refusal() == "accessories must be a list (limit 200)"
+    p.ask("remove", "\"placement\":0")
+    p.ask("attach", "\"piece\":\"straight\",\"entry\":0,\"at\":[1498,1]")
+    p.ask("stone", "\"placement\":300,\"id\":\"stone_stop\"")
+    assert p.refusal() == "" && p.pieces() == 1500 && p.session.layout().stones.len() == 200
+}
+
+// ---- searches ----
+
+test "suggestions count at their revision only, and only as far as the box goes" {
+    let p = Page.new()
+    p.lay("curve 6")
+    let id = p.search("\"max_results\":3")
+    assert p.words("status") == "results_ready" && p.number("found") == 3
+    let old = p.revision
+    p.ask("apply", "\"index\":0")
+    assert p.refusal() == "candidate is stale (solve again)"
+    p.ask("search/publish", "\"job_id\":\"$id\"")
+    assert p.revision == old + 1 && p.pieces() == 6 && p.session.history.len() == 7
+    // The box of another day has one curve too few.
+    p.session.inventory = [(CURVE, 11)]
+    p.ask("apply", "\"index\":0")
+    assert p.refusal() == "candidate exceeds the current inventory (solve again)"
+    p.session.inventory = [(CURVE, 12), (STRAIGHT, 8)]
+    p.ask("apply", "\"index\":3")
+    assert p.refusal() == "no such candidate (solve again)"
+    p.ask("apply", "\"index\":0")
+    assert p.refusal() == "" && p.pieces() == 12 && p.session.layout().is_closed(p.session.kit.all)
+    p.ask("undo", "")
+    assert p.pieces() == 6 && p.session.offers.len() == 0
+}
+
+test "a search whose finds are looked at rests" {
+    let p = Page.new()
+    p.lay("curve 6")
+    p.ask("search/start", "")
+    let id = p.words("job_id")
+    assert p.words("status") == "running"
+    p.ask("search/publish", "\"job_id\":\"$id\"")
+    assert p.session.search[0].status == "paused"
+}
+
+test "a search ends after twenty minutes without a question, and every question counts" {
+    let p = Page.new()
+    p.lay("curve 6")
+    let id = p.search("\"max_results\":3")
+    for what in ["search/pause", "search/resume", "search/page", "search/continue", "search/tick"] {
+        p.session.now += MOST_IDLE
+        p.ask(what, "\"job_id\":\"$id\"")
+        assert p.refusal() == ""
+    }
+    p.session.now += MOST_IDLE + 1.0
+    p.ask("search/tick", "\"job_id\":\"$id\"")
+    assert p.refusal() == "Search expired after 20 minutes of inactivity; start again" && p.session.search.len() == 0
+    p.ask("search/tick", "\"job_id\":\"$id\"")
+    assert p.refusal() == "This search is no longer active; start a new search"
+    // The same holds for trains.
+    p.ask("routes/start", "")
+    let trains = p.words("job_id")
+    p.session.now += MOST_IDLE + 1.0
+    p.ask("routes/tick", "\"job_id\":\"$trains\"")
+    assert p.refusal() == "Train analysis expired; start again"
+}
+
+test "a new search takes the place of the last job, and a refused one does not" {
+    let p = Page.new()
+    p.lay("curve 6")
+    p.ask("routes/start", "")
+    let trains = p.words("job_id")
+    p.ask("search/start", "\"max_results\":0")
+    assert p.refusal() != "" && p.session.routes.len() == 1
+    let id = p.search("")
+    assert p.session.routes.len() == 0 && id != trains
+    p.ask("routes/start", "\"goal\":\"speed\"")
+    assert p.refusal() == "route goal must be visited or cycle" && p.session.search.len() == 1
+    p.ask("search/publish", "\"job_id\":\"$id\"")
+    assert p.session.offers.len() == 8
+    let _ = p.search("")
+    assert p.session.offers.len() == 0
+    // An edit ends it.
+    p.lay("curve")
+    assert p.session.search.len() == 0
+}
+
+// ---- trains ----
+
+test "every train is tried: each place, each way round, each setting of the switches" {
+    let p = Page.new()
+    // A ring with a switch in it, one branch of which leads nowhere.
+    p.lay("switch, curve 11")
+    p.ask("join", "\"a\":[11,1],\"b\":[0,0]")
+    p.ask("routes/start", "\"max_runs\":100000")
+    let id = p.words("job_id")
+    while p.words("status") == "running" { p.ask("routes/tick", "\"job_id\":\"$id\"") }
+    // Eleven curves with two ends and a switch with three, for two settings.
+    assert p.words("status") == "complete" && p.words("required_runs") == "50" && p.number("runs") == 50 && p.number("total_drivable") == 12
+    assert p.number("best.visited") == 12 && p.number("best.cycle_visited") == 12 && p.told("classification.looping") is .Bool(false)
+    // With fewer runs than there are nothing is claimed.
+    p.ask("routes/start", "\"max_runs\":3")
+    let few = p.words("job_id")
+    while p.words("status") == "running" { p.ask("routes/tick", "\"job_id\":\"$few\"") }
+    assert p.words("status") == "limited" && p.number("runs") == 3 && p.told("classification") is .Null
+}
+
+test "a check tells open ends, overlaps, bad joints and missing pieces apart" {
+    let p = Page.new()
+    p.lay("curve 12")
+    p.ask("check", "")
+    assert p.told("connector_closed") is .Bool(false) && p.told("overlaps").show() == "[]"
+    p.ask("join", "\"a\":[11,1],\"b\":[0,0]")
+    p.ask("check", "")
+    assert p.told("connector_closed") is .Bool(true) && p.told("missing").show() == "[]" && p.told("joint_issues").show() == "[]"
+    let all = p.session.kit.all.clone()
+    // Two straights on one spot, and one 200 mm above them.
+    let l = Layout.empty(all)
+    for z in ["0", "0", "200"] { let _ = l.put(STRAIGHT, spot_of("0", "0", z, 0)) }
+    let file = std.bytes.Bytes.new()
+    l.to_json(all).write(mut file, false)
+    p.ask("import", "\"data\":${text_of(file)}")
+    p.ask("check", "")
+    assert p.told("overlaps").show() == "[[0, 1]]"
+}

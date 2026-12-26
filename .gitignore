@@ -34,5 +34,11 @@ out/
 # Web app build artifacts (CI builds and deploys its own copy to Pages)
 webapp/dist/
 webapp/vendor/
+# Playwright, from package-lock.json, and what its test runs leave
+node_modules/
+test-results/
 # scratch output of the Lean axiom audit step
 theory/lean/audit.log
+.blood/
+*.exe
+/duplotrain

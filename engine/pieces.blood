@@ -1,4 +1,4 @@
-/// The pieces of the box: their connectors, their routes and the room they take.
+/// The pieces of the box, and what follows from the paths that a train can take through a piece: its connectors and the room it takes.
 namespace duplo
 
 /// What a connector is. Track goes with track, and the top of a bridge's ramp only with the foot of its arch.
@@ -9,33 +9,36 @@ pub fn Kind.mates(a: Kind, b: Kind) -> bool {
     match a { .Track => b == .Track, .RampTop => b == .ArchFoot, .ArchFoot => b == .RampTop }
 }
 
-/// Nothing ever joins a `sealed` port: the bumper of a buffer, the edge of the off-ramp.
-pub struct Port { name: str, at: Spot, kind: Kind = .Track, sealed: bool = false }
+pub fn Kind.name(k: Kind) -> str { match k { .Track => "track", .RampTop => "ramp_top", .ArchFoot => "arch_foot" } }
 
-/// A part of a route. Lengths are whole millimetres but for the rises, which are fifths of one.
-@derive(Copy)
+/// `at` is its place as seen from the piece, facing outwards. Nothing ever joins a `sealed` port: the bumper of a buffer, the edge of the off-ramp.
+pub struct Port { name: str, at: Pose, kind: Kind, sealed: bool }
+
+/// A stretch of a route. An arc turns by a multiple of 15 degrees, to the left if they are positive.
 pub enum Segment {
-    Straight { run: i64 }
-    Curve { left: bool }  // 30 degrees with a radius of 256 mm
-    Ramp { run: i64, rise: i64 }  // the rise in twentieths of a millimetre
+    Straight { run: Alg }
+    Arc { radius: Alg, degrees: i64 }
+    Ramp { run: Alg, rise: Alg }
 }
 
-/// From port `from` to port `to`.
-pub struct Route { from: u64, to: u64, start: Spot, segments: Vec<Segment> }
+/// A path that a train can take through a piece, from port `from` to port `to`.
+pub struct Route { from: u64 = 0, to: u64 = 0, start: Place, segments: Vec<Segment> }
 
 pub struct Piece {
     id: str
     name: str
-    category: str
-    ports: Vec<Port>
+    category: str = "track"
+    parts: Vec<str> = []  // LEGO's numbers for it
+    notes: str = ""
     routes: Vec<Route>
+    ports: Vec<Port> = []  // follow from the routes: see `connect`
     width: f64 = 64.0
     overhang: f64 = 0.0  // how far the body reaches past its connectors: only a road plate does
     underpass: bool = false  // track may run beneath it where it is high enough
     provisional: bool = false  // its measures are not confirmed
 }
 
-/// Where each piece stands in `box_of_pieces`.
+/// Where each piece stands in `box_of_pieces`, and in every catalogue.
 pub const STRAIGHT: u64 = 0
 pub const CURVE: u64 = 1
 pub const SWITCH: u64 = 2
@@ -46,241 +49,267 @@ pub const OFFRAMP: u64 = 6
 pub const SLOPE: u64 = 7
 pub const RAMP: u64 = 8
 pub const SPAN: u64 = 9
-/// A whole bridge laid in one move. Only the search uses it; it never stands in a layout.
+/// A whole bridge laid in one move. Only the editor's search uses it; it never stands in a layout.
 pub const BRIDGE: u64 = 10
 
 /// How many of them a box can hold: all but the whole bridge.
 pub const REAL_PIECES: u64 = 10
 
+/// The track of 2018 and later. Where its measures come from: "The pieces" in README.md.
 pub fn box_of_pieces() -> Vec<Piece> {
-    let back = Spot { h: 6, ..ORIGIN }
-    let left = Spot { a: 5120, b: 0, c: -5120, d: 5120, z: 0, h: 1 }
-    let right = Spot { a: 0, b: 0, c: 5120, d: -5120, z: 0, h: 11 }
     [
-        Piece {
-            id: "straight", name: "Straight rail", category: "track"
-            ports: [Port { name: "a", at: back }, Port { name: "b", at: ahead(128, 0) }], routes: [straight(0, 1, 128)]
-        }
-        Piece {
-            id: "curve", name: "Curved rail (30 deg)", category: "track"
-            ports: [Port { name: "a", at: back }, Port { name: "b", at: left }]
-            routes: [Route { from: 0, to: 1, start: ORIGIN, segments: [.Curve { left: true }] }]
-        }
-        Piece {
-            id: "switch", name: "Switch / points", category: "junction"
-            ports: [Port { name: "stem", at: back }, Port { name: "left", at: left }, Port { name: "right", at: right }]
-            routes: [
-                Route { from: 0, to: 1, start: ORIGIN, segments: [.Curve { left: true }] }
-                Route { from: 0, to: 2, start: ORIGIN, segments: [.Curve { left: false }] }
-            ]
-        }
-        Piece {
-            id: "crossing", name: "Track crossing (60 deg X)", category: "junction"
-            ports: [
-                Port { name: "a", at: back }, Port { name: "b", at: ahead(128, 0) }
-                Port { name: "c", at: Spot { a: 1280, b: 0, c: -1280, d: 0, z: 0, h: 8 } }
-                Port { name: "d", at: Spot { a: 1280, b: 0, c: 1280, d: 0, z: 0, h: 2 } }
-            ]
-            routes: [straight(0, 1, 128), Route { from: 2, to: 3, start: Spot { a: 1280, b: 0, c: -1280, d: 0, z: 0, h: 2 }, segments: [.Straight { run: 128 }] }]
-        }
-        Piece {
-            id: "level_crossing", name: "Level crossing plate", category: "track", width: 160.0, overhang: 16.0
-            ports: [Port { name: "a", at: back }, Port { name: "b", at: ahead(128, 0) }], routes: [straight(0, 1, 128)]
-        }
-        Piece {
-            id: "buffer", name: "Buffer stop (rail end)", category: "track"
-            ports: [Port { name: "a", at: back }, Port { name: "end", at: ahead(64, 0), sealed: true }], routes: [straight(0, 1, 64)]
-        }
-        Piece {
-            id: "offramp", name: "Off-ramp to the floor", category: "track", provisional: true
-            ports: [Port { name: "a", at: back }, Port { name: "floor", at: ahead(96, 0), sealed: true }], routes: [straight(0, 1, 96)]
-        }
-        Piece {
-            id: "slope", name: "Slight slope rail", category: "track", provisional: true
-            ports: [Port { name: "low", at: back }, Port { name: "high", at: ahead(256, 112) }], routes: [climb(256, 112)]
-        }
-        Piece {
-            id: "ramp", name: "Bridge ramp (lower part)", category: "bridge", underpass: true, provisional: true
-            ports: [Port { name: "low", at: back }, Port { name: "high", at: ahead(320, 1152), kind: .RampTop }], routes: [climb(320, 1152)]
-        }
-        Piece {
-            id: "span", name: "Bridge arch (upper part)", category: "bridge", underpass: true, provisional: true
-            ports: [Port { name: "low", at: back, kind: .ArchFoot }, Port { name: "high", at: ahead(192, 384) }], routes: [climb(192, 384)]
-        }
-        Piece {
-            id: "_completion_bridge", name: "Whole bridge", category: "bridge", underpass: true
-            ports: [Port { name: "in", at: back }, Port { name: "out", at: ahead(1024, 0) }]
-            routes: [Route {
-                from: 0, to: 1, start: ORIGIN
-                segments: [.Ramp { run: 320, rise: 1152 }, .Ramp { run: 192, rise: 384 }, .Ramp { run: 192, rise: -384 }, .Ramp { run: 320, rise: -1152 }]
-            }]
-        }
+        track(["a", "b"], [], [], Piece {
+            id: "straight", name: "Straight rail", parts: ["6377", "6207494"], routes: [ahead(128)]
+            notes: "Connection pitch 128 mm = 8 studs; the 12.8 mm tabs make the part 153.6 mm long."
+        })
+        track(["a", "b"], [], [], Piece {
+            id: "curve", name: "Curved rail (30 deg)", parts: ["6378", "6207493"], routes: [bend(30)]
+            notes: "12 make a circle of 576 mm outer diameter. Genderless ends: entering from port b turns the other way, so this one piece is both the left and the right curve."
+        })
+        track(["stem", "left", "right"], [], [], Piece {
+            id: "switch", name: "Switch / points", category: "junction", parts: ["51943c01", "51560", "6207508"], routes: [bend(30), bend(-30)]
+            notes: "A meld of a left and a right curve sharing the stem; there is no straight route through a DUPLO switch, and the two exits sit 60 deg apart. LDraw 51943.dat confirms each branch is EXACTLY a standard 30.000 deg / R=256 mm curve (branch ends at (128, +/-34.2975) mm, max file deviation 1.2 um). Gilbert's measured ~29.7 deg is real-part play, absorbed by --slop."
+        })
+        // Two straights that cross in the middle.
+        track(["a", "b", "c", "d"], [], [], Piece {
+            id: "crossing", name: "Track crossing (60 deg X)", category: "junction", parts: ["6376"]
+            routes: [ahead(128), Route { start: Place { x: Alg.whole(32), y: Alg { c: rational.Rational.from_i64(-32), ..Alg.whole(0) }, z: Alg.whole(0), heading: 4 }, segments: [.Straight { run: Alg.whole(128) }] }]
+            notes: "Out of production since ~2008. Each route is exactly one straight module (128 mm); geometry from BlueBrick's measured part library, calibrated against LDraw 6377/6378 and cross-checked by part weight and imagery. BrickLink's '12 x 14 studs' listing is wrong and was rejected."
+        })
+        track(["a", "b"], [], [], Piece {
+            id: "level_crossing", name: "Level crossing plate", parts: ["6391", "6207496"], width: 160.0, overhang: 16.0, routes: [ahead(128)]
+            notes: "Rail run is one plain straight (128 mm); the road plate is 10 x 10 studs (160 x 160 mm), so each end overhangs the joint by 16 mm -- which is why two of these cannot sit directly adjacent, and the model forbids it."
+        })
+        track(["a", "end"], [], [1], Piece {
+            id: "buffer", name: "Buffer stop (rail end)", parts: ["35967", "6219464"], routes: [ahead(64)]
+            notes: "Red track-end bumper from set 10882 ('RAIL STOP, 4 MODULE'), 64 mm long. Its far face is sealed: nothing can mate there and no loop can pass through, so it terminates sidings and shuttle runs."
+        })
+        track(["a", "floor"], [], [1], Piece {
+            id: "offramp", name: "Off-ramp to the floor", parts: ["4785"], provisional: true, routes: [ahead(96)]
+            notes: "'RAIL RAMP, 6 MODULE' from set 10425 (2025): a 96 mm wedge that lets the train drive off the rails onto the floor. Modelled like a buffer -- the floor side is sealed and a run ending there stops (the train has left the railway). Run length inferred from the 6-module name."
+        })
+        track(["low", "high"], [], [], Piece {
+            id: "slope", name: "Slight slope rail", parts: ["35966", "6207491"], provisional: true, routes: [climb([(256, 28)])]
+            notes: "'Train Track, Slight Slope' from set 10875 (two per set). Run 256 mm = 16 modules (BrickOwl measures 28.1 cm incl. tab). The rise is derived: the part stands 26 mm tall vs the 20.4 mm rail profile, giving ~5.6 mm -- a play feature, not real elevation. Measure before trusting the rise."
+        })
+        track(["low", "high"], [.Track, .RampTop], [], Piece {
+            id: "ramp", name: "Bridge ramp (lower part)", category: "bridge", parts: ["6392", "35136", "6231963"], underpass: true, provisional: true, routes: [climb([(320, 288)])]
+            notes: "Inclined approach from sets 2738/10508/10872. Run 320 mm (confirmed: the full 4-piece bridge spans exactly 8 straights = 1024 mm, duplo-schienen Regel 5/6); rises 57.6 mm = 3 DUPLO bricks (a 76.8 mm rise is impossible inside the part's ~88 mm overall height). Mean grade 18%. Its top takes only an arch's foot."
+        })
+        track(["low", "high"], [.ArchFoot, .Track], [], Piece {
+            id: "span", name: "Bridge arch (upper part)", category: "bridge", parts: ["6393", "35138", "6232170"], underpass: true, provisional: true, routes: [climb([(192, 96)])]
+            notes: "Half-arch middle section; the deck is NOT level -- it keeps rising 19.2 mm (1 brick) over its 192 mm run and crests at 76.8 mm (4 bricks) where the two arches meet mid-bridge. Modelled piecewise-linear. Its low end is a special overlap joint onto a ramp's top, needing 2-brick supports (no normal pin/socket), so it joins nothing else; the crest takes another arch, a further ramp to climb higher, or track raised on bricks. UNDERPASS (user-verified 2026-08-04): a train passes beneath the arch near the crest -- provisional pending real measurements of deck height, ramp rise and under-arch clearance."
+        })
+        track(["in", "out"], [], [], Piece {
+            id: "_completion_bridge", name: "Whole bridge", category: "bridge", underpass: true, routes: [climb([(320, 288), (192, 96), (192, -96), (320, -288)])]
+        })
     ]
 }
 
-fn ahead(run: i64, rise: i64) -> Spot { Spot { a: 20 * run, z: rise, ..ORIGIN } }
+fn ahead(run: i64) -> Route { Route { start: ORIGIN.exact(), segments: [.Straight { run: Alg.whole(run) }] } }
 
-fn straight(from: u64, to: u64, run: i64) -> Route { Route { from, to, start: ORIGIN, segments: [.Straight { run }] } }
+fn bend(degrees: i64) -> Route { Route { start: ORIGIN.exact(), segments: [.Arc { radius: Alg.whole(256), degrees }] } }
 
-fn climb(run: i64, rise: i64) -> Route { Route { from: 0, to: 1, start: ORIGIN, segments: [.Ramp { run, rise }] } }
+/// Ramps one after the other: how long each is, and its rise in fifths of a millimetre.
+fn climb(ramps: Vec<(i64, i64)>) -> Route {
+    let out = Route { start: ORIGIN.exact(), segments: [] }
+    for (run, rise) in ramps { out.segments.push(.Ramp { run: Alg.whole(run), rise: Alg.fraction(part(rise, 5)) }) }
+    out
+}
+
+/// A piece of the box with its ports.
+fn track(names: Vec<str>, kinds: Vec<Kind>, sealed: Vec<u64>, move p: Piece) -> Piece {
+    try { p.connect(names, kinds, sealed)? } catch { Refused { .. } => {} }
+    p
+}
+
+/// Finds the ports of a piece: the ends of its routes, of which those at one place that face the same way are one. `names` and `kinds` are in the order in
+/// which the routes come to them; without any they are called p0, p1 and so on, and all are of ordinary track.
+pub fn Piece.connect(mut p: Piece, names: Vec<str>, kinds: Vec<Kind>, sealed: Vec<u64>) fails { Refused } {
+    for i in 0..p.routes.len() {
+        let from = p.port_at(Pose.of(p.routes[i].start.reversed()))
+        let to = p.port_at(Pose.of(p.routes[i].end()))
+        if from == to { fail Refused { text: "a path must start and end at different ports" } }
+        p.routes[i].from = from
+        p.routes[i].to = to
+    }
+    let n = p.ports.len()
+    if names.len() > 0 && names.len() != n { fail Refused { text: "${names.len()} port names for $n ports" } }
+    if kinds.len() > 0 && kinds.len() != n { fail Refused { text: "${kinds.len()} port kinds for $n ports" } }
+    for i in 0..names.len() { p.ports[i].name = names[i].clone() }
+    for i in 0..kinds.len() { p.ports[i].kind = kinds[i] }
+    for i in sealed { if i < n { p.ports[i].sealed = true } }
+}
+
+fn Piece.port_at(mut p: Piece, move at: Pose) -> u64 {
+    let known = p.ports.find_index { q => q.at == at }
+    if known is .Some(i) { return i }
+    p.ports.push(Port { name: "p${p.ports.len()}", at, kind: .Track, sealed: false })
+    p.ports.len() - 1
+}
 
 /// A piece with more than two connectors.
 pub fn Piece.is_junction(p: Piece) -> bool { p.ports.len() > 2 }
 
 /// Whether a train can go from one end of the piece to another.
-pub fn Piece.is_drivable(p: Piece) -> bool { !p.ports[1].sealed }
+pub fn Piece.is_drivable(p: Piece) -> bool { p.routes.any { r => !p.ports[r.from].sealed && !p.ports[r.to].sealed } }
 
 /// The ports a train coming in at `entry` can leave by, in the order of the routes.
 pub fn Piece.exits(p: Piece, entry: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for r in p.routes {
-        if r.from == entry { out.push(r.to) }
-        if r.to == entry { out.push(r.from) }
+        if r.from == entry { out.push(r.to) } else if r.to == entry { out.push(r.from) }
     }
     out
 }
 
-/// The end `exit` as seen from the open end that `entry` is joined to.
-pub fn Piece.step(p: Piece, entry: u64, exit: u64) -> Spot { ORIGIN.reversed().then(p.ports[entry].at.inverse()).then(p.ports[exit].at) }
+/// Where the piece lies as seen from the open end that `entry` is joined to.
+pub fn Piece.frame(p: Piece, entry: u64) -> Pose { Pose.origin().frame_at(p.ports[entry].at) }
 
-/// The lowest point of the piece above its own origin, in twentieths of a millimetre.
-pub fn Piece.lowest(p: Piece) -> i64 {
-    let low: i64 = 0
-    for r in p.routes {
-        let z = r.start.z
-        low = std.num.min(low, z)
-        for s in r.segments {
-            if s is .Ramp { rise, .. } { z += rise }
-            low = std.num.min(low, z)
+/// The end `exit` as seen from the open end that `entry` is joined to.
+pub fn Piece.step(p: Piece, entry: u64, exit: u64) -> Pose { p.frame(entry).then(p.ports[exit].at) }
+
+/// The end of a segment as seen from its start.
+pub fn Segment.step(s: Segment) -> Place {
+    match s {
+        .Straight { run } => Place { x: run.clone(), y: Alg.whole(0), z: Alg.whole(0), heading: 0 }
+        .Ramp { run, rise } => Place { x: run.clone(), y: Alg.whole(0), z: rise.clone(), heading: 0 }
+        .Arc { radius, degrees } => {
+            let turn = degrees / 15
+            let across = radius.mul(Alg.whole(1).sub(cosine(turn)))
+            Place { x: radius.mul(sine(turn.abs())), y: if turn < 0 { across.neg() } else { across }, z: Alg.whole(0), heading: floor_rem(turn, HEADINGS) }
         }
     }
-    low
 }
 
-// ---- sines and cosines ----
-
-// Every angle the pieces need, with the bits that Python's math library gives. Another library may differ in the last one,
-// and then a search may find its layouts in another order.
-const COSINES: [u64; 24] = [
-    0x3ff0000000000000, 0x3feee8dd4748bf15, 0x3febb67ae8584cab, 0x3fe6a09e667f3bcd, 0x3fe0000000000001, 0x3fd0907dc1930690
-    0x3c91a62633145c07, 0xbfd0907dc1930692, 0xbfdffffffffffffc, 0xbfe6a09e667f3bcc, 0xbfebb67ae8584cab, 0xbfeee8dd4748bf14
-    0xbff0000000000000, 0xbfeee8dd4748bf15, 0xbfebb67ae8584caa, 0xbfe6a09e667f3bce, 0xbfe0000000000004, 0xbfd0907dc193068e
-    0xbcaa79394c9e8a0a, 0x3fd0907dc1930688, 0x3fe0000000000001, 0x3fe6a09e667f3bcb, 0x3febb67ae8584ca8, 0x3feee8dd4748bf15
-]
-const SINES: [u64; 24] = [
-    0x0000000000000000, 0x3fd0907dc1930690, 0x3fdfffffffffffff, 0x3fe6a09e667f3bcd, 0x3febb67ae8584caa, 0x3feee8dd4748bf15
-    0x3ff0000000000000, 0x3feee8dd4748bf15, 0x3febb67ae8584cab, 0x3fe6a09e667f3bcd, 0x3fdfffffffffffff, 0x3fd0907dc1930695
-    0x3ca1a62633145c07, 0xbfd0907dc1930691, 0xbfe0000000000001, 0xbfe6a09e667f3bcc, 0xbfebb67ae8584ca9, 0xbfeee8dd4748bf15
-    0xbff0000000000000, 0xbfeee8dd4748bf16, 0xbfebb67ae8584caa, 0xbfe6a09e667f3bce, 0xbfe0000000000004, 0xbfd0907dc193068f
-]
-
-/// Cosine and sine of `heading` times 15 degrees, heading from 0 to 23.
-@inline
-pub fn direction(heading: i64) -> (f64, f64) {
-    let h = heading.to_u64()
-    (std.f64.from_bits(COSINES[h]), std.f64.from_bits(SINES[h]))
+/// Where a route ends, as seen from the piece.
+pub fn Route.end(r: Route) -> Place {
+    let at = r.start.clone()
+    for s in r.segments { at = at.then(s.step()) }
+    at
 }
 
-// The same for i/34 and i/14 of 30 degrees, i from 1: samples of a curve 4 and 10 mm apart. Every second one of the first
-// kind serves for 8 mm.
-const CURVE_34: [(u64, u64); 34] = [
-    (0x3fefff07536734b9, 0x3f8f89b27ac42284), (0x3feffc1d5cb5c0ab, 0x3f9f88bd65823559), (0x3feff74249358283, 0x3fa7a55bb8ffce31)
-    (0x3feff076645e89f7, 0x3faf84e93d1d64e0), (0x3fefe7ba17d282cd, 0x3fb3b146708cfeef), (0x3fefdd0deb564b22, 0x3fb79ee63259b75d)
-    (0x3fefd07284c9b547, 0x3fbb8b16d668a71c), (0x3fefc1e8a81d75af, 0x3fbf759b65775eba), (0x3fefb17137473da5, 0x3fc1af1b81205f15)
-    (0x3fef9f0d3234035c, 0x3fc3a25676977578), (0x3fef8abdb6b87857, 0x3fc594604405bc8e), (0x3fef7484007faef3, 0x3fc7851aacd6c6b4)
-    (0x3fef5c6168f7f047, 0x3fc9746788d2dfc6), (0x3fef4257673dc363, 0x3fcb6228c5f3c1d9), (0x3fef26679005274a, 0x3fcd4e406a37f0ef)
-    (0x3fef0893958100fb, 0x3fcf38909574a175), (0x3feee8dd4748bf15, 0x3fd0907dc1930690), (0x3feec746923c349f, 0x3fd183b1c61f0d00)
-    (0x3feea3d18065acb9, 0x3fd275d594789be0), (0x3fee7e8038da38fb, 0x3fd366da7940ab80), (0x3fee5754ff983c74, 0x3fd456b1d2836f84)
-    (0x3fee2e5235643558, 0x3fd5454d109bc2fc), (0x3fee037a57a3c76f, 0x3fd6329db71577f9), (0x3fedd6d000370991, 0x3fd71e955d8e7cdc)
-    (0x3feda855e550188a, 0x3fd80925b096c9aa), (0x3fed780ed948f1ce, 0x3fd8f240728f07e8), (0x3fed45fdca779894, 0x3fd9d9d77c85e758)
-    (0x3fed1225c3008806, 0x3fdabfdcbf141247), (0x3fecdc89e8a77543, 0x3fdba4424336b3ed), (0x3feca52d7c9e640b, 0x3fdc86fa2b2883cd)
-    (0x3fec6c13db531121, 0x3fdd67f6b33948b1), (0x3fec31407c3ab565, 0x3fde472a32a3c655), (0x3febf4b6f19c24d0, 0x3fdf24871c6208b0)
-    (0x3febb67ae8584cab, 0x3fdfffffffffffff)
-]
-const CURVE_14: [(u64, u64); 14] = [
-    (0x3feffa4578bdf314, 0x3fa324f0492680bc), (0x3fefe917f00ae2cd, 0x3fb32182ebfb0fe8), (0x3fefcc7d8c64135f, 0x3fbca9b4332d6f61)
-    (0x3fefa4808b7d3c19, 0x3fc313d12579650b), (0x3fef712f3e95db67, 0x3fc7cbf3985b1301), (0x3fef329c0558e969, 0x3fcc7b90e3024582)
-    (0x3feee8dd4748bf15, 0x3fd0907dc1930690), (0x3fee940d6bb98cc6, 0x3fd2dd44ce9afba6), (0x3fee344ad05d3f86, 0x3fd5234aca69a9fe)
-    (0x3fedc9b7be64378e, 0x3fd761bf51e29c8f), (0x3fed547a5e36b47c, 0x3fd997d4b7989c0a), (0x3fecd4bca9cb5c71, 0x3fdbc4c04d71abc1)
-    (0x3fec4aac5d9fc250, 0x3fdde7baad384b13), (0x3febb67ae8584cab, 0x3fdfffffffffffff)
-]
+/// The lowest point of the piece above its own origin.
+pub fn Piece.lowest(p: Piece) -> Alg {
+    let low: Option<Alg> = .None
+    for r in p.routes {
+        let z = r.start.z.clone()
+        low = .Some(lower(low, z))
+        for s in r.segments {
+            let .Ramp { rise, .. } = s else { continue }
+            z = z.add(rise)
+            low = .Some(lower(low, z))
+        }
+    }
+    low ?? Alg.whole(0)
+}
+
+/// The smaller of two numbers, one of which may be missing.
+pub fn lower(a: Option<Alg>, b: Alg) -> Alg {
+    let .Some(x) = a else { return b.clone() }
+    if x.sub(b).sign() > 0 { b.clone() } else { x.clone() }
+}
 
 // ---- samples ----
 
 @derive(Copy)
 pub struct Point { x: f64, y: f64, z: f64 }
 
-/// A point of a route with the direction of travel there.
+/// A point of a route, and the direction of travel there in radians.
 @derive(Copy)
-struct Sample { at: Point, cos: f64, sin: f64 }
+pub struct Sample { at: Point, heading: f64 }
 
-/// A body is a set of discs. All of a cloud have the same radius.
-pub struct Cloud { points: Vec<Point>, radius: f64 }
+pub fn radians(degrees: i64) -> f64 { degrees.to_f64() * (std.f64.PI / 180.0) }
 
-/// How far apart samples are, in millimetres: 4 for the room of a search, 8 for bodies, 10 for drawings. Only the two ends of
-/// each segment are taken for 0.
-fn Route.samples(r: Route, spacing: i64) -> Vec<Sample> {
-    let (x, y, z) = r.start.xyz()
-    let (cos, sin) = direction(2 * r.start.h)
-    let out: Vec<Sample> = [Sample { at: Point { x, y, z }, cos, sin }]
-    for s in r.segments {
-        match s {
-            .Straight { run } => {
-                x += along(mut out, Point { x, y, z }, cos, sin, run, 0, spacing)
+/// Cosine and sine of `heading` times 15 degrees, heading from 0 to 23.
+pub fn direction(heading: i64) -> (f64, f64) {
+    let angle = radians(heading * 15)
+    (cos_of(angle), sin_of(angle))
+}
+
+/// In how many parts a length is cut so that none is longer than `spacing`.
+fn parts_of(length: f64, spacing: f64, fewest: i64) -> i64 { std.num.max(fewest, (length / spacing).ceil().to_i64()) }
+
+/// Points of a segment as seen from its start, which is not among them.
+fn Segment.samples(s: Segment, spacing: f64) -> Vec<Sample> {
+    match s {
+        .Straight { run } => slope(run.to_f64(), 0.0, spacing)
+        .Ramp { run, rise } => slope(run.to_f64(), rise.to_f64(), spacing)
+        .Arc { radius, degrees } => {
+            let r = radius.to_f64()
+            let angle = radians(degrees)
+            let side: f64 = if degrees < 0 { -1.0 } else { 1.0 }
+            let n = parts_of((r * angle).abs(), spacing, 2)
+            let out: Vec<Sample> = []
+            for i in 1..=n {
+                let t = angle.abs() * i.to_f64() / n.to_f64()
+                out.push(Sample { at: Point { x: r * sin_of(t), y: side * r * (1.0 - cos_of(t)), z: 0.0 }, heading: side * t })
             }
-            .Ramp { run, rise } => {
-                x += along(mut out, Point { x, y, z }, cos, sin, run, rise, spacing)
-                z += rise.to_f64() / 20.0
-            }
-            .Curve { left } => {
-                // No route goes on after a curve, and all of them start at the origin.
-                let side: f64 = if left { 1.0 } else { -1.0 }
-                let n: u64 = match spacing { 4 => 34, 8 => 17, 10 => 14, _ => 1 }
-                for i in 1..=n {
-                    let (c, s) = match n { 34 => CURVE_34[i - 1], 17 => CURVE_34[2 * i - 1], 14 => CURVE_14[i - 1], _ => CURVE_14[13] }
-                    let ahead = std.f64.from_bits(c)
-                    let across = std.f64.from_bits(s)
-                    let lx = 256.0 * across
-                    let ly = side * 256.0 * (1.0 - ahead)
-                    out.push(Sample { at: Point { x: x + cos * lx - sin * ly, y: y + sin * lx + cos * ly, z: z + 0.0 }, cos: ahead, sin: side * across })
-                }
-            }
+            out
         }
+    }
+}
+
+fn slope(run: f64, rise: f64, spacing: f64) -> Vec<Sample> {
+    let n = parts_of(run.abs(), spacing, 1)
+    [Sample { at: Point { x: run * i.to_f64() / n.to_f64(), y: 0.0, z: rise * i.to_f64() / n.to_f64() }, heading: 0.0 } for i in 1..=n]
+}
+
+/// Points of a route at most `spacing` millimetres apart, both ends among them.
+fn Route.samples(r: Route, spacing: f64) -> Vec<Sample> {
+    let x = r.start.x.to_f64()
+    let y = r.start.y.to_f64()
+    let z = r.start.z.to_f64()
+    let heading = radians(r.start.heading * 15)
+    let out: Vec<Sample> = [Sample { at: Point { x, y, z }, heading }]
+    for s in r.segments {
+        let cos = cos_of(heading)
+        let sin = sin_of(heading)
+        for p in s.samples(spacing) {
+            out.push(Sample { at: Point { x: x + cos * p.at.x - sin * p.at.y, y: y + sin * p.at.x + cos * p.at.y, z: z + p.at.z }, heading: heading + p.heading })
+        }
+        let by = s.step()
+        let dx = by.x.to_f64()
+        let dy = by.y.to_f64()
+        x = x + cos * dx - sin * dy
+        y = y + sin * dx + cos * dy
+        z += by.z.to_f64()
+        heading += radians(by.heading * 15)
     }
     out
 }
 
-/// Samples of a straight or sloping run. The answer is how far it leads along x: runs that go on all follow x.
-fn along(mut out: Vec<Sample>, from: Point, cos: f64, sin: f64, run: i64, rise: i64, spacing: i64) -> f64 {
-    let length = run.to_f64()
-    let height = rise.to_f64() / 20.0
-    let n = if spacing == 0 { 1 } else { (run + spacing - 1) / spacing }
-    for i in 1..=n {
-        let lx = length * i.to_f64() / n.to_f64()
-        let lz = height * i.to_f64() / n.to_f64()
-        out.push(Sample { at: Point { x: from.x + cos * lx - sin * 0.0, y: from.y + sin * lx + cos * 0.0, z: from.z + lz }, cos, sin })
-    }
-    cos * length - sin * 0.0
-}
-
 /// The middle line of every route.
-pub fn Piece.centrelines(p: Piece, spacing: i64) -> Vec<Vec<Point>> {
+pub fn Piece.centrelines(p: Piece, spacing: f64) -> Vec<Vec<Point>> {
     let lines: Vec<Vec<Point>> = []
     for r in p.routes {
-        let line: Vec<Point> = []
-        for s in r.samples(spacing) { line.push(s.at) }
-        lines.push(move line)
+        let line: Vec<Point> = [s.at for s in r.samples(spacing)]
+        lines.push(line)
     }
     lines
 }
 
 // ---- bodies ----
 
+/// A body is a set of discs. All of a cloud have the same radius.
+pub struct Cloud { points: Vec<Point>, radius: f64 }
+
+/// How far apart the discs of a body are along the track.
+const BODY_SPACING: f64 = 8.0
 /// How far track claims the floor past its ends.
 const TAB_REACH: f64 = 16.0
 
-/// The samples of a route whose discs of half the width would reach too far past one of its ends.
+/// The radius of the discs along the track: half the width. A body that reaches past its connectors by less than that, a road plate, has rows of
+/// smaller ones across it, so that they end where it does.
+fn Piece.radius(p: Piece) -> f64 {
+    let in_rows = p.overhang >= BODY_SPACING && p.overhang < p.width / 2.0 && p.width <= 18.0 * p.overhang
+    if in_rows { p.overhang } else { p.width / 2.0 }
+}
+
+/// The samples of a route whose discs would reach too far past one of its ends: those nearer to it than `depth`. The one in the middle always stays.
 fn cut_samples(line: Vec<Sample>, depth: f64) -> Vec<u64> {
+    let cut: Vec<u64> = []
+    if depth <= 0.0 { return cut }
     let runs: Vec<f64> = [0.0]
     for i in 1..line.len() {
         let a = line[i - 1].at
@@ -290,89 +319,94 @@ fn cut_samples(line: Vec<Sample>, depth: f64) -> Vec<u64> {
     let total = runs[runs.len() - 1]
     let middle: u64 = 0
     for i in 1..runs.len() { if (runs[i] - total / 2.0).abs() < (runs[middle] - total / 2.0).abs() { middle = i } }
-    let cut: Vec<u64> = []
-    for i in 0..runs.len() {
-        let rest = total - runs[i]
-        let nearest = if rest < runs[i] { rest } else { runs[i] }
-        if i != middle && nearest < depth { cut.push(i) }
-    }
+    for i in 0..runs.len() { if i != middle && std.num.min(runs[i], total - runs[i]) < depth { cut.push(i) } }
     cut
 }
 
-/// The body of a piece: discs of half its width along the routes, but smaller ones across the track near the ends, so that
-/// it ends 16 mm past them. A road plate has rows of discs that end where it does.
+/// A row of points across the track, from `reach` on its right to `reach` on its left, at most `apart` from each other.
+fn across(mut out: Vec<Point>, s: Sample, reach: f64, apart: f64) {
+    let rows = parts_of(2.0 * reach, apart, 0)
+    let x = -sin_of(s.heading)
+    let y = cos_of(s.heading)
+    for row in 0..=rows {
+        let offset = reach * ((2 * row).to_f64() / rows.to_f64() - 1.0)
+        out.push(Point { x: s.at.x + x * offset, y: s.at.y + y * offset, z: s.at.z })
+    }
+}
+
+/// The body of a piece: discs along the routes, but smaller ones across the track near the ends, so that it ends 16 mm past them, or where a longer
+/// overhang does. A road plate has rows of discs, and small ones that fill its corners.
 pub fn Piece.body(p: Piece) -> Vec<Cloud> {
-    if p.overhang > 0.0 { return p.plate() }
-    let half = p.width / 2.0
-    let reach = half - TAB_REACH
+    let radius = p.radius()
+    if radius < p.width / 2.0 { return p.plate(radius) }
+    let small = std.num.max(TAB_REACH, p.overhang)
     let middle: Vec<Point> = []
     let ends: Vec<Point> = []
     for r in p.routes {
-        let line = r.samples(8)
-        let cut = cut_samples(line, half - TAB_REACH)
+        let line = r.samples(BODY_SPACING)
+        let cut = cut_samples(line, radius - small)
         for i in 0..line.len() {
             let s = line[i]
             if !cut.contains(i) { middle.push(s.at) }
         }
-        for i in cut { across(mut ends, line[i], reach, 2) }
+        for i in cut { across(mut ends, line[i], radius - small, small) }
     }
-    [Cloud { points: move middle, radius: half }, Cloud { points: move ends, radius: TAB_REACH }]
+    let out: Vec<Cloud> = [Cloud { points: middle, radius }]
+    if ends.len() > 0 { out.push(Cloud { points: ends, radius: small }) }
+    out
 }
 
-/// A row of points across the track, from `reach` on its right to `reach` on its left, with `rows` steps.
-fn across(mut out: Vec<Point>, s: Sample, reach: f64, rows: u64) {
-    for row in 0..=rows {
-        let offset = reach * ((2 * row).to_f64() / rows.to_f64() - 1.0)
-        out.push(Point { x: s.at.x + -s.sin * offset, y: s.at.y + s.cos * offset, z: s.at.z })
-    }
-}
-
-fn Piece.plate(p: Piece) -> Vec<Cloud> {
-    let radius = p.overhang
-    let half = p.width / 2.0
+fn Piece.plate(p: Piece, radius: f64) -> Vec<Cloud> {
     let rows: Vec<Point> = []
     let corners: Vec<Point> = []
     let fill = radius / 4.0
     for r in p.routes {
-        for s in r.samples(8) { across(mut rows, s, half - radius, 8) }
-        let ends = r.samples(0)
+        for s in r.samples(std.num.min(BODY_SPACING, radius)) { across(mut rows, s, p.width / 2.0 - radius, radius) }
+        let ends = r.samples(std.f64.INFINITY)
         for (which, outward) in [(0u64, -1.0f64), (ends.len() - 1, 1.0f64)] {
             let s = ends[which]
-            let along_x = outward * s.cos
-            let along_y = outward * s.sin
-            let across_x = -s.sin
+            let along_x = outward * cos_of(s.heading)
+            let along_y = outward * sin_of(s.heading)
+            let across_x = -sin_of(s.heading)
+            let across_y = cos_of(s.heading)
             for side in [1.0f64, -1.0] {
+                // The corner, and from it back along the track and in towards it.
                 let corner_x = s.at.x + along_x * radius + side * across_x * p.width / 2.0
-                let corner_y = s.at.y + along_y * radius + side * s.cos * p.width / 2.0
+                let corner_y = s.at.y + along_y * radius + side * across_y * p.width / 2.0
                 for (back, inward) in [(fill, fill), (2.0 * fill, fill), (fill, 2.0 * fill)] {
-                    corners.push(Point { x: corner_x - along_x * back - side * across_x * inward, y: corner_y - along_y * back - side * s.cos * inward, z: s.at.z })
+                    corners.push(Point { x: corner_x - along_x * back - side * across_x * inward, y: corner_y - along_y * back - side * across_y * inward, z: s.at.z })
                 }
             }
         }
     }
-    [Cloud { points: move rows, radius }, Cloud { points: move corners, radius: fill }]
+    [Cloud { points: rows, radius }, Cloud { points: corners, radius: fill }]
 }
 
 /// A larger body that is quicker to test: every disc of `body` lies inside one of these.
 pub fn Piece.swept(p: Piece) -> Vec<Cloud> {
-    if p.overhang > 0.0 { return p.plate() }
+    let radius = p.radius()
+    if radius < p.width / 2.0 { return p.plate(radius) }
     let points: Vec<Point> = []
-    for r in p.routes { for s in r.samples(8) { points.push(s.at) } }
-    [Cloud { points: move points, radius: p.width / 2.0 }]
+    for r in p.routes { for s in r.samples(BODY_SPACING) { points.push(s.at) } }
+    [Cloud { points, radius }]
 }
 
 @derive(Copy)
 pub struct Rect { left: f64, low: f64, right: f64, high: f64 }
 
-/// The rectangle a piece fills on the floor when it lies at the origin with this heading.
-pub fn Piece.footprint(p: Piece, heading: i64) -> Rect {
+/// The rectangles a piece fills on the floor when it lies at the origin, one for every heading.
+pub fn Piece.footprints(p: Piece) -> Vec<Rect> {
+    let lines = p.centrelines(BODY_SPACING)
+    [p.footprint(lines, h) for h in 0..HEADINGS]
+}
+
+fn Piece.footprint(p: Piece, lines: Vec<Vec<Point>>, heading: i64) -> Rect {
     let inf = std.f64.INFINITY
     let box = Rect { left: inf, low: inf, right: -inf, high: -inf }
     let half = p.width / 2.0
     let (cos, sin) = direction(heading)
-    for r in p.routes {
-        let line: Vec<(f64, f64)> = []
-        for s in r.samples(8) { line.push((cos * s.at.x - sin * s.at.y, sin * s.at.x + cos * s.at.y)) }
+    for points in lines {
+        let line: Vec<(f64, f64)> = [(cos * q.x - sin * q.y, sin * q.x + cos * q.y) for q in points]
         let last = line.len() - 1
         for i in 0..=last {
             let (x, y) = line[i]

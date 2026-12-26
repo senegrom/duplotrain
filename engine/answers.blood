@@ -134,11 +134,11 @@ pub fn Out.drawing(mut o: Out, kit: Kit, p: Placed) -> (f64, f64) {
     o.float(piece.width)
     o.key("lines")
     o.open('[')
-    for k in 0..kit.drawn[p.kind].len() {
+    for k in 0..kit.about[p.kind].drawn.len() {
         o.open('[')
-        let n = kit.drawn[p.kind][k].len()
+        let n = kit.about[p.kind].drawn[k].len()
         for i in 0..n {
-            let q = kit.drawn[p.kind][k][i]
+            let q = kit.about[p.kind].drawn[k][i]
             let at_x = x + cos * q.x - sin * q.y
             let at_y = y + sin * q.x + cos * q.y
             if k == 0 && i == n / 2 { middle = (at_x, at_y) }
@@ -169,8 +169,6 @@ fn Out.traits(mut o: Out, piece: Piece) {
         o.flag(false)
     }
 }
-
-pub fn Kind.name(k: Kind) -> str { match k { .Track => "track", .RampTop => "ramp_top", .ArchFoot => "arch_foot" } }
 
 /// Width and depth in centimetres.
 pub fn Out.size(mut o: Out, kit: Kit, l: Layout) {
@@ -298,14 +296,14 @@ pub fn palette_json(kit: Kit) -> str {
         o.flag(piece.provisional)
         o.key("variants")
         o.open('[')
-        for m in kit.moves[kind] {
-            let turn = if m.step.h >= 6 { m.step.h - 12 } else { m.step.h }
-            let rise = m.step.z.to_f64() / 20.0
+        for m in kit.about[kind].moves {
+            let turn = m.step.heading()
+            let rise = m.step.height().to_f64()
             let label = "ahead"
-            if piece.is_junction() { label = "${piece.ports[m.entry].name}→${piece.ports[m.exit].name}" } else if turn > 0 { label = "turn left" } else if turn < 0 { label = "turn right" } else if rise > 0.5 { label = "↑ climb ${no_places(rise)}mm" } else if rise < -0.5 { label = "↓ descend ${no_places(-rise)}mm" }
+            if piece.is_junction() { label = "${piece.ports[m.entry].name}→${piece.ports[m.exit].name}" } else if turn > 0 && turn < 12 { label = "turn left" } else if turn >= 12 { label = "turn right" } else if rise > 0.5 { label = "↑ climb ${no_places(rise)}mm" } else if rise < -0.5 { label = "↓ descend ${no_places(-rise)}mm" }
             o.way(piece, m.entry, m.exit, label)
         }
-        if kit.moves[kind].len() == 0 { o.way(piece, 0, 0, "cap the end") }  // the end of a line, put there by hand
+        if kit.about[kind].moves.len() == 0 { o.way(piece, 0, 0, "cap the end") }  // the end of a line, put there by hand
         o.close(']')
         o.traits(piece)
         o.close('}')
@@ -355,7 +353,7 @@ pub fn sets_json(kit: Kit, sets: Vec<TrainSet>) -> str {
 }
 
 /// Name, colour, LEGO's number of the part, and what it does.
-const STONE_NOTES: [(str, str, str, str); 5] = [
+pub const STONE_NOTES: [(str, str, str, str); 5] = [
     ("Stop stone", "#c4281c", "38507", "stops the train")
     ("Direction-change stone", "#237841", "38506", "reverses the train's direction of travel")
     ("Refuel stone", "#0055bf", "38505", "pauses with a refuelling sound, then continues")
@@ -492,7 +490,7 @@ fn Out.state_fields(mut o: Out, s: Session) {
     o.key("undo_label")
     if last > 0 { o.text(s.edits[last].label) } else { o.null() }
     o.key("redo_label")
-    if s.future.len() > 0 { o.text(s.future[s.future.len() - 1].1.label) } else { o.null() }
+    if s.undone.len() > 0 { o.text(s.undone[s.undone.len() - 1].label) } else { o.null() }
     o.key("revision")
     o.whole(s.revision)
     o.key("instance")
@@ -906,6 +904,6 @@ pub fn stripped(s: str) -> str {
     text_of(out)
 }
 
-fn is_blank(c: u32) -> bool {
+pub fn is_blank(c: u32) -> bool {
     c >= 9 && c <= 13 || c >= 28 && c <= 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
 }

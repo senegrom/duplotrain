@@ -1,0 +1,14 @@
+/// JSON as Python's `json` reads it, and characters that a message has to spell out.
+namespace duplo
+
+fn is_json(text: str) -> bool { try { let _ = Json.read(text)?; true } catch { Refused { .. } => false } }
+
+test "a number begins with no zero that it does not need, and has digits wherever it promises them" {
+    for text in ["0", "-0", "10", "-7", "0.5", "1.5e3", "2E-7", " 1 ", "[0,1]"] { assert is_json(text) }
+    for text in ["01", "-01", "00", "1.", ".5", "+1", "1e", "1e+", "-", "0x1", "1 2"] { assert !is_json(text) }
+}
+
+test "blanks at the edges of what can be seen are hidden, letters are not" {
+    for c in [0u32, 9, 10, 31, 0x7f, 0xa0, 0x200b, 0xfeff] { assert is_hidden(c) }
+    for c in [32u32, 'a', '~', 0xe9, 0x65e5] { assert !is_hidden(c) }
+}

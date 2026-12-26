@@ -1,0 +1,344 @@
+/// Pieces described in files: README.md tells how, under "The pieces". A file is not trusted, so every field is checked, and nothing is taken for what
+/// it only looks like.
+namespace duplo
+
+const MOST_PATHS: u64 = 16
+const MOST_SEGMENTS: u64 = 64
+const MOST_IN_ALL: u64 = 128  // segments of all paths together: whoever compares track goes through them again and again
+/// How long a path may be, and how far from the origin of its piece it may begin: beyond, floats would lose their precision.
+const LONGEST_PATH: f64 = 10000.0
+const NARROWEST: f64 = 8.0
+const WIDEST: f64 = 1000.0
+const MOST_ROOTS: i64 = 1000000
+const MOST_BITS: u64 = 512  // of a numerator or denominator, also where a path has added up many
+
+/// The pieces of the box and those of files. One with an id that is known takes the place of the older one.
+pub struct Catalogue { ids: Map<str, u64>, items: Vec<Item> }
+
+enum Item { Known(Piece), New(Json) }
+
+pub fn Catalogue.new() -> Catalogue {
+    let c = Catalogue { ids: Map.new(), items: [] }
+    let box = box_of_pieces()
+    for i in 0..REAL_PIECES {
+        c.ids.insert(box[i].id.clone(), i)
+        c.items.push(.Known(box[i].clone()))
+    }
+    c
+}
+
+/// A file holds the list itself, or an object with the list in it.
+fn Json.list_of_pieces(j: Json) -> Option<view Json> { if j is .Table(_) { j.get("pieces") } else { .Some(j) } }
+
+/// Takes in what a file holds. `path` is its name in messages.
+pub fn Catalogue.add(mut c: Catalogue, path: str, data: Json) fails { Refused } {
+    let .Some(pieces) = data.list_of_pieces() else { fail Refused { text: "catalogue $path has no 'pieces' key" } }
+    let .List(specs) = pieces else { fail Refused { text: "catalogue $path must hold a list of pieces" } }
+    let seen: Set<str> = Set.new()
+    for spec in specs {
+        let id: Option<str> = if spec.get("id") is .Some(j) { if j is .Text(s) { .Some(s.clone()) } else { .None } } else { .None }
+        let .Some(name) = id else { fail Refused { text: "piece spec without an id in $path" } }
+        if !seen.insert(name.clone()) { fail Refused { text: "piece id ${quoted(name)} appears twice in $path" } }
+        if c.ids.lookup(name) is .Some(i) { c.items[i] = .New(spec.clone()) } else {
+            c.ids.insert(name, c.items.len())
+            c.items.push(.New(spec.clone()))
+        }
+    }
+}
+
+/// All pieces, once their descriptions have been read.
+pub fn Catalogue.pieces(c: Catalogue) -> Pieces fails { Refused } {
+    let list: Vec<Piece> = []
+    for item in c.items { list.push(match item { .Known(p) => p.clone(), .New(spec) => read_piece(spec)? }) }
+    let n = list.len()
+    Pieces.of(list, n)
+}
+
+// ---- numbers and lengths ----
+
+/// Something that must be there is not.
+struct Missing { key: str }
+
+fn Json.field(j: Json, key: str) -> view Json fails { Missing } {
+    let .Some(value) = j.get(key) else { fail Missing { key: key.clone() } }
+    value
+}
+
+/// The same with nothing in its place.
+fn Json.field_or_null(j: Json, key: str) -> Json { if j.get(key) is .Some(value) { value.to_owned() } else { .Null } }
+
+/// A number as it is written, exactly: a fraction like "28/5" as well, but no text that is short and stands for a huge one, like "1e16000000".
+fn Json.exact(j: Json) -> rational.Rational fails { Refused } {
+    let too_fine = "catalogue number numerator and denominator may use at most $MOST_BITS bits"
+    let text = ""
+    match j {
+        .Whole(n) => return rational.Rational.from_i64(n)
+        .Huge(n) => {
+            if n.bit_len() > MOST_BITS { fail Refused { text: too_fine } }
+            return rational.Rational.from_bigint(n)
+        }
+        .Float(x) => { text = if x.is_finite() { float_text(x) } else { "" } }
+        .Text(s) => { text = stripped(s) }
+        _ => fail Refused { text: "cannot read a number from ${j.show()}" }
+    }
+    let bytes = std.bytes.of_str(text)
+    let slash = bytes.find_index { b => b == '/' }
+    let value: Option<rational.Rational> = .None
+    if bytes.len() <= 64 {
+        if slash is .Some(i) {
+            let over = whole_number(text[..i])
+            let under = whole_number(text[i + 1..])
+            if over is .Some(a) && under is .Some(b) {
+                if b.is_zero() { fail Refused { text: "catalogue number ${j.show()} divides by zero" } }
+                if bytes[i + 1] == '-' || bytes[i + 1] == '+' { fail Refused { text: "Invalid literal for Fraction: ${quoted(text)}" } }
+                value = (try rational.Rational.from_bigint_ratio(a, b)).ok()
+            }
+        } else { value = decimal(text) }
+    }
+    let .Some(number) = value else { fail Refused { text: "cannot read a catalogue number from ${j.show()}" } }
+    number
+}
+
+/// Digits, with or without a sign.
+fn whole_number(text: str) -> Option<std.bigint.BigInt> {
+    let bytes = std.bytes.of_str(text)
+    let from: u64 = if bytes.len() > 0 && (bytes[0] == '-' || bytes[0] == '+') { 1 } else { 0 }
+    if from == bytes.len() { return .None }
+    for i in from..bytes.len() { if bytes[i] < '0' || bytes[i] > '9' { return .None } }
+    let size = (try std.bigint.BigInt.parse(text[from..])).ok() ?? std.bigint.BigInt.zero()
+    .Some(if bytes[0] == '-' { size.neg() } else { size })
+}
+
+/// A number with a dot or an exponent, which may be 64 at most.
+fn decimal(text: str) -> Option<rational.Rational> {
+    let mark = std.bytes.of_str(text).find_index { b => b == 'e' || b == 'E' } ?? text.len()
+    let power: i64 = 0
+    if mark < text.len() {
+        let .Some(n) = whole_number(text[mark + 1..]) else { return .None }
+        power = (try n.to_i64_checked()).ok() ?? 65
+        if power < -64 || power > 64 { return .None }
+    }
+    let front = text[..mark]
+    let dot = std.bytes.of_str(front).find_index { b => b == '.' } ?? front.len()
+    let digits = front[..dot]
+    if dot < front.len() {
+        // The sign belongs to the front, and there must be a digit on one side of the dot.
+        let rest = front[dot + 1..]
+        if rest.starts_with("-") || rest.starts_with("+") { return .None }
+        digits.push(rest)
+        power -= rest.len().to_i64()
+    }
+    let .Some(size) = whole_number(digits) else { return .None }
+    .Some(rational.Rational.from_bigint(size).mul(ten_to(power)))
+}
+
+/// How many steps of 15 degrees an angle is, from 0 to 23. Nothing if it is no whole number of them.
+fn steps_of(degrees: rational.Rational) -> Option<i64> {
+    let steps = degrees.mul(part(1, 15))
+    if !steps.is_int() { return .None }
+    let rest = try { steps.num().rem(std.bigint.BigInt.from_i64(HEADINGS))? } catch { std.DivByZero {} => return .None }
+    .Some(floor_rem(rest.to_i64_wrapping(), HEADINGS))
+}
+
+/// A length: a number, {"alg": [a, b, c, d]} for a + b*sqrt2 + c*sqrt3 + d*sqrt6, or {"chord": {"radius": R, "degrees": D}} for the distance between the
+/// ends of such an arc.
+fn Json.length(j: Json) -> Alg fails { Refused } {
+    if j is .Whole(_) || j is .Huge(_) || j is .Float(_) || j is .Text(_) { return Alg.fraction(j.exact()?) }
+    if j is .Table(_) {} else { fail Refused { text: "cannot read a length from ${j.show()}" } }
+    let out = Alg.whole(0)
+    if j.get("alg") is .Some(four) {
+        let good = if four is .List(v) { v.len() == 4 } else { false }
+        if !good { fail Refused { text: "an alg length takes a list of four numbers, not ${j.show()}" } }
+        if four is .List(v) { out = Alg { a: v[0].exact()?, b: v[1].exact()?, c: v[2].exact()?, d: v[3].exact()? } }
+    } else if j.get("chord") is .Some(arc) {
+        if arc is .Table(_) {} else { fail Refused { text: "a chord takes an object with a radius and degrees, not ${arc.show()}" } }
+        let radius = arc.field_or_null("radius").length()?
+        let degrees = arc.field_or_null("degrees").exact()?
+        let .Some(half) = steps_of(degrees.mul(part(1, 2))) else { fail Refused { text: "a chord's angle of ${degrees.to_str()} deg is not a multiple of 30 deg" } }
+        out = radius.mul(sine(half)).times(2)
+    } else { fail Refused { text: "unrecognised length expression ${j.show()}" } }
+    let most = rational.Rational.from_i64(MOST_ROOTS)
+    if out.a.abs().gt(most) || out.b.abs().gt(most) || out.c.abs().gt(most) || out.d.abs().gt(most) { fail Refused { text: "a length's alg coefficients may be at most 1,000,000 in size" } }
+    out
+}
+
+// ---- paths ----
+
+fn read_segment(spec: Json) -> Segment fails { Refused, Missing } {
+    if spec is .Table(_) {} else { fail Refused { text: "a segment must be an object" } }
+    let kind = spec.field_or_null("type")
+    if kind.is_text("arc") {
+        let odd = "arc degrees must be a whole multiple of 15"
+        let angle = spec.field("degrees")?
+        let degrees = try { angle.exact()? } catch { Refused { .. } => fail Refused { text: odd } }
+        let radius = spec.field("radius")?.length()?
+        if steps_of(degrees).is_none() { fail Refused { text: odd } }
+        let whole = (try degrees.num().to_i64_checked()).ok() ?? 0
+        if radius.sign() <= 0 || whole == 0 || whole.abs() >= 360 { fail Refused { text: "an arc needs a positive radius and a nonzero angle below a full turn" } }
+        return .Arc { radius, degrees: whole }
+    }
+    if !kind.is_text("straight") && !kind.is_text("ramp") { fail Refused { text: "unknown segment type ${kind.show()}" } }
+    let run = spec.field("run")?.length()?
+    let rise = if kind.is_text("ramp") { spec.field("rise")?.length()? } else { Alg.whole(0) }
+    // Zero or less would fold a piece onto itself, so that it passes for a loop.
+    if run.sign() <= 0 { fail Refused { text: "a ${if kind.is_text("ramp") { "ramp" } else { "straight" }} segment needs a positive run" } }
+    if kind.is_text("ramp") { .Ramp { run, rise } } else { .Straight { run } }
+}
+
+/// How long the track is.
+pub fn Segment.length(s: Segment) -> f64 {
+    match s {
+        .Straight { run } => run.to_f64().abs()
+        .Arc { radius, degrees } => (radius.to_f64() * radians(degrees)).abs()
+        .Ramp { run, rise } => hypot(run.to_f64(), rise.to_f64())
+    }
+}
+
+fn read_path(spec: Json) -> Route fails { Refused, Missing } {
+    if spec is .Table(_) {} else { fail Refused { text: "a path must be an object" } }
+    let start: Json = if spec.get("start") is .Some(s) { s.to_owned() } else { .Table([]) }
+    let list = if spec.get("segments") is .Some(s) { s is .List(_) } else { true }
+    if start is .Table(_) && list {} else { fail Refused { text: "a path's start must be an object and its segments a list" } }
+    let from: Vec<Alg> = []
+    for key in ["x", "y", "z"] { from.push(if start.get(key) is .Some(v) { v.length()? } else { Alg.whole(0) }) }
+    let degrees = if start.get("heading_deg") is .Some(h) { h.exact()? } else { rational.Rational.zero() }
+    let .Some(heading) = steps_of(degrees) else { fail Refused { text: "${degrees.to_str()} deg is not a multiple of 15 deg, so it does not lie on the 24-step heading lattice" } }
+    if (from.any { v => !(v.to_f64().abs() <= LONGEST_PATH) }) { fail Refused { text: "a path may start at most 10000 mm from the piece's origin along each axis" } }
+    let .List(specs) = spec.field("segments")? else { fail Missing { key: "segments" } }
+    if specs.len() > MOST_SEGMENTS { fail Refused { text: "a path may have at most $MOST_SEGMENTS segments" } }
+    let out = Route { start: Place { x: from[0].clone(), y: from[1].clone(), z: from[2].clone(), heading }, segments: [] }
+    let length = Sum.new()
+    let at = out.start.clone()
+    for s in specs {
+        let segment = read_segment(s)?
+        length.add(segment.length())
+        at = at.then(segment.step())
+        // Fractions without a common denominator grow with every sum.
+        if at.bits() > MOST_BITS { fail Refused { text: "the places along a path may use at most $MOST_BITS bits in a numerator or denominator" } }
+        out.segments.push(segment)
+    }
+    if specs.len() == 0 { fail Refused { text: "a path needs at least one segment" } }
+    if !(length.get() <= LONGEST_PATH) { fail Refused { text: "a path may be at most 10000 mm long" } }
+    out
+}
+
+/// How large the numerators and denominators of a place are, the largest of them in bits.
+fn Place.bits(p: Place) -> u64 {
+    let most: u64 = 0
+    for v in [p.x.clone(), p.y.clone(), p.z.clone()] {
+        for q in [v.a.clone(), v.b.clone(), v.c.clone(), v.d.clone()] { most = std.num.max(most, std.num.max(q.num().bit_len(), q.den().bit_len())) }
+    }
+    most
+}
+
+// ---- pieces ----
+
+/// A text, or what it is without one.
+fn Json.words(j: Json, piece: str, key: str, fallback: str) -> str fails { Refused } {
+    let .Some(value) = j.get(key) else { return fallback.clone() }
+    let .Text(s) = value else { fail Refused { text: "piece $piece $key must be text" } }
+    s.clone()
+}
+
+fn Json.texts(j: Json, piece: str, key: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    let .Some(value) = j.get(key) else { return out }
+    let text = "piece $piece $key must be a list of texts"
+    let .List(items) = value else { fail Refused { text } }
+    for item in items {
+        let .Text(s) = item else { fail Refused { text } }
+        out.push(s.clone())
+    }
+    out
+}
+
+fn Json.flag(j: Json, piece: str, key: str) -> bool fails { Refused } {
+    let .Some(value) = j.get(key) else { return false }
+    let .Bool(on) = value else { fail Refused { text: "piece $piece $key must be true or false" } }
+    on
+}
+
+/// Texts of a catalogue are shown: a control character would reach the terminal as a command, and half a surrogate pair cannot be shown at all.
+fn is_showable(text: str) -> bool { !(python_chars(text).any { c => c < 32 && c != 9 && c != 10 || c >= 0x7f && c < 0xa0 || c >= 0xd800 && c < 0xe000 }) }
+
+/// The numbers of ports as the file has them, sorted and each once.
+fn sealed_ports(value: Json) -> Option<Vec<std.bigint.BigInt>> {
+    let out: Vec<std.bigint.BigInt> = []
+    let .List(items) = value else { return .None }
+    for item in items {
+        let n = if item is .Whole(k) { std.bigint.BigInt.from_i64(k) } else if item is .Huge(k) { k.clone() } else { return .None }
+        if !out.contains(n) { out.push(n) }
+    }
+    out.sort()
+    .Some(out)
+}
+
+/// A piece as a file describes it.
+fn read_piece(spec: Json) -> Piece fails { Refused } {
+    if spec is .Table(_) {} else { fail Refused { text: "a piece must be an object" } }
+    let id = if spec.get("id") is .Some(j) { if j is .Text(s) { s.clone() } else { "" } } else { "" }
+    if stripped(id).is_empty() || python_chars(id).len() > LONGEST_NAME || id.contains("\t") || id.contains("\n") { fail Refused { text: "a piece needs an id, one line of 1 to $LONGEST_NAME characters" } }
+    let piece = quoted(id)
+    let paths: Vec<Json> = []
+    if spec.get("paths") is .Some(p) {
+        let .List(items) = p else { fail Refused { text: "piece $piece paths must be a list" } }
+        paths = items.clone()
+    }
+    if paths.len() > MOST_PATHS { fail Refused { text: "piece $piece may have at most $MOST_PATHS paths" } }
+    let name = spec.words(piece, "name", id)?
+    let category = spec.words(piece, "category", "track")?
+    let notes = spec.words(piece, "notes", "")?
+    let parts = spec.texts(piece, "part_numbers")?
+    let names = spec.texts(piece, "port_names")?
+    if !is_showable(id) || !is_showable(name) || !is_showable(category) || !is_showable(notes) || !(parts.all { t => is_showable(t) }) || !(names.all { t => is_showable(t) }) {
+        fail Refused { text: "piece $piece text may hold no control characters but tabs and newlines, and no unpaired surrogates" }
+    }
+    let underpass = spec.flag(piece, "underpass")?
+    let provisional = spec.flag(piece, "provisional")?
+    let sealed: Vec<std.bigint.BigInt> = []
+    if spec.get("sealed_ports") is .Some(value) {
+        let .Some(numbers) = sealed_ports(value) else { fail Refused { text: "piece $piece sealed_ports must be a list of port numbers" } }
+        sealed = numbers
+    }
+    let kinds: Vec<Kind> = []
+    if spec.get("port_kinds") is .Some(value) {
+        let text = "piece $piece port_kinds must be a list of track, ramp_top, arch_foot"
+        let .List(items) = value else { fail Refused { text } }
+        for item in items {
+            let known = if item.is_text("track") { Kind.Track } else if item.is_text("ramp_top") { Kind.RampTop } else if item.is_text("arch_foot") { Kind.ArchFoot } else { fail Refused { text } }
+            kinds.push(known)
+        }
+    }
+    let routes: Vec<Route> = []
+    try {
+        let _ = spec.field("paths")?
+        for p in paths { routes.push(read_path(p)?) }
+    } catch {
+        Missing { key } => fail Refused { text: "piece $piece is missing ${quoted(key)}" }
+        Refused { text } => fail Refused { text }
+    }
+    if routes.len() == 0 { fail Refused { text: "piece $piece has no paths" } }
+    let segments: u64 = 0
+    for r in routes { segments += r.segments.len() }
+    if segments > MOST_IN_ALL { fail Refused { text: "piece $piece may have at most $MOST_IN_ALL segments in all" } }
+    let p = Piece { id, name, category, parts, notes, routes, underpass, provisional }
+    try { p.connect(names, kinds, [])? } catch { Refused { text } => fail Refused { text: "piece $piece: $text" } }
+    // Two connectors at one place would join each other, and a piece joined to itself would pass for a loop.
+    let n = p.ports.len()
+    for i in 0..n { for k in i + 1..n { if p.ports[i].at.same_xy(p.ports[k].at) && p.ports[i].at.same_height(p.ports[k].at) { fail Refused { text: "piece $piece has two connectors at one point" } } } }
+    let astray: Vec<str> = []
+    for s in sealed {
+        let i = (try s.to_i64_checked()).ok() ?? -1
+        if i < 0 || i >= n.to_i64() { astray.push(s.to_str()) } else { p.ports[i.to_u64()].sealed = true }
+    }
+    if astray.len() > 0 { fail Refused { text: "piece $piece seals nonexistent port(s) [${std.text.join(astray, ", ")}]; it has ports 0..${n - 1}" } }
+    if sealed.len() >= n { fail Refused { text: "piece $piece seals every port; nothing could attach to it" } }
+    let unfit = "piece $piece needs a finite width from 8 to 1000 mm and a finite, non-negative end overhang of at most 1000 mm"
+    p.width = 40.0
+    try {
+        if spec.get("width") is .Some(w) { p.width = w.exact()?.to_f64() }
+        if spec.get("end_overhang") is .Some(o) { p.overhang = o.exact()?.to_f64() }
+    } catch { Refused { .. } => fail Refused { text: unfit } }
+    if !(p.width >= NARROWEST && p.width <= WIDEST && p.overhang >= 0.0 && p.overhang <= WIDEST) { fail Refused { text: unfit } }
+    p
+}

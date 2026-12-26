@@ -25,7 +25,8 @@ pub struct Run {
 pub struct Drive {
     layout: Layout
     exits: Vec<Vec<u64>>  // per piece and port
-    stones: Vec<u32>  // per piece: which of its middle and its ports have a stop (1, 4, 16 ...) or a turning stone (2, 8, 32 ...)
+    stops: Vec<u64>  // per piece: bit 0 for a stone in its middle that stops the train, and one bit more for each port,
+    turns: Vec<u64>  // and the same for stones that send it back
     switches: Vec<Switch>  // in order
     drivable: Vec<bool>
 }
@@ -33,47 +34,40 @@ pub struct Drive {
 /// A junction with a choice, and the ports to choose from.
 pub struct Switch { piece: u64, choices: Vec<u64> }
 
-const MANY_PORTS: u64 = 4
-
 pub fn Drive.new(all: Pieces, layout: Layout) -> Drive {
     let exits: Vec<Vec<u64>> = []
     let switches: Vec<Switch> = []
     let drivable: Vec<bool> = []
-    let stones: Vec<u32> = []
+    let stops: Vec<u64> = Vec.filled(layout.len(), 0)
+    let turns: Vec<u64> = Vec.filled(layout.len(), 0)
     for i in 0..layout.len() {
         let piece = all.list[layout.placed[i].kind]
         let choices: Vec<u64> = []
-        for port in 0..MANY_PORTS {
+        for port in 0..layout.ports {
             let out: Vec<u64> = if port < piece.ports.len() { piece.exits(port) } else { [] }
             if piece.is_junction() && out.len() > 1 && choices.len() == 0 { choices = out.clone() }
             exits.push(move out)
         }
         if choices.len() > 0 { switches.push(Switch { piece: i, choices }) }
         drivable.push(piece.is_drivable())
-        stones.push(0)
     }
     for c in layout.stones {
-        let place: u32 = if c.port is .Some(port) { 2 + 2 * port.to_u32() } else { 0 }
-        if c.stone == STOP_STONE { stones[c.piece] |= 1u32 << place }
-        if c.stone == DIRECTION_STONE { stones[c.piece] |= 2u32 << place }
+        if c.stone == STOP_STONE { stops[c.piece] |= 1u64 << stone_place(c.port) }
+        if c.stone == DIRECTION_STONE { turns[c.piece] |= 1u64 << stone_place(c.port) }
     }
-    Drive { layout: layout.clone(), exits, stones, switches, drivable }
+    Drive { layout: layout.clone(), exits, stops, turns, switches, drivable }
 }
 
-/// Whether a stone lies in the middle of a piece (`port` nothing) or at one of its faces. Only straights carry stones, and they
-/// have two ports.
-fn Drive.stone(d: Drive, piece: u64, port: Option<u64>, turning: bool) -> bool {
-    let place: u32 = if port is .Some(p) { 2 + 2 * p.to_u32() } else { 0 }
-    let bit: u32 = if turning { 2 } else { 1 }
-    place < 8 && (d.stones[piece] >> place) & bit != 0
-}
+/// The bit for a stone in the middle of a piece (`port` nothing) or at one of its faces.
+fn stone_place(port: Option<u64>) -> u64 { if port is .Some(p) { p + 1 } else { 0 } }
 
-/// Every place to put a train: a piece that can be driven through, and the port it comes in by.
+/// Every place to put a train: a piece that can be driven through, and the port it comes in by, which is never a sealed one.
 pub fn Drive.starts(d: Drive, all: Pieces) -> Vec<End> {
     let out: Vec<End> = []
     for i in 0..d.layout.len() {
         if !d.drivable[i] { continue }
-        for port in 0..all.list[d.layout.placed[i].kind].ports.len() { out.push(End { piece: i, port }) }
+        let ports = all.list[d.layout.placed[i].kind].ports
+        for port in 0..ports.len() { if !ports[port].sealed { out.push(End { piece: i, port }) } }
     }
     out
 }
@@ -112,10 +106,10 @@ pub fn Drive.run(d: Drive, all: Pieces, start: End, tongues0: Vec<u64>, most: u6
         if passes.len() >= most { return .None }
         seen.insert(key, passes.len())
         let piece = at.piece
-        if d.stone(piece, .None, false) { return .Some(ended(.Stopped, passes, reversals, at, .None, "stop_stone")) }
+        if d.stops[piece] & 1 != 0 { return .Some(ended(.Stopped, passes, reversals, at, .None, "stop_stone")) }
         let exit = at.port
-        if d.stone(piece, .None, true) { reversals += 1 } else {
-            let options = d.exits[piece * MANY_PORTS + at.port]
+        if d.turns[piece] & 1 != 0 { reversals += 1 } else {
+            let options = d.exits[piece * d.layout.ports + at.port]
             if options.len() == 0 { return .Some(ended(.Derailed, passes, reversals, at, .Some(at.port), "dead_route")) }
             let switch = d.switches.find_index { s => s.piece == piece }
             if options.len() > 1 {
@@ -125,7 +119,7 @@ pub fn Drive.run(d: Drive, all: Pieces, start: End, tongues0: Vec<u64>, most: u6
                 exit = options[0]
                 // Coming from a branch, the train pushes the tongue its way.
                 if switch is .Some(s) {
-                    if d.exits[piece * MANY_PORTS + exit].len() > 1 && tongues[s] != at.port {
+                    if d.exits[piece * d.layout.ports + exit].len() > 1 && tongues[s] != at.port {
                         tongues[s] = at.port
                         let known = settings.lookup(tongues) ?? settings.len()
                         setting = known
@@ -134,9 +128,9 @@ pub fn Drive.run(d: Drive, all: Pieces, start: End, tongues0: Vec<u64>, most: u6
                 }
             }
         }
-        if d.stone(piece, .Some(exit), false) { return .Some(ended(.Stopped, passes, reversals, at, .Some(exit), "stop_stone")) }
+        if d.stops[piece] >> stone_place(.Some(exit)) & 1 != 0 { return .Some(ended(.Stopped, passes, reversals, at, .Some(exit), "stop_stone")) }
         passes.push(Pass { piece, from: at.port, to: exit })
-        if d.stone(piece, .Some(exit), true) {
+        if d.turns[piece] >> stone_place(.Some(exit)) & 1 != 0 {
             reversals += 1
             at = End { piece, port: exit }
             continue
@@ -163,18 +157,21 @@ pub fn Run.visited(r: Run, pieces: u64) -> Vec<bool> {
 pub fn Drive.sweeps_all(d: Drive, all: Pieces, r: Run) -> bool {
     let .Some(first) = r.cycle else { return false }
     // Per piece and pair of ports: the half at the first port, driven inwards (1) and outwards (2).
-    let driven: Vec<u8> = Vec.filled(d.layout.len() * 16, 0)
+    let n = d.layout.ports
+    let driven: Vec<u8> = Vec.filled(d.layout.len() * n * n, 0)
     for i in first..r.passes.len() {
         let p = r.passes[i]
-        if p.from == p.to { for other in d.exits[p.piece * MANY_PORTS + p.from] { driven[p.piece * 16 + p.from * 4 + other] |= 3 } } else {
-            driven[p.piece * 16 + p.from * 4 + p.to] |= 1
-            driven[p.piece * 16 + p.to * 4 + p.from] |= 2
+        if p.from == p.to { for other in d.exits[p.piece * n + p.from] { driven[(p.piece * n + p.from) * n + other] |= 3 } } else {
+            driven[(p.piece * n + p.from) * n + p.to] |= 1
+            driven[(p.piece * n + p.to) * n + p.from] |= 2
         }
     }
     for i in 0..d.layout.len() {
         if !d.drivable[i] { continue }
-        for route in all.list[d.layout.placed[i].kind].routes {
-            if driven[i * 16 + route.from * 4 + route.to] != 3 || driven[i * 16 + route.to * 4 + route.from] != 3 { return false }
+        let piece = all.list[d.layout.placed[i].kind]
+        for route in piece.routes {
+            if piece.ports[route.from].sealed || piece.ports[route.to].sealed { continue }
+            if driven[(i * n + route.from) * n + route.to] != 3 || driven[(i * n + route.to) * n + route.from] != 3 { return false }
         }
     }
     true

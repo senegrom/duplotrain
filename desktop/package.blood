@@ -1,0 +1,10 @@
+Package {
+    name: "duplotrain"
+    version: "0.2.0"
+    entry: "duplotrain.main"
+    deps: [
+        Dep { name: "duplo", source: .Path { path: "../engine" } }
+        Dep { name: "rational", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["GetStdHandle", "GetConsoleScreenBufferInfo"] }
+}

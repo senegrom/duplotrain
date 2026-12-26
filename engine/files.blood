@@ -36,27 +36,12 @@ fn coefficient(value: Json) -> rational.Rational fails { Refused } {
         _ => fail Refused { text: "frame coefficients must be integers or rational strings" }
     }
     if std.text.char_count(text) > MOST_DIGITS { fail Refused { text: NOT_A_FRACTION } }
-    let bytes = std.bytes.of_str(text)
-    let slash = bytes.find_index { b => b == '/' }
-    let over = digits_between(bytes, 0, slash ?? bytes.len())?
-    let under = if slash is .Some(i) { digits_between(bytes, i + 1, bytes.len())? } else { std.bigint.BigInt.from_i64(1) }
+    let slash = text.find("/") ?? text.len()
+    let .Some(over) = whole_number(text[..slash]) else { fail Refused { text: NOT_A_FRACTION } }
+    let .Some(under) = whole_number(if slash < text.len() { text[slash + 1..].clone() } else { "1" }) else { fail Refused { text: NOT_A_FRACTION } }
     let result = try { rational.Rational.from_bigint_ratio(over, under)? } catch { std.DivByZero => fail Refused { text: "frame coefficient denominator must not be zero" } }
     if result.abs().gt(rational.Rational.from_i64(1_000_000_000)) { fail Refused { text: "frame coefficient magnitude exceeds 1000000000" } }
     result
-}
-
-/// The number that these bytes write down: digits with or without a sign.
-fn digits_between(bytes: Vec<u8>, from0: u64, to: u64) -> std.bigint.BigInt fails { Refused } {
-    let from = from0
-    let below = from < to && bytes[from] == '-'
-    if from < to && (bytes[from] == '-' || bytes[from] == '+') { from += 1 }
-    if from >= to { fail Refused { text: NOT_A_FRACTION } }
-    let digits = if below { "-" } else { "" }
-    for i in from..to {
-        if bytes[i] < '0' || bytes[i] > '9' { fail Refused { text: NOT_A_FRACTION } }
-        digits.push("${bytes[i] - '0'}")
-    }
-    try { std.bigint.BigInt.parse(digits)? } catch { std.Malformed { .. } => fail Refused { text: NOT_A_FRACTION } }
 }
 
 // ---- layouts ----
@@ -124,7 +109,7 @@ fn axis(frame: Json, name: str) -> Alg fails { Refused } {
 /// The layout that a file describes.
 pub fn Layout.from_json(all: Pieces, data: Json) -> Layout fails { Refused } {
     let read = read_layout(data)?
-    let out = Layout.empty()
+    let out = Layout.empty(all)
     for i in 0..read.names.len() {
         let .Some(kind) = all.find(read.names[i]) else { fail Refused { text: "layout uses unknown piece ${quoted(read.names[i])}" } }
         let _ = out.put(kind, read.frames[i].clone())

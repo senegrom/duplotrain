@@ -1,0 +1,105 @@
+/// Sine and cosine to the last bit as in musl, so that every machine finds the same layouts in the same order. After FreeBSD's msun, which is Sun's
+/// fdlibm: "Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Permission to use, copy, modify, and distribute this software is freely
+/// granted, provided that this notice is preserved." For angles below 2^20 * pi / 2.
+namespace duplo
+
+const PIO2_1: f64 = std.f64.from_bits(0x3FF921FB54400000)
+const PIO2_1T: f64 = std.f64.from_bits(0x3DD0B4611A626331)
+const PIO2_2: f64 = std.f64.from_bits(0x3DD0B4611A600000)
+const PIO2_2T: f64 = std.f64.from_bits(0x3BA3198A2E037073)
+const PIO2_3: f64 = std.f64.from_bits(0x3BA3198A2E000000)
+const PIO2_3T: f64 = std.f64.from_bits(0x397B839A252049C1)
+const TWO_OVER_PI: f64 = std.f64.from_bits(0x3FE45F306DC9C883)
+const QUARTER_PI: f64 = std.f64.from_bits(0x3FE921FB54442D18)
+const TO_WHOLE: f64 = 6755399441055744.0
+
+pub fn sin_of(x: f64) -> f64 {
+    let size = high(x)
+    if size <= 0x3fe921fb { return if size < 0x3e500000 { x } else { near_sin(x, 0.0, false) } }
+    let (n, a, b) = reduced(x)
+    match n & 3 { 0 => near_sin(a, b, true), 1 => near_cos(a, b), 2 => -near_sin(a, b, true), _ => -near_cos(a, b) }
+}
+
+pub fn cos_of(x: f64) -> f64 {
+    let size = high(x)
+    if size <= 0x3fe921fb { return if size < 0x3e46a09e { 1.0 } else { near_cos(x, 0.0) } }
+    let (n, a, b) = reduced(x)
+    match n & 3 { 0 => near_cos(a, b), 1 => -near_sin(a, b, true), 2 => -near_cos(a, b), _ => near_sin(a, b, true) }
+}
+
+/// The upper half of the bits, without the sign.
+@inline
+fn high(x: f64) -> u64 { (x.to_bits() >> 32) & 0x7fffffff }
+
+fn near_sin(x: f64, y: f64, tail: bool) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = std.f64.from_bits(0x3F8111111110F8A6) + z * (std.f64.from_bits(0xBF2A01A019C161D5) + z * std.f64.from_bits(0x3EC71DE357B1FE7D))
+        + z * w * (std.f64.from_bits(0xBE5AE5E68A2B9CEB) + z * std.f64.from_bits(0x3DE5D93A5ACFD57C))
+    let v = z * x
+    let s1 = std.f64.from_bits(0xBFC5555555555549)
+    if tail { x - ((z * (0.5 * y - v * r) - y) - v * s1) } else { x + v * (s1 + z * r) }
+}
+
+fn near_cos(x: f64, y: f64) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = z * (std.f64.from_bits(0x3FA555555555554C) + z * (std.f64.from_bits(0xBF56C16C16C15177) + z * std.f64.from_bits(0x3EFA01A019CB1590)))
+        + w * w * (std.f64.from_bits(0xBE927E4F809C52AD) + z * (std.f64.from_bits(0x3E21EE9EBDB4B1C4) + z * std.f64.from_bits(0xBDA8FAE9BE8838D4)))
+    let half = 0.5 * z
+    let rest = 1.0 - half
+    rest + (((1.0 - rest) - half) + (z * r - x * y))
+}
+
+/// `x` less the nearest multiple of a quarter turn: which multiple, and what is left in two parts.
+fn reduced(x: f64) -> (i64, f64, f64) {
+    let size = high(x)
+    let k: i64 = if size <= 0x400f6a7a {
+        if size & 0xfffff == 0x921fb { 0 } else if size <= 0x4002d97c { 1 } else { 2 }
+    } else if size <= 0x401c463b {
+        if size <= 0x4015fdbc { if size == 0x4012d97c { 0 } else { 3 } } else if size == 0x401921fb { 0 } else { 4 }
+    } else { 0 }
+    if k > 0 {
+        let turns = k.to_f64()
+        if x > 0.0 {
+            let z = x - turns * PIO2_1
+            let a = z - turns * PIO2_1T
+            return (k, a, (z - a) - turns * PIO2_1T)
+        }
+        let z = x + turns * PIO2_1
+        let a = z + turns * PIO2_1T
+        return (-k, a, (z - a) + turns * PIO2_1T)
+    }
+    let turns = x * TWO_OVER_PI + TO_WHOLE - TO_WHOLE
+    let n = turns.to_i64()
+    let r = x - turns * PIO2_1
+    let w = turns * PIO2_1T
+    if r - w < -QUARTER_PI {
+        n -= 1
+        turns -= 1.0
+        r = x - turns * PIO2_1
+        w = turns * PIO2_1T
+    } else if r - w > QUARTER_PI {
+        n += 1
+        turns += 1.0
+        r = x - turns * PIO2_1
+        w = turns * PIO2_1T
+    }
+    let a = r - w
+    let bits = (size >> 20).to_i64()
+    if bits - (high(a) >> 20).to_i64() > 16 {
+        let t = r
+        w = turns * PIO2_2
+        r = t - w
+        w = turns * PIO2_2T - ((t - r) - w)
+        a = r - w
+        if bits - (high(a) >> 20).to_i64() > 49 {
+            let u = r
+            w = turns * PIO2_3
+            r = u - w
+            w = turns * PIO2_3T - ((u - r) - w)
+            a = r - w
+        }
+    }
+    (n, a, (r - a) - w)
+}

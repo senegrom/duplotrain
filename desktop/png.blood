@@ -1,0 +1,133 @@
+/// A picture as a PNG file with 150 pixels to the inch.
+namespace duplotrain
+
+/// Pixels to the point.
+const FINE: f64 = 150.0 / 72.0
+
+/// More pixels than this would need too much memory.
+const MOST_PIXELS: i64 = 1 << 26
+
+pub fn png_file(p: Picture) -> Vec<u8> fails { duplo.Refused } {
+    let (wide, high) = pixels_of(p)
+    if wide > MOST_PIXELS / high { fail duplo.Refused { text: "Image size of ${wide}x$high pixels is too large" } }
+    packed(painted(p, wide, high))
+}
+
+/// How many pixels a picture is wide and high.
+fn pixels_of(p: Picture) -> (i64, i64) { (((p.page.right - p.page.left) * FINE).to_i64(), ((p.page.high - p.page.low) * FINE).to_i64()) }
+
+/// The picture on pixels.
+pub fn painted(p: Picture, wide: i64, high: i64) -> Canvas {
+    let c = Canvas.new(wide, high)
+    let place = Zoom { from: Dot { x: p.page.left, y: p.page.low }, to: Dot { x: 0.0, y: c.high.to_f64() }, x: FINE, y: -FINE }
+    let page = Tiles { left: 0, top: 0, right: c.wide, low: c.high }
+    let ground = place.all(corners_of(p.field))
+    let field = Tiles { left: whole_pixels(ground[0].x), top: whole_pixels(ground[2].y), right: whole_pixels(ground[2].x), low: whole_pixels(ground[0].y) }
+    c.fill([ground.clone()], GROUND, true, field)
+    for m in p.marks {
+        match m {
+            .Shape { corners, fill, edge } => c.shape(sharp(place.all(corners), edge), fill, edge, field)
+            .Patch { corners, fill } => c.fill([sharp(place.all(corners), Pen { colour: fill, width: 0.0 })], fill, true, field)
+            .Line { points, pen } => c.line(sharp(place.all(points), pen), pen, field)
+            .Disc { middle, radius, fill, edge } => {
+                // All discs lie in the same way on their pixels, so that they look alike.
+                let d = place.of(middle)
+                let at = Dot { x: whole_pixels(d.x).to_f64() + 0.5, y: whole_pixels(d.y).to_f64() + 0.5 }
+                c.shape(circle(at, radius * FINE), fill, edge, field)
+            }
+            .Arrow { from, to, colour } => {
+                let (head, shaft) = arrow_parts(from, to)
+                let pen = Pen { colour, width: ARROW_LINE }
+                c.line(place.all(shaft), pen, page)
+                c.shape(place.all(head), colour, pen, page)
+            }
+            .Words { at, text, size, colour } => {
+                // Letters stand on a row of pixels and are stretched a little upwards, so that small and capital ones end with a row, too: that keeps small text sharp.
+                // An x is 1120 units high, and an o reaches up to 1147.
+                let d = place.of(at)
+                let unit = size * FINE / UNITS
+                let stretch = (1147.0 * unit).ceil() / (1120.0 * unit)
+                let letters = text_contours(text, Dot { x: whole_pixels(d.x).to_f64(), y: whole_pixels(d.y).to_f64() }, size * FINE, -stretch)
+                c.fill([flattened(l) for l in letters], colour, false, page)
+            }
+        }
+    }
+    c
+}
+
+fn Canvas.line(mut c: Canvas, points: Vec<Dot>, pen: Pen, clip: Tiles) { c.fill(stroke(points, false, Pen { width: pen.width * FINE, ..pen }), pen.colour, false, clip) }
+
+fn Canvas.shape(mut c: Canvas, corners: Vec<Dot>, fill: u32, edge: Pen, clip: Tiles) {
+    c.fill([corners.clone()], fill, false, clip)
+    c.fill(stroke(corners, true, Pen { width: edge.width * FINE, ..edge }), edge.colour, false, clip)
+}
+
+/// The whole number of pixels next to `v`.
+fn whole_pixels(v: f64) -> i64 { (v + 0.5).floor().to_i64() }
+
+/// What has only level and upright sides lies on whole pixels, so that it is not blurred: between two pixels, or in the middle of them for a pen of an odd width.
+fn sharp(points: Vec<Dot>, pen: Pen) -> Vec<Dot> {
+    for i in 1..points.len() { if (points[i].x - points[i - 1].x).abs() >= 0.0001 && (points[i].y - points[i - 1].y).abs() >= 0.0001 { return points.clone() } }
+    let shift = if whole_pixels(pen.width * FINE) % 2 == 1 { 0.5 } else { 0.0 }
+    [Dot { x: whole_pixels(d.x).to_f64() + shift, y: whole_pixels(d.y).to_f64() + shift } for d in points]
+}
+
+fn circle(middle: Dot, radius: f64) -> Vec<Dot> {
+    let out: Vec<Dot> = []
+    for k in 0..80i64 {
+        let turn = k.to_f64() * std.f64.PI / 40.0
+        out.push(Dot { x: middle.x + radius * turn.cos(), y: middle.y + radius * turn.sin() })
+    }
+    out
+}
+
+/// The points of a curve, close enough for letters.
+fn flattened(c: Contour) -> Vec<Dot> {
+    let out: Vec<Dot> = [c.start]
+    for part in c.parts {
+        let from = out[out.len() - 1]
+        if part.by is .Some(by) {
+            for k in 1..8u64 {
+                let t = k.to_f64() / 8.0
+                let (u, v, w) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t)
+                out.push(Dot { x: u * from.x + v * by.x + w * part.to.x, y: u * from.y + v * by.y + w * part.to.y })
+            }
+        }
+        out.push(part.to)
+    }
+    out
+}
+
+// ---- the file ----
+
+fn packed(c: Canvas) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let sizes = std.bytes.Bytes.new()
+    sizes.push_u32_be(c.wide.to_u32())
+    sizes.push_u32_be(c.high.to_u32())
+    sizes.push_bytes(b"\x08\x02\x00\x00\x00")  // 8 bits each for red, green and blue
+    push_part(mut out, "IHDR", sizes)
+    let grain = std.bytes.Bytes.new()
+    let metre = (150.0 / 0.0254f64).round().to_u32()
+    grain.push_u32_be(metre)
+    grain.push_u32_be(metre)
+    grain.push_byte(1)
+    push_part(mut out, "pHYs", grain)
+    let row = (3 * c.wide).to_u64()
+    let rows = std.bytes.Bytes.with_capacity((row + 1) * c.high.to_u64())
+    for y in 0..c.high.to_u64() {
+        rows.push_byte(0)
+        rows.push_bytes(c.rgb.view_of()[y * row..(y + 1) * row])
+    }
+    push_part(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    push_part(mut out, "IEND", b"")
+    out.into_vec()
+}
+
+fn push_part(mut out: std.bytes.Bytes, name: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_str(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(std.bytes.of_str(name)), data))
+}

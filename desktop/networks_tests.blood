@@ -1,0 +1,161 @@
+namespace duplotrain
+
+fn all_of(kit: duplo.Kit, box: Vec<(u64, i64)>, limits: NetworkLimits) -> FoundNetworks { find_networks(kit, box, limits, { move l => .Some(l) }) }
+
+/// Those that `stones` direction stones make perfect.
+fn perfect_of(kit: duplo.Kit, box: Vec<(u64, i64)>, stones: u64) -> FoundNetworks {
+    find_networks(kit, box, NetworkLimits { whole_box: true }, { move l => try { perfect_network(kit.all, l, stones)? } catch { duplo.Refused { .. } => .None } })
+}
+
+/// What a search of a whole box finds: how many steps it takes and what it gives, in this order. The digest is FNV-1a over the
+/// words of all networks, see `words_of`.
+struct Whole { box: Vec<(u64, i64)>, limits: NetworkLimits, nodes: i64, dead_ends: i64, stop: duplo.Stop, networks: u64, digest: u64 }
+
+/// From the original. Where it ends without tables, it finds the same networks without them: the tables lose nothing.
+fn whole_boxes() -> Vec<Whole> {
+    [
+        Whole { box: [(duplo.BUFFER, 2), (duplo.STRAIGHT, 2), (duplo.CURVE, 2)], limits: NetworkLimits { most: 6 }, nodes: 112, dead_ends: 2, stop: .Exhausted, networks: 21, digest: 9613165463003816486 }
+        Whole { box: [(duplo.SWITCH, 1), (duplo.CURVE, 4), (duplo.STRAIGHT, 1), (duplo.BUFFER, 2)], limits: NetworkLimits { most: 8 }, nodes: 5307, dead_ends: 2494, stop: .Exhausted, networks: 49, digest: 4468488017002649402 }
+        Whole { box: [(duplo.CROSSING, 1), (duplo.CURVE, 4), (duplo.STRAIGHT, 1), (duplo.BUFFER, 2)], limits: NetworkLimits { most: 8 }, nodes: 3647, dead_ends: 1665, stop: .Exhausted, networks: 49, digest: 4468488017002649402 }
+        Whole { box: [(duplo.STRAIGHT, 3), (duplo.BUFFER, 2)], limits: NetworkLimits { whole_box: true }, nodes: 8, dead_ends: 0, stop: .Exhausted, networks: 1, digest: 9120515577541146673 }
+        Whole { box: [(duplo.STRAIGHT, 4), (duplo.BUFFER, 2)], limits: NetworkLimits { whole_box: true }, nodes: 10, dead_ends: 0, stop: .Exhausted, networks: 1, digest: 15727128890310603471 }
+        Whole { box: [(duplo.CURVE, 12)], limits: NetworkLimits { whole_box: true }, nodes: 24, dead_ends: 11, stop: .Exhausted, networks: 1, digest: 8415212542224698189 }  // 4096 steps without tables
+        Whole { box: [(duplo.SWITCH, 1), (duplo.CURVE, 12), (duplo.BUFFER, 1)], limits: NetworkLimits { whole_box: true, results: 50 }, nodes: 179, dead_ends: 84, stop: .Exhausted, networks: 3, digest: 6594985346191083273 }  // 291629 steps without tables
+        Whole { box: [(duplo.CROSSING, 1), (duplo.STRAIGHT, 4), (duplo.BUFFER, 4)], limits: NetworkLimits { whole_box: true }, nodes: 390, dead_ends: 0, stop: .Exhausted, networks: 11, digest: 17224504373792212961 }
+        Whole { box: [(duplo.SWITCH, 1), (duplo.CURVE, 3), (duplo.BUFFER, 3)], limits: NetworkLimits { whole_box: true }, nodes: 843, dead_ends: 0, stop: .Exhausted, networks: 40, digest: 10637503585224361073 }
+        Whole { box: [(duplo.SWITCH, 2), (duplo.STRAIGHT, 2), (duplo.BUFFER, 4)], limits: NetworkLimits { whole_box: true }, nodes: 1092, dead_ends: 0, stop: .Exhausted, networks: 33, digest: 13594859442681463534 }
+        // Two walks end in one switch, whose third port the last buffer closes.
+        Whole { box: [(duplo.SWITCH, 2), (duplo.CURVE, 4), (duplo.BUFFER, 2)], limits: NetworkLimits { most: 8 }, nodes: 6871, dead_ends: 3349, stop: .Exhausted, networks: 14, digest: 4127680286563552335 }
+        Whole { box: [(duplo.RAMP, 1), (duplo.SPAN, 1), (duplo.BUFFER, 2)], limits: NetworkLimits { whole_box: true }, nodes: 8, dead_ends: 0, stop: .Exhausted, networks: 1, digest: 8168825202330360474 }
+        Whole { box: [(duplo.RAMP, 2), (duplo.SPAN, 2), (duplo.STRAIGHT, 3), (duplo.BUFFER, 2), (duplo.SLOPE, 1)], limits: NetworkLimits { most: 9 }, nodes: 724, dead_ends: 0, stop: .ResultLimit, networks: 200, digest: 7065051235955460050 }
+        // Two road plates never lie side by side.
+        Whole { box: [(duplo.LEVEL_CROSSING, 2), (duplo.BUFFER, 2)], limits: NetworkLimits { whole_box: true }, nodes: 4, dead_ends: 0, stop: .Exhausted, networks: 0, digest: 14695981039346656037 }
+        Whole { box: [(duplo.CURVE, 12), (duplo.LEVEL_CROSSING, 4), (duplo.STRAIGHT, 2)], limits: NetworkLimits { whole_box: true }, nodes: 27897, dead_ends: 16895, stop: .Exhausted, networks: 8, digest: 4352644603663960553 }
+        Whole { box: [(duplo.OFFRAMP, 2), (duplo.STRAIGHT, 2), (duplo.BUFFER, 1), (duplo.CURVE, 1)], limits: NetworkLimits { most: 6 }, nodes: 52, dead_ends: 1, stop: .Exhausted, networks: 16, digest: 4923588262207611885 }
+        Whole { box: [(duplo.BUFFER, 2), (duplo.STRAIGHT, 3), (duplo.CURVE, 3)], limits: NetworkLimits { most: 8, results: 30 }, nodes: 60, dead_ends: 0, stop: .ResultLimit, networks: 30, digest: 18170234397185872244 }
+        Whole { box: [(duplo.CURVE, 12), (duplo.SWITCH, 2)], limits: NetworkLimits { nodes: 100 }, nodes: 100, dead_ends: 75, stop: .NodeLimit, networks: 1, digest: 8415212542224698189 }
+        Whole { box: [(duplo.CURVE, 12), (duplo.SWITCH, 2)], limits: NetworkLimits { nodes: 7 }, nodes: 7, dead_ends: 2, stop: .NodeLimit, networks: 0, digest: 14695981039346656037 }
+        Whole { box: [(duplo.CURVE, 12), (duplo.STRAIGHT, 2)], limits: NetworkLimits { most: 14 }, nodes: 191, dead_ends: 109, stop: .Exhausted, networks: 2, digest: 7250766946325317820 }
+        Whole { box: [(duplo.CURVE, 12), (duplo.SWITCH, 2)], limits: NetworkLimits { nodes: 1 }, nodes: 1, dead_ends: 0, stop: .NodeLimit, networks: 0, digest: 14695981039346656037 }
+        // Bars of every length, up to the 400 pieces that a search lays at most.
+        Whole { box: [(duplo.STRAIGHT, 1500), (duplo.BUFFER, 2)], limits: NetworkLimits { most: 1600, results: 5000 }, nodes: 800, dead_ends: 1, stop: .PieceLimit, networks: 399, digest: 15429651876661334714 }
+    ]
+}
+
+fn numbers(x: duplo.Alg) -> str { "${x.a},${x.b},${x.c},${x.d}" }
+
+/// The pieces of a layout with their places, and its joints.
+fn words_of(kit: duplo.Kit, l: duplo.Layout) -> str {
+    let out = std.bytes.Bytes.new()
+    for p in l.placed {
+        let at = p.at.exact()
+        out.push_str("${kit.all.list[p.kind].id} ${numbers(at.x)};${numbers(at.y)};${numbers(at.z)};${at.heading} ")
+    }
+    for (a, b) in l.links() { out.push_str("${a.show()}-${b.show()} ") }
+    duplo.text_of(out)
+}
+
+fn digest(texts: Vec<str>) -> u64 {
+    let out: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(std.text.join(texts, " | ")) { out = (out ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    out
+}
+
+test "find_networks finds what the original does, in its order and with its steps" {
+    let kit = duplo.Kit.new()
+    for w in whole_boxes() {
+        let f = all_of(kit, w.box, w.limits)
+        assert f.layouts.len() == w.networks && f.nodes == w.nodes && f.dead_ends == w.dead_ends && f.stop == w.stop
+        assert digest([words_of(kit, l) for l in f.layouts]) == w.digest
+    }
+}
+
+test "find_networks takes no step for a whole box that it may not lay, and ends when there is no more room" {
+    let kit = duplo.Kit.new()
+    let f = all_of(kit, [(duplo.BUFFER, 2), (duplo.STRAIGHT, 9)], NetworkLimits { most: 10, whole_box: true })
+    assert f.layouts.len() == 0 && f.nodes == 0 && f.stop == .PieceLimit
+    assert all_of(kit, [(duplo.BUFFER, 2), (duplo.STRAIGHT, 9)], NetworkLimits { most: 11, whole_box: true }).layouts.len() == 1
+    // Bars of two pieces, of three and of four: the third fills the room for nine.
+    let bars = all_of(kit, [(duplo.BUFFER, 2), (duplo.STRAIGHT, 9)], NetworkLimits { room: 9 })
+    assert bars.layouts.len() == 3 && bars.stop == .ResultLimit
+}
+
+test "find_networks gives closed track that could be laid piece by piece, each curve once" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.BUFFER, 2), (duplo.STRAIGHT, 2), (duplo.CURVE, 3)]
+    let f = all_of(kit, box, NetworkLimits { most: 7 })
+    let forms: Set<Form> = Set.new()
+    assert f.layouts.len() > 20
+    for l in f.layouts {
+        assert l.is_closed(kit.all) && l.joint_issues(kit.all).len() == 0 && !l.overlaps(kit.all, kit.shapes, 0) && forms.insert(Curve.of(l, kit.all).form())
+        // The first piece is the one whose turn it was: no other that comes before it in the alphabet is in the network.
+        assert l.placed.all { p => kit.letter[p.kind] >= kit.letter[l.placed[0].kind] }
+        let again = duplo.Layout.empty(kit.all)
+        let _ = again.put(l.placed[0].kind, l.placed[0].at.clone())
+        for i in 1..l.len() {
+            for (a, b) in l.links() { if b.piece == i && again.len() == i { let _ = again.attach(kit.all, l.placed[i].kind, b.port, a)? } }
+            assert again.placed[i].at == l.placed[i].at
+        }
+        for (a, b) in l.links() { if again.joined(a).is_none() { again.join(kit.all, a, b, false)? } }
+        assert again.links() == l.links()
+    }
+}
+
+test "find_networks lays what an accept function made of a network, and goes on when it refuses one" {
+    let kit = duplo.Kit.new()
+    // The level crossing carries no stone. The bar with it is refused, the same bar of straights is not.
+    let box: Vec<(u64, i64)> = [(duplo.BUFFER, 2), (duplo.STRAIGHT, 2), (duplo.LEVEL_CROSSING, 1)]
+    let f = find_networks(kit, box, NetworkLimits { most: 5 }, { move l => try { perfect_network(kit.all, l, 2)? } catch { duplo.Refused { .. } => .None } })
+    assert f.layouts.len() == 3
+    for l in f.layouts { assert l.stones.len() == 2 && classify(l, kit.all, MOST_RUNS)?.perfectly }
+}
+
+test "find_networks finds shuttles and rings perfect with as many stones as they need" {
+    let kit = duplo.Kit.new()
+    let shuttle: Vec<(u64, i64)> = [(duplo.STRAIGHT, 3), (duplo.BUFFER, 2)]
+    assert perfect_of(kit, shuttle, 1).layouts.len() == 0 && perfect_of(kit, shuttle, 2).layouts.len() == 1
+    let ring: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 2)]
+    assert perfect_of(kit, ring, 0).layouts.len() == 0 && perfect_of(kit, ring, 1).layouts.len() == 1
+    // A buffer sends the train back to the branch it came from, so of three arms it never sees the third.
+    let star: Vec<(u64, i64)> = [(duplo.SWITCH, 1), (duplo.STRAIGHT, 3), (duplo.BUFFER, 3)]
+    assert all_of(kit, star, NetworkLimits { whole_box: true }).layouts.len() > 0 && perfect_of(kit, star, 3).layouts.len() == 0
+}
+
+test "find_networks gives none with fewer pieces than are wanted" {
+    let kit = duplo.Kit.new()
+    let f = all_of(kit, [(duplo.BUFFER, 2), (duplo.STRAIGHT, 3)], NetworkLimits { least: 4 })
+    assert f.stop == .Exhausted && f.layouts.len() == 2 && f.layouts.all { l => l.len() >= 4 }
+}
+
+test "find_networks joins no ends that meet but do not go together" {
+    // The top of a ramp takes no ordinary track, so these two half circles make no ring.
+    let kit = kit_with("[{\"id\": \"bent\", \"port_kinds\": [\"track\", \"ramp_top\"], \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 180}]}]}, {\"id\": \"curved\", \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 180}]}]}]")?
+    assert all_of(kit, [(duplo.REAL_PIECES, 1), (duplo.REAL_PIECES + 1, 1)], NetworkLimits {}).layouts.len() == 0
+    assert all_of(kit, [(duplo.REAL_PIECES + 1, 2)], NetworkLimits {}).layouts.len() == 1
+}
+
+test "find_networks opens both ends again that it had joined" {
+    // Quarters of a circle, and forks that bend both ways: some joints are made long after the ends met. The numbers are the original's.
+    let kit = kit_with("[{\"id\": \"q\", \"width\": 32, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 128, \"degrees\": 90}]}]}, {\"id\": \"y\", \"width\": 32, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 128, \"degrees\": 90}]}, {\"segments\": [{\"type\": \"arc\", \"radius\": 128, \"degrees\": -90}]}]}]")?
+    let f = all_of(kit, [(duplo.REAL_PIECES, 6), (duplo.REAL_PIECES + 1, 2)], NetworkLimits { most: 9 })
+    assert f.nodes == 648 && f.dead_ends == 399 && f.stop == .Exhausted && f.layouts.len() == 4
+}
+
+test "find_networks takes pieces of any shape" {
+    // Rings of twelve wide pieces, on the grid and off it. Each touches only its neighbours.
+    for (radius, width, rings) in [("512", 96u64, 1u64), ("1024", 192, 1), ("\"3585/7\"", 96, 1), ("256", 160, 1), ("256", 560, 0)] {
+        let kit = kit_with("[{\"id\": \"curve\", \"width\": $width, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": $radius, \"degrees\": 30}]}]}]")?
+        let f = all_of(kit, [(duplo.CURVE, 12)], NetworkLimits { whole_box: true })
+        assert f.layouts.len() == rings && f.stop == .Exhausted
+    }
+    // One long rail is the same bar as two short ones.
+    let kit = kit_with("[{\"id\": \"long\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 256}]}]}]")?
+    let f = all_of(kit, [(duplo.STRAIGHT, 2), (duplo.REAL_PIECES, 1), (duplo.BUFFER, 2)], NetworkLimits { least: 3, most: 4 })
+    let same: u64 = 0
+    for l in f.layouts { if Curve.of(l, kit.all).length() == 384.0 { same += 1 } }
+    assert same == 1
+    // Six bends of 60 degrees and two rails of 255.9 mm make one oval.
+    let odd = kit_with("[{\"id\": \"long\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": \"2559/10\"}]}]}, {\"id\": \"bend\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 60}]}]}]")?
+    let ovals = all_of(odd, [(duplo.REAL_PIECES, 2), (duplo.REAL_PIECES + 1, 6)], NetworkLimits { whole_box: true })
+    assert ovals.layouts.len() == 1 && ovals.stop == .Exhausted && ovals.layouts[0].is_closed(odd.all)
+}
