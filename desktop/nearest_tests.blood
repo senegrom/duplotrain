@@ -1,0 +1,11 @@
+/// What is proposed for a word that nobody knows. The answers are those of Python's `difflib`.
+namespace duplotrain
+
+test "the names most like a word are proposed, three at most, by the alphabet" {
+    let pieces: Vec<str> = ["curve", "crossing", "level_crossing", "straight", "switch", "slope", "span", "ramp", "buffer", "offramp"]
+    let options: Vec<str> = ["--max-nodes", "--max-results", "--max-pieces", "--min-pieces"]
+    assert nearest("ramps", pieces) == ["offramp", "ramp"] && nearest("crosing", pieces) == ["crossing", "level_crossing"] && nearest("zebra", pieces) == []
+    assert nearest("--max-runs", options) == ["--max-nodes", "--max-pieces", "--max-results"]
+    assert nearest("--maxp", ["--max-pieces", "--map", "--max", "--maxi"]) == ["--map", "--max", "--maxi"]
+    assert did_you_mean("strait", pieces) == " Did you mean 'straight'?" && did_you_mean("ramps", pieces) == " (Did you mean one of: 'offramp', 'ramp'?)" && did_you_mean("zebra", pieces) == ""
+}

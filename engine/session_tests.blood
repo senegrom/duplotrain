@@ -138,7 +138,7 @@ test "a project that is opened can be undone, and a session that comes back begi
     p.ask("undo", "")
     assert p.saved() == mine
     p.ask("restore", "\"data\":$theirs")
-    assert p.saved() == theirs && p.session.history.len() == 1 && p.session.future.len() == 0
+    assert p.saved() == theirs && p.session.history.len() == 1 && p.session.edits.len() == 1 && p.session.future.len() == 0
     // With one wrong part nothing of it is taken.
     for (good, wrong) in [("\"unlimited\":false", "\"unlimited\":1"), ("\"curve\":", "\"curves\":"), ("\"stone_horn\":", "\"stone_blue\":"), ("duplotrain-session/1", "duplotrain-session/2"), ("duplotrain-layout/1", "duplotrain-layout/2")] {
         assert theirs.contains(good)
@@ -197,7 +197,7 @@ test "a count is a whole number from 0 to 10000, or the digits that were typed" 
         p.ask("inventory", "\"counts\":{\"straight\":$typed}")
         assert p.refusal() == "" && p.number("inventory.owned.straight") == n
     }
-    for typed in ["-1", "10001", "1.0", "true", "null", "\"\"", "\"-1\"", "\" 1\"", "\"100000\"", "\"\u{661}\"", "[1]"] {
+    for typed in ["-1", "10001", "1.0", "true", "null", "\"\"", "\"-1\"", "\" 1\"", "\"100000\"", "\"000010\"", "\"\u{661}\"", "[1]"] {
         p.ask("inventory", "\"counts\":{\"curve\":3,\"straight\":$typed}")
         assert p.refusal() == "counts must be whole numbers from 0 to 10000" && p.number("inventory.owned.curve") == -1 && left_of(p.session.inventory, CURVE) == 24
     }
@@ -247,6 +247,16 @@ test "suggestions count at their revision only, and only as far as the box goes"
     assert p.refusal() == "" && p.pieces() == 12 && p.session.layout().is_closed(p.session.kit.all)
     p.ask("undo", "")
     assert p.pieces() == 6 && p.session.offers.len() == 0
+}
+
+test "a search whose finds are looked at rests" {
+    let p = Page.new()
+    p.lay("curve 6")
+    p.ask("search/start", "")
+    let id = p.words("job_id")
+    assert p.words("status") == "running"
+    p.ask("search/publish", "\"job_id\":\"$id\"")
+    assert p.session.search[0].status == "paused"
 }
 
 test "a search ends after twenty minutes without a question, and every question counts" {

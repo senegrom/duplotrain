@@ -37,6 +37,16 @@ test "Curve.form does not see where one segment ends and the next begins" {
     }
 }
 
+test "Curve.form finds the same grade for lengths that are no fractions" {
+    // Both ramps climb an eighth of their length, and so does the one in their place.
+    let odd = duplo.Alg { a: part_of("64"), b: part_of("32"), c: part_of("16"), d: part_of("8") }
+    let first: duplo.Segment = .Ramp { run: odd.clone(), rise: duplo.Alg { a: part_of("8"), b: part_of("4"), c: part_of("2"), d: part_of("1") } }
+    let whole: duplo.Segment = .Ramp { run: odd.times(2).add(duplo.Alg.whole(8)), rise: duplo.Alg { a: part_of("17"), b: part_of("8"), c: part_of("4"), d: part_of("2") } }
+    let second: duplo.Segment = .Ramp { run: odd.add(duplo.Alg.whole(8)), rise: duplo.Alg { a: part_of("9"), b: part_of("4"), c: part_of("2"), d: part_of("1") } }
+    let form = one_after_the_other([whole]).form()
+    for turn in 0..24i64 { assert elsewhere([first.clone(), second.clone()], turn, false).form() == form }
+}
+
 test "Curve.form counts track that lies twice once, whatever its order" {
     let all = duplo.Pieces.new()
     let l = laid(all, "S S L U A L")?

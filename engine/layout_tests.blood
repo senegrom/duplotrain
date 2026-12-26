@@ -195,7 +195,7 @@ test "a layout file of another kind, or with a part missing, is refused" {
         ("duplotrain-layout/1", "duplotrain-layout/99", "unrecognised layout format (expected duplotrain-layout/1)"), ("\"x\":[\"0\",", "\"x\":[", "frame x must contain exactly 4 coefficients")
         ("\"heading\":0", "\"heading\":0.0", "frame heading out of bounds"), ("\"heading\":0", "\"heading\":1000001", "frame heading out of bounds"), ("\"piece\":\"straight\"", "\"piece\":\"kurve\"", "layout uses unknown piece 'kurve'")
         ("\"piece\":\"straight\"", "\"piece\":7", "invalid piece id"), ("\"placements\":[", "\"places\":[", "placements must be a list (limit 1500)"), ("\"accessories\":[]", "\"accessories\":[[0,\"stone_stop\",2]]", "placement 0 has no port 2")
-        ("\"accessories\":[]", "\"accessories\":[[0,\"stone_blue\"]]", "unknown action stone 'stone_blue'"), ("\"accessories\":[]", "\"accessories\":[[0]]", "accessory rows must be [index, stone] or [index, stone, port]")
+        ("\"accessories\":[]", "\"accessories\":[[0,\"stone_blue\"]]", "unknown action stone 'stone_blue'"), ("\"accessories\":[]", "\"accessories\":[[0,\"stone_stop\",65]]", "accessory port out of bounds"), ("\"accessories\":[]", "\"accessories\":[[0]]", "accessory rows must be [index, stone] or [index, stone, port]")
     ] { assert loading(all, file_with(all, part, changed)?) == why }
     // Headings go round.
     assert Layout.from_json(all, Json.read(file_with(all, "\"heading\":0", "\"heading\":-23")?)?)?.placed[0].at.heading() == 1

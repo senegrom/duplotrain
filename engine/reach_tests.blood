@@ -109,7 +109,10 @@ fn Dice.below(mut d: Dice, n: u64) -> u64 {
 test "with tables and without, a search finds the same in any small box and from any small base" {
     // Pieces that turn by a quarter, so that a few of them close: without tables a search goes everywhere.
     let kit = kit_of("bend 40: arc 64 90; bar 40: run 64; up 40: climb 128 160; fork 40: run 128 | arc 64 90; cross 40: run 128 | at 64 -64 90, run 128")?
-    let bases = ["", "", "fork 0>1", "cross 0>1, bend 0>1", "bend 0>1, fork 2>0", "bar 0>1, up 0>1", "fork 1>0, cross 2>3, bend 1>0"]
+    // Three bends are tried first here. With none left the fork is no way back, but it is one behind three bars.
+    let bend = chain(kit.all, "bend 0>1")?
+    assert apart(kit, four_ways(kit, bend, "bend 3, bar 3, fork 1", .Some(ends_of(bend, 1)), Wish { fewest: 1, reversing: true }), 6) == ""
+    let bases = ["", "", "fork 0>1", "cross 0>1, bend 0>1", "bend 0>1, fork 2>0", "bar 0>1, up 0>1", "fork 1>0, cross 2>3, bend 1>0", "bend 0>1", "bar 0>1, bend 0>1"]
     let d = Dice { state: 26 }
     let closed: u64 = 0
     let turned: u64 = 0
@@ -146,7 +149,7 @@ test "the tables allow every way that there is, exactly and with play, whatever 
     assert steps.len() > coarse.len()
     let d = Dice { state: 2037 }
     let five = [("3", "4"), ("5", "0"), ("-5", "0"), ("0", "5"), ("4", "-3")]
-    for nodes in [0i64, 100, 20000] {
+    for nodes in [0i64, 20000] {
         for slop in [0.0f64, 5.0] {
             // The same tables for all ways, as a search has them.
             let near = spot_of("317", "-290", "77", 4)

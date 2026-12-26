@@ -154,6 +154,13 @@ test "classify gives no verdict when it would take too many runs" {
     assert v.runs == 6 && !v.locally
 }
 
+test "classify sets every switch every way, also one with three" {
+    let kit = kit_with("[{\"id\": \"trident\", \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": 30}]}, {\"segments\": [{\"type\": \"straight\", \"run\": 128}]}, {\"segments\": [{\"type\": \"arc\", \"radius\": 256, \"degrees\": -30}]}]}]")?
+    let l = duplo.Layout.empty(kit.all)
+    for _ in 0..2u64 { let _ = l.put(duplo.REAL_PIECES, duplo.Pose.origin()) }
+    assert classify(l, kit.all, MOST_RUNS)?.runs == 72  // eight ends, nine settings
+}
+
 test "is_perfect says what classify does, but needs no more trains than the first that fails" {
     let all = duplo.Pieces.new()
     let oval = closed(all, OVAL)?

@@ -55,8 +55,7 @@ struct Trains { drive: duplo.Drive, starts: Vec<duplo.End> }
 
 fn Trains.on(l: duplo.Layout, all: duplo.Pieces) -> Trains {
     let drive = duplo.Drive.new(all, l)
-    // No train comes in by a bumper, also where a junction has one.
-    let starts: Vec<duplo.End> = [e for e in drive.starts(all) if !all.list[l.placed[e.piece].kind].ports[e.port].sealed]
+    let starts = drive.starts(all)
     Trains { drive, starts }
 }
 

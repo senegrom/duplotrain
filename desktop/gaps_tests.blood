@@ -48,6 +48,18 @@ test "closest_gaps keeps equal gaps in the order of the ends" {
     }
 }
 
+test "closest_gaps tells gaps apart that are less than a millimetre" {
+    let all = duplo.Pieces.new()
+    let l = duplo.Layout.empty(all)
+    for (y, x) in [(0i64, "515/4"), (1000, "257/2"), (2000, "513/4")] {
+        let _ = l.put(duplo.STRAIGHT, spot(0, y, 0, 0))
+        let _ = l.put(duplo.STRAIGHT, duplo.Pose.of(duplo.Place { x: duplo.Alg.fraction(part_of(x)), y: duplo.Alg.whole(y), ..duplo.ORIGIN.exact() }))
+    }
+    let gaps = closest_gaps(l, all, 3)
+    assert gaps[0].size == 0.25 && gaps[1].size == 0.5 && gaps[2].size == 0.75
+    assert closest_gaps(l, all, 1)[0].a == end(4, 1)
+}
+
 test "closest_gaps keeps only the gaps it was asked for, also where hundreds of pieces lie on one spot" {
     let all = duplo.Pieces.new()
     let l = duplo.Layout.empty(all)

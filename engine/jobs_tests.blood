@@ -116,11 +116,6 @@ test "both ends search in turns, each twice as long as the last, within one boun
     }
     assert turns[..5].to_vec() == [(0, 1024), (1, 1024), (0, 2048), (1, 2048), (0, 4096)]
     assert p.nodes() == 60000
-    // A harder search spends the double, from both ends again.
-    let before = [c.nodes for c in p.cursors]
-    p.search_harder()
-    let (none, how) = run_pair(kit, mut p, 1)
-    assert none.len() == 0 && how == "limited" && p.nodes() == 120000 && p.cursors[0].nodes > before[0] && p.cursors[1].nodes > before[1]
 }
 
 test "when one end can go no further, the other spends what is left of the stage" {
@@ -132,6 +127,9 @@ test "when one end can go no further, the other spends what is left of the stage
     p.cursors[0].cut = true
     while !(p.cursors[2].nodes > 0 || p.cursors[3].nodes > 0) { let _ = p.step(kit) }
     assert p.cursors[0].nodes == 0 && p.cursors[1].nodes == 25000
+    // The next stage has a bound of its own.
+    let (none, how) = run_pair(kit, mut p, 1)
+    assert none.len() == 0 && how == "limited" && p.cursors[2].nodes + p.cursors[3].nodes == 60000
 }
 
 test "what the whole box has proven counts for every stage" {
@@ -267,6 +265,7 @@ test "suggestions are sorted by what the user asks for, exact ones first" {
         ("discovery", [1, 2, 3, 4, 0]), ("pieces", [2, 3, 4, 1, 0]), ("scarce", [4, 1, 3, 2, 0]), ("junctions", [1, 3, 4, 2, 0]), ("bridges", [1, 2, 4, 3, 0])
     ]
     for (sort, order) in wanted { assert ranked(offers, kit, find_sort(.Text(sort.clone())) ?? 99, 1, stock) == order }
+    assert offers[4].cost(kit, find_sort(.Text("scarce")) ?? 99, 1, stock) == 0.1  // two curves of twenty
     let by_size = ranked(offers, kit, find_sort(.Text("footprint")) ?? 99, 1, stock)
     for i in 1..4u64 { assert offers[by_size[i - 1]].cost(kit, 2, 1, stock) <= offers[by_size[i]].cost(kit, 2, 1, stock) }
     assert by_size[4] == 0
@@ -295,12 +294,49 @@ test "ends that no piece can bring together are told with the reason, without a 
     assert job_for(kit, chain(kit.all, "ramp 0>1, span 0>1")?, "straight 8, curve 12, ramp 1, span 1", "{}")?.status == "running"
 }
 
+test "an arch whose foot rests on a ramp can be joined though the box has nothing for it" {
+    let kit = Kit.new()
+    let stock = box_in(kit.all, "straight 4")
+    let l = chain(kit.all, "ramp 0>1")?
+    let arch = l.put(SPAN, spot_of("320", "0", "288/5", 0))
+    assert joint_gap_reason(kit, l, [port_of(arch, 0)], stock).is_none()
+    assert (joint_gap_reason(kit, l.remove(0), [port_of(0, 0)], stock) ?? "").contains("no piece left can join that end")
+}
+
+test "whoever wants more gets twice as many, or eight more than there are" {
+    let kit = Kit.new()
+    let (l, _) = half_ring(kit)?
+    let j = job_for(kit, l, "curve 12, straight 8", "{\"max_results\": 1}")?
+    let targets: Vec<u64> = []
+    for _ in 0..3u64 {
+        j.settled(kit)
+        j.more(false)
+        targets.push(j.target)
+    }
+    assert targets == [9, 18, 36]
+}
+
 test "two gaps are closed by one plan, with the pieces that the first has left" {
     let kit = Kit.new()
     let ring = closed_up(kit.all, chain(kit.all, "curve 0>1 *12")?)?.remove(7).remove(2)
     let j = job_for(kit, ring, "curve 2", "{\"all_gaps\": true, \"max_results\": 1}")?
     j.settled(kit)
     assert j.offers.len() == 1 && j.offers[0].layout.len() == 12 && j.offers[0].layout.is_closed(kit.all) && j.offers[0].layout.joint_issues(kit.all).len() == 0
+    // The bound on pieces is one for the whole plan.
+    for (pieces, plans) in [(1i64, 0u64), (2, 1)] {
+        let k = job_for(kit, ring, "curve 2", "{\"all_gaps\": true, \"max_pieces\": $pieces}")?
+        k.settled(kit)
+        assert k.offers.len() == plans
+    }
+    // A crossing closes a gap and opens another one: such a plan goes no further.
+    let oval = closed_up(kit.all, chain(kit.all, "curve 0>1 *6, straight 0>1, curve 0>1 *6, straight 0>1")?)?.remove(13).remove(6)
+    let round = job_for(kit, oval, "crossing 2", "{\"all_gaps\": true}")?
+    let deepest: u64 = 0
+    while round.status == "running" {
+        round.tick(kit, 1)
+        deepest = std.num.max(deepest, round.plans[0].plans.len())
+    }
+    assert round.offers.len() == 0 && deepest == 1
     // One curve less closes one gap, which is no plan.
     let short = job_for(kit, ring, "curve 1", "{\"all_gaps\": true}")?
     short.settled(kit)
@@ -416,6 +452,11 @@ test "trains that ran out of their steps leave the question open" {
     cut.limited = 1
     while cut.status == "running" { cut.tick(kit, 32) }
     assert cut.status == "limited" && !cut.complete && cut.runs == 50
+    // A plain ring loops and is complete, but every piece is driven one way only.
+    let l = closed_up(kit.all, chain(kit.all, "curve 0>1 *12")?)?
+    let ring = RouteJob.new(kit, l, 1, .Table([]), "job", 0.0)?
+    while ring.status == "running" { ring.tick(kit, 32) }
+    assert ring.complete && ring.some_loop && ring.not_looping.is_none() && ring.not_complete.is_none() && ring.not_perfect.is_some()
     let long = trains(kit)?
     long.passes = 10000000
     long.tick(kit, 1)
@@ -428,6 +469,8 @@ test "a harder search is harder for every gap, up to 128 pieces and sixteen time
     let j = job_for(kit, ring, "curve 2", "{\"all_gaps\": true, \"max_results\": 1, \"max_pieces\": 2}")?
     while j.plans[0].plans[0].pair.len() == 0 { j.tick(kit, 1) }
     assert j.plans[0].plans[0].pair[0].cursors[0].cap == 60000 && j.plans[0].cap == NODES_FOR_ALL
+    // Of gaps that are alike the first one is closed first.
+    assert j.plans[0].plans[0].pair[0].cursors[0].grow == ring.open_ends(kit.all)[0]
     j.settled(kit)
     j.more(true)
     while j.plans[0].plans[0].pair.len() == 0 { j.tick(kit, 1) }
@@ -443,4 +486,16 @@ test "a harder search is harder for every gap, up to 128 pieces and sixteen time
         k.answer(kit, .Table([]), mut o)?
         assert read(text_of(o.bytes)).is_set("can_harden") == offered
     }
+}
+
+test "every setting of the switches gets its turn, the last switch first, and of equal runs the shorter one is told" {
+    let kit = Kit.new()
+    let j = RouteJob.new(kit, chain(kit.all, "switch 0>1, switch 1>0")?, 1, .Table([]), "job", 0.0)?
+    let settings: Vec<Vec<u64>> = []
+    for _ in 0..4u64 {
+        settings.push(j.tongues.clone())
+        for _ in 0..j.starts.len() { j.tick(kit, 1) }
+    }
+    assert settings == [[0, 0], [0, 1], [1, 0], [1, 1]]
+    assert better((3, 1, true, -5), (3, 1, true, -6)) && !better((3, 1, true, -6), (3, 1, true, -5)) && better((3, 1, true, -9), (3, 1, false, -5)) && better((4, 0, false, -9), (3, 1, true, -5))
 }

@@ -120,7 +120,7 @@ fn exactly(x: f64) -> rational.Rational { rational.Rational.from_f64(x) ?? ratio
 /// What curves have in common that can be laid onto each other: moved, turned by steps of 15 degrees, or turned over. Two curves
 /// are the same exactly when their forms are equal.
 @derive(Eq, Hash)
-pub struct Form { parts: Vec<Vec<rational.Rational>> }
+pub struct Form { text: str }
 
 /// A way to lay a curve down: turned over first, if at all, and then round.
 @derive(Copy)
@@ -158,7 +158,13 @@ pub fn Curve.form(c: Curve) -> Form {
         let other = c.laid(ways[i])
         if other < best { best = other }
     }
-    Form { parts: best }
+    // As text, for that takes a tenth of the room: a search keeps the forms of all it has found.
+    let out = std.bytes.Bytes.new()
+    for part in best {
+        for q in part { out.push_str("$q ") }
+        out.push_byte('\n')
+    }
+    Form { text: duplo.text_of(out) }
 }
 
 /// How many runs and bends there are for each heading.

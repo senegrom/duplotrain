@@ -1,31 +1,11 @@
 namespace duplotrain
 
-/// All loops of the box, as many as `results`.
-fn loops_of(kit: duplo.Kit, box: Vec<(u64, i64)>, results: u64) -> Vec<duplo.Found> {
-    let search = duplo.Loops.new(kit, box, duplo.Wish { fewest: 4, use_all: true }, duplo.Limits { nodes: 2000000, results, pieces: 400 })
-    while search.next(kit) is .Some(f) { search.keep(move f) }
-    search.ranked(kit)
-}
-
-test "perfect_loops gives every curve once, with one stone" {
-    let kit = duplo.Kit.new()
-    // An oval, two parallelograms and a rounded square.
-    let plain = perfect_loops(kit.all, loops_of(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 100))?
-    assert plain.len() == 4
-    for l in plain { assert l.stones.len() == 1 && l.stones[0].stone == duplo.DIRECTION_STONE && classify(l, kit.all, MOST_RUNS)?.perfectly }
-    let forms: Vec<Form> = [Curve.of(l, kit.all).form() for l in plain]
-    // With two level crossings ten loops can be laid, and they are the same four curves.
-    let more = loops_of(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 2), (duplo.LEVEL_CROSSING, 2)], 100)
-    let crossed = perfect_loops(kit.all, more)?
-    assert more.len() == 10 && crossed.len() == 4
-    for l in crossed { assert forms.contains(Curve.of(l, kit.all).form()) }
-}
-
-test "perfect_loops leaves out loops without a straight, with a gap or with an open end" {
+test "perfect_ring gives a loop its stone if it has a straight and no open end" {
     let all = duplo.Pieces.new()
-    let oval = closed(all, OVAL)?
-    assert perfect_loops(all, [found(closed(all, "L*12")?, 0.0), found(oval, 1.5), found(closed(all, "switch.0.1 S L*6 S L*5")?, 0.0)])?.len() == 0
-    assert perfect_loops(all, [found(oval, 0.0), found(oval, 0.0)])?.len() == 1
+    if perfect_ring(all, closed(all, "L*6 S L*6 S")?)? is .Some(l) {
+        assert l.stones == [duplo.Clip { piece: 6, stone: duplo.DIRECTION_STONE, port: .None }] && classify(l, all, MOST_RUNS)?.perfectly
+    } else { assert false }
+    for words in ["L*12", "switch.0.1 S L*6 S L*5"] { assert perfect_ring(all, closed(all, words)?)?.is_none() }
 }
 
 test "perfect_network guards every buffer and adds a stone only if there is one" {
@@ -41,40 +21,66 @@ test "perfect_network guards every buffer and adds a stone only if there is one"
     assert perfect_network(all, laid(all, "buffer.1.0 L B")?, 5)?.is_none()  // a curve carries no stone
 }
 
-/// How many finds there are of each kind.
-fn kinds_of(p: PerfectTrack) -> (u64, u64, u64) {
-    let out: (u64, u64, u64) = (0, 0, 0)
-    for f in p.found { if f.how == "ring" { out.0 += 1 } else if f.how == "dogbone" { out.1 += 1 } else { out.2 += 1 } }
+/// How many rings, teardrops, dogbones and networks there are.
+fn kinds_of(p: PerfectTrack) -> (u64, u64, u64, u64) {
+    let out: (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for f in p.found { if f.how == "ring" { out.0 += 1 } else if f.how == "teardrop" { out.1 += 1 } else if f.how == "dogbone" { out.2 += 1 } else { out.3 += 1 } }
     out
 }
 
-test "perfect_track finds rings, dogbones and networks, each curve once" {
+test "perfect_track finds rings, teardrops, dogbones and networks, each curve once" {
     let kit = duplo.Kit.new()
-    let hunts: Vec<(Vec<(u64, i64)>, u64, NetworkLimits, (u64, u64, u64))> = [
-        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 1, NetworkLimits {}, (6, 0, 0))
-        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 1, NetworkLimits { whole_box: true }, (4, 0, 0))
-        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 0, NetworkLimits {}, (0, 0, 0))
-        ([(duplo.CURVE, 24), (duplo.STRAIGHT, 2), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 8 }, (0, 1, 0))
-        ([(duplo.CURVE, 25), (duplo.STRAIGHT, 5), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6 }, (0, 9, 0))
-        ([(duplo.CURVE, 25), (duplo.STRAIGHT, 3), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6, whole_box: true }, (0, 2, 0))
-        ([(duplo.STRAIGHT, 4), (duplo.BUFFER, 2), (duplo.RAMP, 2), (duplo.SPAN, 2)], 2, NetworkLimits { most: 10 }, (0, 0, 34))
-        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 3), (duplo.BUFFER, 2), (duplo.SWITCH, 1)], 2, NetworkLimits { most: 6 }, (2, 0, 7))
+    let hunts: Vec<(Vec<(u64, i64)>, u64, NetworkLimits, (u64, u64, u64, u64))> = [
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 1, NetworkLimits {}, (6, 0, 0, 0))
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 1, NetworkLimits { whole_box: true }, (4, 0, 0, 0))
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 0, NetworkLimits {}, (0, 0, 0, 0))
+        ([(duplo.CURVE, 24), (duplo.STRAIGHT, 2), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 8 }, (0, 0, 1, 0))
+        ([(duplo.CURVE, 25), (duplo.STRAIGHT, 5), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6 }, (0, 0, 24, 0))
+        ([(duplo.CURVE, 25), (duplo.STRAIGHT, 3), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6, whole_box: true }, (0, 0, 2, 0))
+        // Between the loops lie five straights, or one if each loop has two of them, and in the next box none.
+        ([(duplo.CURVE, 24), (duplo.STRAIGHT, 5), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6, whole_box: true }, (0, 0, 5, 0))
+        ([(duplo.CURVE, 24), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6 }, (0, 0, 1, 0))
+        ([(duplo.STRAIGHT, 4), (duplo.BUFFER, 2), (duplo.RAMP, 2), (duplo.SPAN, 2)], 2, NetworkLimits { most: 10 }, (0, 0, 0, 34))
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 3), (duplo.BUFFER, 2), (duplo.SWITCH, 1)], 2, NetworkLimits { most: 6 }, (2, 7, 0, 7))  // three tails behind one loop, and one straight behind four loops with two
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 1), (duplo.SWITCH, 1), (duplo.BUFFER, 1)], 1, NetworkLimits { most: 6, whole_box: true }, (0, 1, 0, 0))
     ]
     for (box, stones, limits, wanted) in hunts {
         let p = perfect_track(kit, box, stones, limits)
         assert kinds_of(p) == wanted && p.undecided == 0
         let forms: Set<Form> = Set.new()
         for f in p.found {
-            assert f.layout.stones.len() <= stones && can_build(box, f.layout, limits.whole_box) && !f.layout.overlaps(kit.all, kit.shapes, 0)
+            assert f.layout.stones.len() <= stones && !f.layout.overlaps(kit.all, kit.shapes, 0) && (!limits.whole_box || f.layout.len().to_i64() == count_of(box))
+            assert f.layout.counts().all { u => (box.any { b => b.0 == u.0 && b.1 >= u.1.to_i64() }) }
             assert classify(f.layout, kit.all, MOST_RUNS)?.perfectly && forms.insert(Curve.of(f.layout, kit.all).form())
         }
     }
 }
 
+test "perfect_dogbone refuses one whose loops would lie on each other" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 40), (duplo.STRAIGHT, 5), (duplo.SWITCH, 2)]
+    if perfect_dogbone(kit, box, teardrop(kit.all, "S $TEARDROP")?, false)? is .Some(l) { assert l.len() == 29 } else { assert false }
+    assert perfect_dogbone(kit, box, teardrop(kit.all, "L*6 $TEARDROP")?, false)?.is_none()  // behind half a circle they lie side by side
+}
+
+test "perfect_track takes loops for the same that differ in their pieces only" {
+    let kit = duplo.Kit.new()
+    // An oval, two parallelograms and a rounded square. With two level crossings they can be laid in ten ways.
+    let plain = perfect_track(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], 1, NetworkLimits { whole_box: true })
+    let crossed = perfect_track(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 2), (duplo.LEVEL_CROSSING, 2)], 1, NetworkLimits { whole_box: true })
+    let forms: Vec<Form> = [Curve.of(f.layout, kit.all).form() for f in plain.found]
+    assert forms.len() == 4 && crossed.found.len() == 4
+    for f in crossed.found { assert forms.contains(Curve.of(f.layout, kit.all).form()) }
+}
+
 test "perfect_track tells which search a limit stopped" {
     let kit = duplo.Kit.new()
     let box: Vec<(u64, i64)> = [(duplo.CURVE, 24), (duplo.STRAIGHT, 4), (duplo.SWITCH, 2)]
-    assert perfect_track(kit, box, 1, NetworkLimits { most: 5, results: 1 }).cuts == [("ring", .ResultLimit), ("dogbone", .ResultLimit), ("network", .PieceLimit)]
+    // The circle, which comes first, has no straight for a stone, and does not count.
+    let one = perfect_track(kit, box, 1, NetworkLimits { most: 5, results: 1 })
+    assert one.cuts == [("ring", .ResultLimit), ("dogbone", .ResultLimit), ("network", .PieceLimit)] && kinds_of(one) == (1, 0, 1, 0)
+    let small = perfect_track(kit, box, 1, NetworkLimits { most: 5, room: 20 })  // for two rings, or one dogbone
+    assert small.cuts == [("ring", .ResultLimit), ("dogbone", .ResultLimit), ("network", .PieceLimit)] && kinds_of(small) == (2, 0, 1, 0)
     let short = perfect_track(kit, box, 1, NetworkLimits { nodes: 10 })
     assert short.cuts == [("ring", .NodeLimit), ("dogbone", .NodeLimit), ("network", .NodeLimit)] && short.nodes == 30
 }
