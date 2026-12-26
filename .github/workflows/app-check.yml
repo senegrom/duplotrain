@@ -1,17 +1,11 @@
 name: Application checks
 on:
-  # Python proof helpers remain application inputs: tests import theory/*.py.
+  # Nothing here reads theory/. state-law-check.yml checks its proofs.
   push:
     branches: [main]
-    paths-ignore:
-      - 'theory/lean/**'
-      - 'theory/paper/**'
-      - 'theory/*.md'
+    paths-ignore: ['theory/**']
   pull_request:
-    paths-ignore:
-      - 'theory/lean/**'
-      - 'theory/paper/**'
-      - 'theory/*.md'
+    paths-ignore: ['theory/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,55 +13,19 @@ concurrency:
   group: app-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  quality:
+  page:
+    # The page and its engine as the repository has it, the build scripts and these workflows. The tests need
+    # Node and nothing else.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
-      - run: python -m pip install 'ruff>=0.6'
-      - run: ruff check src webapp tests benchmarks scripts
       - run: node --test "tests/web/*.test.*js"
-  python:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.12', '3.13', '3.14']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-      - run: python -m pip install -e '.[test]'
-      - run: python -m pytest -m 'not browser'
-  base-install:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
-      - run: python -m pip install .
-      - name: Exercise export with genuinely no optional rendering dependency
-        run: |
-          python -c "import importlib.util; assert importlib.util.find_spec('matplotlib') is None"
-          duplotrain solve --curve 12 -o out --top 2
-          python -c "from pathlib import Path; assert list(Path('out').glob('*.json')); assert not list(Path('out').glob('*.png'))"
   engine:
     # The page's engine is a committed file. Built again from its sources it must be the same bytes, and that
     # takes the LLVM 21 it was built with, which this image has whatever ubuntu-latest may become.
@@ -87,17 +45,17 @@ jobs:
           BLOOD_WASM_LD: /usr/bin/wasm-ld-21
       - run: git diff --exit-code --stat engine
   program:
-    # Both packages are checked and tested where most people run them. The program is built for all three
-    # systems and kept with the run: the browser tests take the one for Linux.
+    # Both packages are checked and tested, and the program built, on all three systems. It is kept with the
+    # run: the browser tests take the one for Linux.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {system: linux-x86_64, os: ubuntu-26.04, program: duplotrain, tests: true}
-          - {system: windows-x86_64, os: windows-latest, program: duplotrain.exe, tests: true}
-          - {system: macos-arm64, os: macos-latest, program: duplotrain, tests: true}
+          - {system: linux-x86_64, os: ubuntu-26.04, program: duplotrain}
+          - {system: windows-x86_64, os: windows-latest, program: duplotrain.exe}
+          - {system: macos-arm64, os: macos-latest, program: duplotrain}
     defaults:
       run:
         shell: bash
@@ -110,9 +68,7 @@ jobs:
           node-version: '24'
       - uses: ./.github/actions/setup-blood
       - run: blood check
-        if: matrix.tests
       - run: blood test
-        if: matrix.tests
       - name: Build the program and use it outside the checkout
         run: |
           blood build duplotrain.main --release -o "$PROGRAM"
@@ -123,7 +79,6 @@ jobs:
         env:
           PROGRAM: ${{ matrix.program }}
       - run: node --test "tests/desktop/*.test.mjs" # asks the program from outside
-        if: matrix.tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: duplotrain-${{ matrix.system }}
@@ -133,6 +88,7 @@ jobs:
             LICENSE
             engine/LICENSE-blood.txt
             desktop/LICENSE-dejavu.txt
+            desktop/LICENSE-terminal.txt
           if-no-files-found: error
   build:
     # A read-only job builds one artifact at this run's exact checkout. Both
@@ -146,19 +102,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
-      - run: python webapp/build.py --pages
-      - name: Build it again with Node and compare every byte
-        run: |
-          set -euo pipefail
-          mv webapp/dist "$RUNNER_TEMP/dist"
-          node scripts/build-site.mjs --pages
-          diff --recursive "$RUNNER_TEMP/dist" webapp/dist
+      - run: node scripts/build-site.mjs --pages
       - name: Check the bundle
         run: |
           set -euo pipefail
@@ -176,53 +123,6 @@ jobs:
         id: digest
         run: echo "sha256=$(sha256sum "$RUNNER_TEMP/artifact.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
   browser:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [chromium, webkit]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: python -m pip install -e '.[browser]'
-      - run: python -m playwright install --with-deps ${{ matrix.browser }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          path: tested-bundle
-          merge-multiple: true
-      - name: Verify and unpack the same-run Pages artifact
-        env:
-          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
-        run: |
-          python - <<'PYCODE'
-          import hashlib
-          import os
-          import tarfile
-          from pathlib import Path
-          source = Path('tested-bundle/artifact.tar')
-          expected = os.environ['EXPECTED_SHA256']
-          if len(expected) != 64 or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
-              raise SystemExit('Pages artifact checksum mismatch')
-          with tarfile.open(source) as archive:
-              archive.extractall('webapp/dist', filter='data')
-          PYCODE
-      - run: python -m pytest tests/browser -m browser -v
-        env:
-          DUPLOTRAIN_REQUIRE_BROWSER: '1'
-          DUPLOTRAIN_BROWSER: ${{ matrix.browser }}
-          # Opt in only on this disposable hosted browser-test runner.
-          DUPLOTRAIN_TEST_SYSTEM_CA: ${{ matrix.browser == 'webkit' && '1' || '0' }}
-          DUPLOTRAIN_STATIC_DIST: ${{ github.workspace }}/webapp/dist
-  browser-node:
-    # The same in Node, with the local editor of the program in place of Python's.
     needs: [build, program]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -266,12 +166,12 @@ jobs:
   deploy:
     # Same-run immutable artifact only, after every gate. No source checkout,
     # cross-workflow artifact selection or build commands run with Pages privileges.
-    # Every other job has run code from unpinned packages with the run's artifact
-    # access, and deploy-pages selects by name: publish only if the artifact is
-    # still the one the build uploaded (a same-name upload gets a new ID) and
-    # both browsers verified (the same digest).
+    # Other jobs run packages and programs with the run's artifact access, and
+    # deploy-pages selects by name: publish only if the artifact is still the one
+    # the build uploaded (a same-name upload gets a new ID) and both browsers
+    # verified (the same digest).
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [quality, python, base-install, engine, program, build, browser, browser-node]
+    needs: [page, engine, program, build, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

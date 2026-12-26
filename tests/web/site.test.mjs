@@ -147,7 +147,7 @@ test("a file that is no engine fails before anything is written", t => {
 
 test("the folder holds the new site and nothing of an older one", t => {
   const dist = temporary(t), { files } = makeSite();
-  const old = ["duplotrain-engine-00000000.wasm", "icons/duplotrain-app-64-v0.png", "pyodide-0.27.7/pyodide.js", "adapter.py", "index.html"];
+  const old = ["duplotrain-engine-00000000.wasm", "icons/duplotrain-app-64-v0.png", "runtime-1.0/runtime.js", "notes.txt", "index.html"];
   for (const name of old) {
     mkdirSync(path.dirname(path.join(dist, name)), { recursive: true });
     writeFileSync(path.join(dist, name), "old");
@@ -157,7 +157,7 @@ test("the folder holds the new site and nothing of an older one", t => {
     .map(entry => path.relative(dist, path.join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
   assert.deepEqual(found.sort(), [...files.keys()].sort());
   for (const name of found) assert(readFileSync(path.join(dist, name)).equals(Buffer.from(files.get(name))), name);
-  assert(!existsSync(path.join(dist, "pyodide-0.27.7")));
+  assert(!existsSync(path.join(dist, "runtime-1.0")));
 });
 
 test("the policy allows nothing inline and nothing from elsewhere, and the page needs neither", () => {

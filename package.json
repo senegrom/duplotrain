@@ -3,9 +3,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
-    "build": "node scripts/build-site.mjs",
-    "test": "node --test \"tests/web/*.test.*js\"",
-    "test:browser": "playwright test"
+    "test": "node --test \"tests/web/*.test.*js\""
   },
   "devDependencies": {
     "@playwright/test": "1.66.1"
