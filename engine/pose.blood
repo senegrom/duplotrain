@@ -67,12 +67,6 @@ pub fn Spot.inverse(p: Spot) -> Spot {
     Spot { h: floor_rem(-p.h, 12), ..back }
 }
 
-/// Whether two ends fit together exactly: the same place, and facing each other.
-@inline
-pub fn Spot.meets(p: Spot, q: Spot) -> bool {
-    p.a == q.a && p.b == q.b && p.c == q.c && p.d == q.d && p.z == q.z && (p.h + 6) % 12 == q.h
-}
-
 /// The place in millimetres as the exact numbers come out as floats. The search has its own formula: `Spot.search_xy`.
 pub fn Spot.xyz(p: Spot) -> (f64, f64, f64) {
     ((2 * p.a + p.c).to_f64() / 40.0 + p.b.to_f64() / 40.0 * ROOT3, (2 * p.d + p.b).to_f64() / 40.0 + p.c.to_f64() / 40.0 * ROOT3, p.z.to_f64() / 20.0)

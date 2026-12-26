@@ -23,8 +23,9 @@ command lines. A name such as `test_solver::test_loops_come_shortest_first` is t
 
 The Python program answered most of them on 25 and 26 December 2026, with the sines and cosines of musl in place of its own
 machine's. Its last version is commit 378db21 of this repository, under `src/duplotrain`. The questions are those that its
-tests asked, faults and limits written down by hand, and random ones; of many alike only a few were kept. What the Python
-did not have (the commands `networks` and `perfect`), or did in another way on purpose, has the program's own answers.
+tests asked, faults and limits written down by hand, and random ones; of many alike only a few were kept. The Python had no
+commands `networks` and `perfect`: their lines come from the functions of its library, put together in the same way. What
+the program does in another way on purpose has the program's own answers.
 
 ## After a change that was meant
 
