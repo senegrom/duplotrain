@@ -513,11 +513,15 @@ picture colours track by its height.
 
 ---
 
-duplotrain is free software under the [GNU Affero General Public License
-3.0](LICENSE). What is compiled into the program has licences of its own: [Blood's
-library](engine/LICENSE-blood.txt), [the letters in
-pictures](desktop/LICENSE-dejavu.txt), and [the help pages and
-tables](desktop/LICENSE-terminal.txt).
+duplotrain is free software: you may use it, change it and pass it on under version 3,
+and no other, of the [GNU Affero General Public License](LICENSE). It comes without any
+warranty. What is compiled into the program has licences of its own: [Blood's library,
+and what follows FreeBSD, Python and Unicode](engine/LICENSE-blood.txt), [the letters in
+pictures](desktop/LICENSE-dejavu.txt), [how pictures are
+painted](desktop/LICENSE-agg.txt), and [the help pages and
+tables](desktop/LICENSE-terminal.txt). The ready-made programs also come with the
+notices of what Blood's library has from others, and the one for Linux with that of its
+C library, musl.
 
 *Not affiliated with the LEGO Group. LEGO and DUPLO are trademarks of the LEGO
 Group.*

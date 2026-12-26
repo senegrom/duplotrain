@@ -122,18 +122,25 @@ test("a program is made for every system, and asked from outside on a machine th
   assert(attempt.includes('node --test "tests/desktop/*.test.mjs"') && attempt.includes("needs: build\n"));
   // Nothing of the computer it runs on: no DLL that Windows may lack, no C library of a new Linux, no newest macOS.
   assert(make.includes("target: x86_64-unknown-linux-musl}") && make.includes("MACOSX_DEPLOYMENT_TARGET: '13.0'") && attempt.includes("vcruntime140.dll (exit 1)"));
+  // Nor its processor: by itself Ubuntu would take a C library that wants AVX2. Nor calls that Intel Macs answer in the way of old times.
+  assert(make.includes("export BLOOD_CPU=x86-64-v2") && make.includes("sed -i '/Architecture-Variants/d' /etc/apt/apt.conf.d/*") && attempt.includes("qemu-x86_64 -cpu Nehalem"));
+  assert(make.includes("jmp _%s$INODE64") && make.includes('grep -Fx "$twice"'));
   const manifest = readText(path.join(ROOT, "desktop/package.blood"));
   assert(manifest.includes('windows: Link { libs: ["libvcruntime"] }') && !manifest.includes("macos:"));  // which the workflow adds for Intel Macs
 });
 
 test("whoever takes a program gets the licences of all that is compiled into it", () => {
-  assert(make.includes('cp LICENSE engine/LICENSE-* desktop/LICENSE-* "$folder"\n'));
-  for (const others of ["LICENSE-blood-others.md", "LICENSE-unicode.txt", "LICENSE-musl.txt"]) assert(make.includes(`"$folder/${others}"`), others);
+  const others = ["LICENSE.txt", "LICENSE-blood-others.md", "LICENSE-unicode.txt", "LICENSE-musl.txt"], readme = readText(path.join(ROOT, "scripts/package-readme.txt"));
+  assert(make.includes('cp engine/LICENSE-* desktop/LICENSE-* "$folder"\n') && make.includes('scripts/package-readme.txt > "$folder/README.txt"\n'));
+  for (const name of others) assert(make.includes(`"$folder/${name}"`) && readme.includes(name), name);
   // No licence lies where that command does not look.
   const all = readdirSync(ROOT, { withFileTypes: true }).filter(entry => entry.isDirectory() && !/^\.|node_modules|theory/.test(entry.name))
     .flatMap(({ name }) => readdirSync(path.join(ROOT, name)).filter(file => /licen[cs]e/i.test(file)).map(file => `${name}/${file}`));
-  assert(all.length >= 3);
-  for (const file of all) assert.match(file, /^(?:engine|desktop)\/LICENSE-/);
+  assert(all.length >= 4);
+  for (const file of all) {
+    assert.match(file, /^(?:engine|desktop)\/LICENSE-/);
+    assert(readme.includes(`\n  ${path.basename(file)} `), file);  // which says what each of them is about
+  }
 });
 
 test("only a version tag publishes, after every trial, and the job that does so runs nothing of the repository", () => {
@@ -141,5 +148,8 @@ test("only a version tag publishes, after every trial, and the job that does so 
   assert(publish.includes("if: startsWith(github.ref, 'refs/tags/v')\n    needs: try\n"));
   assert(!publish.includes("actions/checkout@") && !publish.includes("uses: ./"));
   assert.equal(publish.split("run:").length, 2);
-  assert(publish.includes("sha256sum duplotrain-* > SHA256SUMS.txt") && !/\n\s*(?:\.\/)?duplotrain-/.test(publish));
+  assert(publish.includes("sha256sum duplotrain-* > SHA256SUMS.txt") && publish.includes(" --verify-tag ") && attempt.includes('"duplotrain, version ${GITHUB_REF_NAME#v}"'));
+  // Nothing that was handed over is unpacked or started, and no name or text of the event stands in the script itself.
+  assert(!/\b(?:tar|unzip|7z|chmod) |\.\/|\/duplotrain/.test(publish));
+  assert.deepEqual([...publish.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map(match => match[1]), ["github.token"]);
 });

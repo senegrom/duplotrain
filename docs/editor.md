@@ -309,8 +309,13 @@ The ready-made programs on the release page come from a workflow of their own,
 `programs.yml`. It builds the program for Windows, Linux and both kinds of Mac, so
 that each needs nothing of the computer it runs on, tries every one of them on a
 machine that did not build it, and publishes them when a version tag is pushed. For a
-new version raise `version` in `desktop/package.blood`, and push an annotated tag
-such as `v0.2.0` whose message is a title, an empty line and the release's text.
+new version write its number into `desktop/package.blood` and into `VERSION` in
+`desktop/commandline.blood` (a test compares the two), and start the workflow by hand
+on `main`: then it builds and tries, but publishes nothing. Then push an annotated tag
+such as `v0.2.0`, made with `git tag -a v0.2.0 -F notes.md`, whose message is a title,
+an empty line and the release's text; Git leaves out its lines that begin with `#`. If
+the tag names another version than the program does, is not annotated or has no text,
+nothing is published.
 
 The browser tests are Playwright's, for Node; any error that a page does not catch
 fails them. `both.spec.mjs` holds what must work the same on the local editor and on

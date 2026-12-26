@@ -64,5 +64,5 @@ module differs from an old one. How the recorded answers are renewed is in
 [`tests/data/`](../tests/data/README.md).
 
 Blood's standard library and its package `rational` are part of what is compiled, and
-with them two works of others; their licences are in `LICENSE-blood.txt`. The sines
-and cosines follow FreeBSD's msun; its notice stands in `trig.blood`.
+with them works of others. Some files follow FreeBSD's msun, Python and Unicode's data.
+The licences and notices of all these are in `LICENSE-blood.txt`.
