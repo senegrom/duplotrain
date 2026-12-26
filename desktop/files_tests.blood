@@ -28,9 +28,30 @@ test "a file that is too large or not there" {
     }
 }
 
+test "what stands at a path, also behind a link" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("dir")?
+        std.sys.Fs.write("dir/a.json", [])?
+        std.sys.Fs.symlink("dir", "to-dir")?
+        std.sys.Fs.symlink("dir/a.json", "to-file")?
+        std.sys.Fs.symlink("gone", "to-nothing")?
+        assert kind_at("dir") is .Some(.Dir) && kind_at("to-dir") is .Some(.Dir)
+        assert kind_at("dir/a.json") is .Some(.File) && kind_at("to-file") is .Some(.File)
+        assert kind_at("gone").is_none() && kind_at("to-nothing").is_none()
+        std.sys.Fs.write("b.json", [])?
+        assert is_same_file("./dir/a.json", "to-file") && is_same_file("to-dir/a.json", "dir/a.json")
+        assert !is_same_file("dir/a.json", "b.json") && !is_same_file("gone", "gone")
+        // Deleting a link leaves what it leads to.
+        delete_file("to-file")?
+        assert kind_at("to-file").is_none() && kind_at("dir/a.json") is .Some(.File)
+    }
+}
+
 test "names of files" {
     assert tidy("./out//a/./b/", false) == "out/a/b" && tidy("", false) == "." && tidy("//x/..", false) == "//x/.." && tidy("///x", false) == "/x"
     assert tidy("C:/out/x/", true) == "C:\\out\\x" && tidy("c:x\\.\\y", true) == "c:x\\y"
+    assert inside("out", "x", false) == "out/x" && inside("/", "x", false) == "/x" && inside("a:", "x", false) == "a:/x"
+    assert inside("out", "x", true) == "out\\x" && inside("C:\\", "x", true) == "C:\\x" && inside("C:", "x", true) == "C:x"
     let names: [(str, u64); 6] = [("a/b.json", 3), ("a.b/c", 5), (".hidden", 7), ("..x", 3), ("x.", 1), ("a.b.c", 3)]
     for (name, at) in names { assert ending_at(name, false) == at }
     assert ending_at("a.b\\c", true) == 5 && ending_at("a.b\\c", false) == 1

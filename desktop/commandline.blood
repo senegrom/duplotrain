@@ -14,10 +14,20 @@ pub fn Call.has(c: Call, name: str) -> bool { c.switches.any { s => s == name } 
 /// Whether an option was given that takes a value.
 pub fn Call.has_value(c: Call, name: str) -> bool { c.values.any { v => v.0 == name } }
 
-/// The whole number given for an option, or `usual`.
-pub fn Call.whole(c: Call, name: str, usual: i64) -> std.bigint.BigInt {
+/// The whole number given for an option, else the one that its help calls the default, or 0 if there is none.
+pub fn Call.whole(c: Call, name: str) -> std.bigint.BigInt {
     for (n, v) in c.values { if n == name && v is .Whole(w) { return w.clone() } }
-    std.bigint.BigInt.from_i64(usual)
+    for o in c.command.options { if o.name == name && whole_number(o.shown) is .Some(w) { return w.clone() } }
+    std.bigint.BigInt.zero()
+}
+
+/// The same as a number to count up to.
+pub fn Call.count(c: Call, name: str) -> u64 { up_to_budget(c.whole(name)) }
+
+/// No computer counts to 10^15 while somebody waits.
+fn up_to_budget(n: std.bigint.BigInt) -> u64 {
+    let most: u64 = 1_000_000_000_000_000
+    if n > std.bigint.BigInt.from_u64(most) { most } else { n.to_u64_wrapping() }
 }
 
 pub fn Call.length(c: Call, name: str) -> f64 {
@@ -25,7 +35,13 @@ pub fn Call.length(c: Call, name: str) -> f64 {
     0.0
 }
 
-/// Everything given for an option that takes text or a name.
+/// What was given for an option that takes one text or name.
+pub fn Call.word(c: Call, name: str) -> Option<str> {
+    for (n, v) in c.values { if n == name && v is .Words(w) { return .Some(w.clone()) } }
+    .None
+}
+
+/// Everything given for one that can be given several times.
 pub fn Call.words(c: Call, name: str) -> Vec<str> {
     let out: Vec<str> = []
     for (n, v) in c.values { if n == name && v is .Words(w) { out.push(w.clone()) } }
@@ -182,13 +198,12 @@ fn Command.value(c: Command, o: Opt, text: str) -> Value needs { std.sys.Fs } fa
 fn Command.path(c: Command, hint: str, takes: Takes, path: str) -> str needs { std.sys.Fs } fails { Halt } {
     let kind = if takes is .Folder { "Directory" } else { "File" }
     let start = "Invalid value for $hint: $kind ${duplo.quoted(path)}"
-    let .Ok(there) = try std.sys.Fs.stat(path) else {
-        if takes is .Source { fail c.misuse("$start does not exist.") }
-        return path.clone()
+    match kind_at(path) {
+        .None if takes is .Source => fail c.misuse("$start does not exist.")
+        .Some(.File) if takes is .Folder => fail c.misuse("$start is a file.")
+        .Some(.Dir) if !(takes is .Folder) => fail c.misuse("$start is a directory.")
+        _ => path.clone()
     }
-    if takes is .Folder && there.kind is .File { fail c.misuse("$start is a file.") }
-    if !(takes is .Folder) && there.kind is .Dir { fail c.misuse("$start is a directory.") }
-    path.clone()
 }
 
 // ---- numbers ----

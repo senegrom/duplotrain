@@ -25,9 +25,11 @@ const MOST_OWNED: i64 = 10000
 
 fn catalog_option() -> Opt { Opt { name: "--catalog", takes: .Source, many: true, help: "Extra piece-catalogue JSON, overriding built-ins by id." } }
 
-/// The option for the number of a piece: `level_crossing` becomes `--level-crossing`.
+/// The name of the option for a piece: `level_crossing` becomes `--level-crossing`.
+fn option_for(id: str) -> str { "--${id.replace("_", "-")}" }
+
 fn piece_option(id: str) -> Opt {
-    Opt { name: "--${id.replace("_", "-")}", takes: .Whole { low: 0, high: .Some(MOST_OWNED) }, help: "Non-negative whole number of '$id' pieces you own." }
+    Opt { name: option_for(id), takes: .Whole { low: 0, high: .Some(MOST_OWNED) }, help: "Non-negative whole number of '$id' pieces you own." }
 }
 
 /// All commands in the order of the alphabet. `ids` are the built-in pieces.
@@ -58,8 +60,19 @@ pub fn commands(ids: Vec<str>) -> Vec<Command> {
                 Opt { name: "--no-browser", takes: .Nothing, help: "Don't open a browser tab." }
             ]
         }
-        networks_options(ids)
-        perfect_options(ids)
+        Command {
+            name: "networks"
+            about: "Find closed networks buildable from your pieces.\n\nIn a closed network every end is joined to another or is the bumper of a buffer: all branches of its switches are in use, so it can be more than one loop."
+            options: network_options(ids, [], "How many networks to find and rank.", "The search's budget, in states searched.")
+        }
+        Command {
+            name: "perfect"
+            about: "Find track that a train sweeps for ever, all of it, both ways.\n\nThat holds wherever the train is put down and however the switches point. Looks for rings with a direction-change stone, for dogbones (two teardrops tail to tail, which need no stone) and for networks with such a stone before every buffer."
+            options: network_options(
+                ids, [Opt { name: "--stones", takes: whole_from(0), help: "Direction-change stones you own besides those of your sets. Default: 1 if you name no set." }]
+                "How many layouts of each kind to find and rank.", "The budget of the search for each kind, in states searched."
+            )
+        }
         Command { name: "pieces", about: "List the known track pieces.", options: [catalog_option(), Opt { name: "--json", takes: .Nothing, help: "Machine-readable output." }] }
         Command { name: "render", reads: true, about: "Render a saved layout JSON to an image.", options: [catalog_option(), Opt { name: "--out", short: "-o", takes: .Target }] }
         Command { name: "sets", about: "List the LEGO sets the inventory shortcut knows about.", options: [] }
@@ -67,14 +80,31 @@ pub fn commands(ids: Vec<str>) -> Vec<Command> {
     ]
 }
 
-fn solve_options(ids: Vec<str>) -> Vec<Opt> {
+/// What somebody owns.
+fn box_options(ids: Vec<str>) -> Vec<Opt> {
     let out: Vec<Opt> = [piece_option(id) for id in ids]
-    let others: Vec<Opt> = [
-        Opt { name: "--set", takes: .Words, many: true, help: "Add a whole boxed set's pieces (e.g. --set 10874 --set 10882); repeatable." }
-        Opt { name: "--inventory", takes: .Source, help: "JSON file {\"curve\": 12, \"straight\": 4, ...}; merged with the flags. Pieces added via --catalog have no dedicated flag and are counted here." }
-        catalog_option()
+    out.push(Opt { name: "--set", takes: .Words, many: true, help: "Add a whole boxed set's pieces (e.g. --set 10874 --set 10882); repeatable." })
+    out.push(Opt { name: "--inventory", takes: .Source, help: "JSON file {\"curve\": 12, \"straight\": 4, ...}; merged with the flags. Pieces added via --catalog have no dedicated flag and are counted here." })
+    out.push(catalog_option())
+    out
+}
+
+/// Where the best finds go.
+fn saving_options() -> Vec<Opt> {
+    [
+        Opt {
+            name: "--out", short: "-o", takes: .Folder
+            help: "Directory for rendered images and layout JSON, replacing an earlier run's loop_NN files there; omit for a text listing only."
+        }
+        Opt { name: "--top", takes: whole_from(0), shown: "10", help: "How many to save." }
+    ]
+}
+
+fn solve_options(ids: Vec<str>) -> Vec<Opt> {
+    let out = box_options(ids)
+    let own: Vec<Opt> = [
         Opt { name: "--slop", takes: .Length, shown: "0.0", help: "Total closing gap (mm) the joints may absorb; 0 = exact loops only." }
-        Opt { name: "--min-pieces", takes: whole_from(0), shown: "4", help: "Shortest loop to look for: the search starts there and lengthens a piece at a time." }
+        Opt { name: "--min-pieces", takes: whole_from(0), shown: "$USUAL_FEWEST", help: "Shortest loop to look for: the search starts there and lengthens a piece at a time." }
         Opt { name: "--max-pieces", takes: whole_from(1), help: "Look only for loops of at most this many pieces (the shortest are found first)." }
         Opt {
             name: "--max-results", takes: whole_from(1), shown: "25"
@@ -86,12 +116,27 @@ fn solve_options(ids: Vec<str>) -> Vec<Opt> {
             name: "--reversing", takes: .OnOff("--no-reversing")
             help: "Also propose reversing loops: stem-tailed teardrops with a straight on the tail, where a direction-change stone turns the train back. Default: on when a --set provides that stone."
         }
-        Opt {
-            name: "--out", short: "-o", takes: .Folder
-            help: "Directory for rendered images and layout JSON, replacing an earlier run's loop_NN files there; omit for a text listing only."
-        }
-        Opt { name: "--top", takes: whole_from(0), shown: "10", help: "How many to save." }
     ]
-    out.append_move(move others)
+    out.append_move(move own)
+    out.append_move(saving_options())
+    out
+}
+
+/// The options of `networks` and of `perfect`. `own` are those that only one of them has; `results` and `nodes` say what these two limits are to it.
+fn network_options(ids: Vec<str>, move own: Vec<Opt>, results: str, nodes: str) -> Vec<Opt> {
+    let out = box_options(ids)
+    out.append_move(move own)
+    let limits: Vec<Opt> = [
+        Opt { name: "--min-pieces", takes: whole_from(0), shown: "$FEWEST", help: "Smallest network to look for." }
+        Opt {
+            name: "--max-pieces", takes: whole_from(1)
+            help: "Largest network to look for: every piece more takes the search several times as long. Default: $USUAL_MOST, or with --use-all every piece you own."
+        }
+        Opt { name: "--max-results", takes: whole_from(1), shown: "200", help: results.clone() }
+        Opt { name: "--max-nodes", takes: whole_from(1), shown: "2000000", help: nodes.clone() }
+        Opt { name: "--use-all", takes: .Nothing, help: "Only layouts using every piece you own." }
+    ]
+    out.append_move(move limits)
+    out.append_move(saving_options())
     out
 }

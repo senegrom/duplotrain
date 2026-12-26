@@ -18,27 +18,25 @@ fn read_inventory(path: str, all: duplo.Pieces) -> Vec<(u64, i64)> needs { std.s
     for e in entries {
         let .Some(kind) = all.find(e.key) else { fail duplo.Refused { text: "inventory names unknown piece ${duplo.quoted(e.key)}" } }
         let n = e.value.whole() ?? -1
-        if n < 0 || n > MOST_OWNED { fail duplo.Refused { text: too_many(e.key) } }
+        if n < 0 || n > MOST_OWNED { fail duplo.Refused { text: bad_count(e.key) } }
         out.push((kind, n))
     }
     out
 }
 
-fn too_many(id: str) -> str { "inventory count for ${duplo.quoted(id)} must be a non-negative integer of at most 10,000" }
+fn bad_count(id: str) -> str { "inventory count for ${duplo.quoted(id)} must be a non-negative integer of at most 10,000" }
 
-/// Everything somebody has said to own, and whether a stone is among it that sends trains back.
-fn owned(call: Call, all: duplo.Pieces) -> (Vec<(u64, i64)>, bool) needs { std.sys.Fs } fails { Halt } {
+/// Everything somebody has said to own, and how many stones are in the sets of it that send trains back.
+fn owned(call: Call, all: duplo.Pieces) -> (Vec<(u64, i64)>, u64) needs { std.sys.Fs } fails { Halt } {
     let box: Vec<(u64, i64)> = []
     for (name, _) in call.values {
-        let kind = all.list.find_index({ p => piece_option(p.id).name == name })
-        if kind is .Some(k) && k < duplo.REAL_PIECES {
-            let n = up_to_budget(call.whole(name, 0)).to_i64()
-            if n > 0 { box.push((k, n)) }
+        for kind in 0..duplo.REAL_PIECES {
+            let n = if option_for(all.list[kind].id) == name { call.count(name).to_i64() } else { 0 }
+            if n > 0 { box.push((kind, n)) }
         }
     }
     let sets = duplo.train_sets()
-    let boxed: Vec<(u64, i64)> = []
-    let turns = false
+    let turning: u64 = 0
     for code in call.words("--set") {
         let clean = duplo.stripped(code)
         let .Some(k) = sets.find_index({ t => t.code == clean }) else {
@@ -46,17 +44,29 @@ fn owned(call: Call, all: duplo.Pieces) -> (Vec<(u64, i64)>, bool) needs { std.s
             known.sort()
             fail call.command.misuse("Invalid value for --set: unknown set ${duplo.quoted(clean)}; known sets: ${std.text.join(known, ", ")}")
         }
-        for (kind, n) in sets[k].pieces { add_to(mut boxed, kind, n) }
-        if sets[k].stones.any({ stone => stone.0 == duplo.DIRECTION_STONE }) { turns = true }
+        for (kind, n) in sets[k].pieces { add_to(mut box, kind, n) }
+        for (stone, n) in sets[k].stones { if stone == duplo.DIRECTION_STONE { turning += n.to_u64() } }
     }
-    for (kind, n) in boxed { add_to(mut box, kind, n) }
-    for path in call.words("--inventory") {
+    if call.word("--inventory") is .Some(path) {
         let more = try { read_inventory(path, all)? } catch { duplo.Refused { text } => fail wrong_use("bad inventory file: $text") }
         for (kind, n) in more { add_to(mut box, kind, n) }
     }
-    if !box.any({ b => b.1 > 0 }) { fail call.command.misuse("Tell me what you own, e.g.:  duplotrain solve --curve 12 --straight 4 or --set 10874 --set 10882") }
-    for (kind, n) in box { if n > MOST_OWNED { fail call.command.misuse("the counts added together: ${too_many(all.list[kind].id)}") } }
-    (box, turns)
+    if !box.any({ b => b.1 > 0 }) { fail call.command.misuse("Tell me what you own, e.g.:  duplotrain ${call.command.name} --curve 12 --straight 4 or --set 10874 --set 10882") }
+    for (kind, n) in box { if n > MOST_OWNED { fail call.command.misuse("the counts added together: ${bad_count(all.list[kind].id)}") } }
+    (box, turning)
+}
+
+/// The box that a command was called with, all there is to know about its pieces, and how many stones of its sets send trains back.
+fn kit_for(call: Call) -> (duplo.Kit, Vec<(u64, i64)>, u64) needs { std.sys.Fs } fails { Halt } {
+    let all = pieces_with(call.words("--catalog"))?
+    let (box, turning) = owned(call, all)?
+    let used: Vec<u64> = [kind for (kind, _) in box]
+    (duplo.Kit.of(move all, used), box, turning)
+}
+
+fn count_in(box: Vec<(u64, i64)>, kind: u64) -> i64 {
+    for (k, n) in box { if k == kind { return n } }
+    0
 }
 
 // ---- searching ----
@@ -92,28 +102,22 @@ fn can_turn_back(box: Vec<(u64, i64)>, all: duplo.Pieces) -> bool {
     straight && switch
 }
 
-/// One line of the table, and one saved loop.
-struct Row { found: duplo.Found, score: Score, closure: str, size: str }
-
 fn solve_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Halt, std.sys.IoError } {
-    let all = pieces_with(call.words("--catalog"))?
-    let (box, has_stone) = owned(call, all)?
-    let fewest = call.whole("--min-pieces", USUAL_FEWEST)
+    let (kit, box, stones) = kit_for(call)?
+    let fewest = call.whole("--min-pieces")
     let bounded = call.has_value("--max-pieces")
-    let most = call.whole("--max-pieces", 0)
+    let most = call.whole("--max-pieces")
     if bounded && fewest > most { fail call.command.misuse("--min-pieces ${fewest.to_str()} is above --max-pieces ${most.to_str()}: no loop fits between them") }
-    let turning = call.has("--reversing") || (has_stone && !call.has("--no-reversing"))
+    let turning = call.has("--reversing") || (stones > 0 && !call.has("--no-reversing"))
     if turning && !call.has("--reversing") { s.tell("Your sets include a direction-change stone: reversing loops enabled (--no-reversing to disable).", DIM)? }
     // Before the search: a folder that cannot be used must not cost a whole search.
-    let folder: Option<str> = if call.has_value("--out") { .Some(output_folder(call)?) } else { .None }
+    let folder = output_folder(call)?
 
     let use_all = call.has("--use-all")
     let slop = call.length("--slop")
-    let budget = up_to_budget(call.whole("--max-nodes", 2000000)).to_i64()
-    let wish = duplo.Wish { slop, reversing: false, plain: true, fewest: up_to_budget(fewest).to_i64(), use_all }
-    let limits = duplo.Limits { nodes: budget, results: up_to_budget(call.whole("--max-results", 25)), pieces: if bounded { up_to_budget(most).to_i64() } else { UNBOUNDED } }
-    let used: Vec<u64> = [kind for (kind, _) in box]
-    let kit = duplo.Kit.of(move all, used)
+    let budget = call.count("--max-nodes").to_i64()
+    let wish = duplo.Wish { slop, reversing: false, plain: true, fewest: call.count("--min-pieces").to_i64(), use_all }
+    let limits = duplo.Limits { nodes: budget, results: call.count("--max-results"), pieces: if bounded { call.count("--max-pieces").to_i64() } else { UNBOUNDED } }
     let began = std.sys.Clock.now()
     s.wait("searching for loops...")?
     let loops = hunt(kit, box, wish, limits, { _ => true })
@@ -133,7 +137,6 @@ fn solve_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.s
         }))
     }
     s.wait("")?
-    let seconds = (std.sys.Clock.now() - began).to_f64() / 1000000000.0
 
     let rows: Vec<Row> = []
     let states = loops.states
@@ -148,14 +151,11 @@ fn solve_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.s
     // Loops that stand on the floor first, then the nicest.
     rows.sort_by { a, b => a.score.rank(b.score) }
 
-    let cut = if cuts.is_empty() { ("", PLAIN) } else { ("stopped: ${cuts[0].name()}", YELLOW) }
-    s.say([
-        ("${rows.len()}", BOLD), (" distinct loop(s) found (${in_threes("$states")} states searched in ${std.text.fmt_f64_fixed_ties_even(seconds, 1)}s", PLAIN)
-        (if cuts.is_empty() { "" } else { ", " }, PLAIN), cut, (")", PLAIN)
-    ])?
+    s.tell_found(rows.len(), "loop(s)", states, began, cuts)?
     if rows.is_empty() { s.tell_why_nothing(call, box, cuts, wish)? } else {
-        s.table(loops_table(rows, kit.all))?
-        let results = call.whole("--max-results", 25).to_str()
+        let own: Vec<Column> = [Column { title: "closure" }, Column { title: "stubs", right: true }]
+        s.table(results_table("Loops", rows, kit.all, own, { r => [plain(r.closure), plain("${r.score.stubs}")] }))?
+        let results = call.whole("--max-results").to_str()
         if loops.stop == .ResultLimit {
             s.tell("The search stopped at --max-results $results${if use_all { "; raise it for more." } else { ", shortest first; raise it, or --min-pieces, for longer loops${if teardrops.is_some() { " and teardrops" } else { "" }}." }}", DIM)?
         } else if teardrops is .Some(t) && t.stop == .ResultLimit { s.tell("The search stopped at --max-results $results teardrops, shortest first; raise it for more.", DIM)? }
@@ -165,35 +165,7 @@ fn solve_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.s
     }
     if turning && !wanted { s.tell("No teardrops were looked for: one needs a switch to close into and a straight for its stone.", DIM)? }
     if set_aside.len() > 0 { s.tell("Not listed: ${set_aside.len()} teardrop(s) that cannot bring the train back (branch-tailed, or no straight on the tail for the stone).", DIM)? }
-    if folder is .Some(path) { save_loops(s, path, kit, rows, up_to_budget(call.whole("--top", 10)))? }
-}
-
-fn row(kit: duplo.Kit, box: Vec<(u64, i64)>, f: duplo.Found) -> Row {
-    let (width, height) = size_of_layout(kit, f.layout)
-    let closure = if f.gap == 0.0 { "exact" } else { "forced (${std.text.fmt_f64_fixed_ties_even(f.gap, 1)} mm)" }
-    if f.reversing { closure.push(" reversing") }
-    Row { found: f.clone(), score: score(kit, f, box), closure, size: "${duplo.no_places(width / 10.0)} x ${duplo.no_places(height / 10.0)}" }
-}
-
-/// What stands over the picture of a loop.
-fn Row.caption(r: Row, rank: u64) -> str { "#$rank  score ${duplo.no_places(r.score.total())}  |  ${r.closure}  |  ${r.size} cm" }
-
-fn loops_table(rows: Vec<Row>, all: duplo.Pieces) -> Table {
-    let columns: Vec<Column> = [
-        Column { title: "#", right: true }, Column { title: "score", right: true }, Column { title: "pieces" }, Column { title: "size (cm)", right: true }
-        Column { title: "closure" }, Column { title: "stubs", right: true }, Column { title: "on bricks", right: true }
-    ]
-    let lines: Vec<Vec<Marked>> = []
-    for r in rows {
-        let counts: Vec<(str, u64)> = [(all.list[kind].id.clone(), n) for (kind, n) in r.found.layout.counts()]
-        counts.sort()
-        let pieces: Vec<str> = ["${n}x$id" for (id, n) in counts]
-        lines.push([
-            plain("${lines.len() + 1}"), plain(duplo.no_places(r.score.total())), plain(std.text.join(pieces, " ")), plain(r.size)
-            plain(r.closure), plain("${r.score.stubs}"), plain("${r.score.raised}")
-        ])
-    }
-    Table { title: "Loops, on the floor first, then nicest", columns, rows: lines }
+    save_best(s, call, folder, kit, rows)?
 }
 
 /// What may have kept a loop from being found, and what to try that was not tried now.
@@ -203,7 +175,7 @@ fn Screen.tell_why_nothing(s: Screen, call: Call, box: Vec<(u64, i64)>, cuts: Ve
         for c in cuts {
             let hint = match c {
                 .NodeLimit => "a higher --max-nodes searches further"
-                .PieceLimit => if call.has_value("--max-pieces") { "loops of more than --max-pieces ${call.whole("--max-pieces", 0).to_str()} were not searched" } else { "loops that long are beyond the search's depth" }
+                .PieceLimit => if call.has_value("--max-pieces") { "loops of more than --max-pieces ${call.whole("--max-pieces").to_str()} were not searched" } else { "loops that long are beyond the search's depth" }
                 _ => ""
             }
             if !hint.is_empty() && !hints.contains(hint) { hints.push(hint) }
@@ -214,76 +186,9 @@ fn Screen.tell_why_nothing(s: Screen, call: Call, box: Vec<(u64, i64)>, cuts: Ve
     let tips: Vec<(str, str, str)> = []
     if wish.use_all { tips.push(("without ", "--use-all", "")) }
     if wish.fewest > USUAL_FEWEST { tips.push(("a lower ", "--min-pieces", "")) }
-    let curves: i64 = 0
-    for (kind, n) in box { if kind == duplo.CURVE { curves = n } }
-    if curves < 12 { tips.push(("more curves (12 make a circle)", "", "")) }
+    if count_in(box, duplo.CURVE) < 12 { tips.push(("more curves (12 make a circle)", "", "")) }
     if wish.slop < 5.0 { tips.push(("forced fits with ", "--slop 5", "")) }
-    let parts: Vec<(str, Look)> = [("No closed loop fits.", PLAIN)]
-    for i in 0..tips.len() {
-        parts.push((if i == 0 { " Try " } else { ", or " }, PLAIN))
-        parts.push((tips[i].0.clone(), PLAIN))
-        parts.push((tips[i].1.clone(), BOLD))
-    }
-    if !tips.is_empty() { parts.push((".", PLAIN)) }
-    s.say(parts)?
-}
-
-// ---- saving ----
-
-/// The name of something in a folder.
-fn inside(folder: str, name: str) -> str {
-    let mark = if on_windows() { "\\" } else { "/" }
-    if folder.ends_with(mark) { "$folder$name" } else { "$folder$mark$name" }
-}
-
-/// Makes the folder for the results if there is none, and sees whether files can be written and listed there.
-fn output_folder(call: Call) -> str needs { std.sys.Fs } fails { Halt } {
-    let asked = std.text.join(call.words("--out"), "")
-    if asked.is_empty() { fail call.command.misuse("-o needs a directory name") }
-    let folder = tidy(asked, on_windows())
-    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail trouble("cannot create $folder: $kind") }
-    try {
-        let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(folder)?]
-        let trial = "duplotrain-can-write"
-        while names.contains(trial) { trial.push("-") }
-        std.sys.Fs.write(inside(folder, trial), [])?
-        std.sys.Fs.remove(inside(folder, trial))?
-    } catch { std.sys.IoError { kind, .. } => fail trouble("cannot write to $folder: $kind") }
-    folder
-}
-
-/// Whether a file was saved by an earlier run: `loop_`, two digits or more, and one of the two endings.
-fn is_saved_loop(name: str) -> bool {
-    if !name.starts_with("loop_") || !(name.ends_with(".json") || name.ends_with(".png")) { return false }
-    let digits = std.bytes.of_str(name[5..name.rfind(".") ?? 5])
-    digits.len() >= 2 && digits.all({ d => std.text.is_ascii_digit(d) })
-}
-
-/// Deletes the loops of an earlier run: more of them, or pictures of other ones, would stand beside the new files.
-fn clear_earlier(folder: str) needs { std.sys.Fs } fails { Halt } {
-    try {
-        for e in std.sys.Fs.list(folder)? {
-            let path = inside(folder, e.name)
-            if is_saved_loop(e.name) && !(std.sys.Fs.stat(path)?.kind is .Dir) { std.sys.Fs.remove(path)? }
-        }
-    } catch { std.sys.IoError { kind, .. } => fail trouble("cannot replace the earlier results in $folder: $kind") }
-}
-
-/// Saves the best loops, each as a layout and as a picture. A teardrop gets its stone, where the train turns back.
-fn save_loops(s: Screen, folder: str, kit: duplo.Kit, rows: Vec<Row>, top: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
-    // Also a run that found nothing takes the place of the one before.
-    clear_earlier(folder)?
-    if rows.is_empty() { return }
-    let count = std.num.min(top, rows.len())
-    for i in 0..count {
-        let r = rows[i]
-        let l = r.found.layout.clone()
-        if r.found.reversing && place_for_stone(r.found) is .Some(piece) { l.stones.push(duplo.Clip { piece, stone: duplo.DIRECTION_STONE, port: .None }) }
-        let name = inside(folder, "loop_${if i < 9 { "0" } else { "" }}${i + 1}")
-        try { std.sys.Fs.write("$name.json", std.bytes.of_str(indented(l.to_json(kit.all))))? } catch { std.sys.IoError { kind, .. } => fail trouble("cannot write $name.json: $kind") }
-        picture(kit, l, .Some(r.caption(i + 1)), "$name.png")?
-    }
-    s.tell_file("Saved the top $count to", folder)?
+    s.tell_tips("No closed loop fits.", tips)?
 }
 
 // ---- demo ----
@@ -292,7 +197,7 @@ fn demo_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails
     let kit = duplo.Kit.new()
     let wish = duplo.Wish { fewest: USUAL_FEWEST, use_all: true }
     let loops = hunt(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], wish, duplo.Limits { nodes: 2000000, results: 5, pieces: UNBOUNDED }, { _ => true })
-    let path = if call.has_value("--out") { picture_name(std.text.join(call.words("--out"), "")) } else { "oval.png" }
+    let path = if call.word("--out") is .Some(out) { picture_name(out) } else { "oval.png" }
     picture(kit, loops.found[0].layout, .Some("The classic DUPLO oval"), path)?
     let line = Marked.of("The starter oval closes exactly; picture in ", PLAIN)
     line.add(path, BOLD)

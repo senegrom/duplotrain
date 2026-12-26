@@ -39,8 +39,9 @@ fn mark_tag(text: Vec<u32>, mut spans: Vec<Span>) {
 /// Words before a bracket, numbers, and what stands in quotes.
 fn mark_words(text: Vec<u32>, mut spans: Vec<Span>) {
     let i: u64 = 0
+    let end: u64 = 0  // of the letters, digits and dots from there on
     while i < text.len() {
-        let end = i
+        end = std.num.max(end, i)
         while end < text.len() && (is_word(text[end]) || text[end] == '.') { end += 1 }
         if end < text.len() && text[end] == '(' {
             if end > i { spans.push(Span { from: i, to: end, look: CALL }) }

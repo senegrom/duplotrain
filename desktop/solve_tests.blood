@@ -6,16 +6,16 @@ fn owns(words: [str]) -> str needs { std.sys.Fs } {
     let args: Vec<str> = ["solve"]
     for w in words { args.push(w.clone()) }
     let all = duplo.Pieces.new()
-    let (box, turns) = try { owned(read_call(usual_commands(), args, 78)?, all)? } catch { Halt { text, .. } => return text }
+    let (box, turning) = try { owned(read_call(usual_commands(), args, 78)?, all)? } catch { Halt { text, .. } => return text }
     let counts: Vec<str> = ["${n}x ${all.list[kind].id}" for (kind, n) in box]
-    "${std.text.join(counts, ", ")}${if turns { ", trains turn" } else { "" }}"
+    "${std.text.join(counts, ", ")}${if turning > 0 { ", $turning to turn" } else { "" }}"
 }
 
 test "options, sets and files are added up" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("box.json", b"{\"curve\": 3, \"straight\": 0}")?
         assert owns(["--curve", "2", "--set", "10882", "--inventory", "box.json"]) == "15x curve, 1x straight, 2x switch, 1x level_crossing, 2x buffer"
-        assert owns(["--set", "10874", "--set", "10874"]) == "24x curve, 8x straight, trains turn"
+        assert owns(["--set", "10874", "--set", "10874"]) == "24x curve, 8x straight, 2 to turn"
         assert owns(["--straight", "1", "--span=2", "--buffer", "0"]) == "1x straight, 2x span"
     }
 }

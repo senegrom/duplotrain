@@ -3,6 +3,7 @@ namespace duplotrain
 
 /// Why the program ends before a command has done its work, or instead of it. The text goes to standard output with the exit
 /// code 0, else to standard error.
+@derive(Eq)
 pub struct Halt { code: u8, text: str }
 
 /// Something went wrong that is not a matter of how the command was called.

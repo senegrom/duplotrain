@@ -178,14 +178,13 @@ test "a picture is written in the format that its name ends with" {
     provide { std.sys.MemFs } {
         let p = sample()
         std.sys.Fs.make_dir_all("out.d")?
-        for name in ["a.png", "a.PNG", "out.d/b.svg", "c.Pdf", "out.d/none", "dots.."] { assert complaint(p, name) == "" }
-        for name in ["a.png", "a.PNG", "out.d/none.png", "dots.png"] { assert std.sys.Fs.read(name)?.view_of()[1..4].to_vec() == std.bytes.of_str("PNG") }
+        for name in ["a.png", "a.PNG", "out.d/b.svg", "c.Pdf"] { assert complaint(p, name) == "" }
+        for name in ["a.png", "a.PNG"] { assert std.sys.Fs.read(name)?.view_of()[1..4].to_vec() == std.bytes.of_str("PNG") }
         assert std.sys.Fs.read("out.d/b.svg")?.view_of()[..5].to_vec() == std.bytes.of_str("<?xml") && std.sys.Fs.read("c.Pdf")?.view_of()[..5].to_vec() == std.bytes.of_str("%PDF-")
         assert complaint(p, "picture.XYZ") == "Format 'xyz' is not supported (supported formats: pdf, png, svg)"
         assert complaint(p, "out.d/it's.jpg") == "Format 'jpg' is not supported (supported formats: pdf, png, svg)"
-        assert !std.sys.Fs.exists("picture.XYZ")?
-        // On Windows a dot before a backslash belongs to the name of a folder.
-        if std.path.host_flavor() is .Windows { assert complaint(p, "out.d\\plain") == "" && std.sys.Fs.exists("out.d\\plain.png")? }
+        for name in ["out.d/none", "dots.."] { assert complaint(p, name) == "Format '' is not supported (supported formats: pdf, png, svg)" }
+        for name in ["picture.XYZ", "out.d/none", "dots.."] { assert !std.sys.Fs.exists(name)? }
     }
 }
 
@@ -196,5 +195,18 @@ test "what the disk refuses is told in words" {
         assert complaint(sample(), folder.join("missing/p.png")?) == "No such file or directory"
         std.sys.Fs.make_dir_all(folder.join("folder.png")?)?
         assert !complaint(sample(), folder.join("folder.png")?).is_empty()
+    }
+}
+
+test "a picture goes into the file that is there, so a protected one stays as it is" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.with_prefix("picture")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // Another name of the same file shows the picture as well, and nothing is left of what was there.
+        let one = folder.join("one.png")?
+        let other = folder.join("other.png")?
+        std.sys.Fs.write(one, Vec.filled(100000, 7u8))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(one), std.path.OsPath.from_str(other))?
+        assert complaint(sample(), one) == "" && std.sys.Fs.read(other)? == png_file(sample())?
     }
 }

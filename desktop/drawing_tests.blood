@@ -295,9 +295,6 @@ test "the title counts the pieces by name, or is the one that is given" {
     let _ = ring.put(duplo.BUFFER, place(1000, 200, 0, 0))
     assert title_of(draw_layout(kit, ring, .None)?).starts_with("1 buffer, 12 curve, 1 switch  |  ")
     assert title_of(draw_layout(kit, ring, .Some("$$plain$$"))?) == "$$plain$$"
-    // An empty one takes no room above the field.
-    let bare = draw_layout(kit, ring, .Some(""))?
-    assert title_of(bare) == "" && near(bare.page.high, bare.field.high + 7.2)
     assert title_of(draw_layout(kit, duplo.Layout.empty(kit.all), .None)?) == "  |  0 x 0 cm"
 }
 

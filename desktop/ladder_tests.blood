@@ -154,6 +154,29 @@ test "classify gives no verdict when it would take too many runs" {
     assert v.runs == 6 && !v.locally
 }
 
+test "is_perfect says what classify does, but needs no more trains than the first that fails" {
+    let all = duplo.Pieces.new()
+    let oval = closed(all, OVAL)?
+    let stoned = with_stone(oval, 0, duplo.DIRECTION_STONE, .None)
+    assert is_perfect(stoned, all, 32)? && !is_perfect(oval, all, 1)?
+    assert refusal(try is_perfect(stoned, all, 31)) == "classification needs 32 runs, exceeding --max-runs=31; increase --max-runs to classify this layout"
+    // More settings than anybody could try. The first train falls off.
+    let l = duplo.Layout.empty(all)
+    for _ in 0..70u64 { let _ = l.put(duplo.SWITCH, duplo.Pose.origin()) }
+    assert !is_perfect(l, all, MOST_RUNS)?
+    assert refusal(try classify(l, all, COUNTLESS)) == "classification needs more than 1,000,000,000,000,000 runs, exceeding --max-runs=1,000,000,000,000,000; increase --max-runs to classify this layout"
+}
+
+test "no train is sent where none can stand, however many ways the switches have" {
+    // From its one connector a train can only run into one of two bumpers.
+    let kit = kit_with("[{\"id\": \"fork\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 64}]}, {\"segments\": [{\"type\": \"straight\", \"run\": 96}]}], \"sealed_ports\": [1, 2]}]")?
+    let l = duplo.Layout.empty(kit.all)
+    for _ in 0..70u64 { let _ = l.put(duplo.REAL_PIECES, duplo.Pose.origin()) }
+    assert !is_perfect(l, kit.all, MOST_RUNS)?
+    let v = classify(l, kit.all, MOST_RUNS)?
+    assert v.runs == 0 && !v.locally
+}
+
 test "classify makes no claim where no train can stand" {
     let all = duplo.Pieces.new()
     let v = classify(laid(all, "buffer.1.0 B")?, all, MOST_RUNS)?

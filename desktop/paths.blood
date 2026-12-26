@@ -18,6 +18,12 @@ pub fn tidy(path: str, windows: bool) -> str {
     if out.is_empty() { "." } else { out }
 }
 
+/// The path of something in a folder whose own path is tidy. A drive alone, `c:`, means the folder that is open there.
+pub fn inside(folder: str, name: str, windows: bool) -> str {
+    let mark = if windows { "\\" } else { "/" }
+    if folder.ends_with(mark) || windows && folder.ends_with(":") { "$folder$name" } else { "$folder$mark$name" }
+}
+
 /// Where the ending of a file's name begins, with its dot, or the length of the path if it has none. Dots at the beginning of the
 /// name do not count.
 pub fn ending_at(path: str, windows: bool) -> u64 {

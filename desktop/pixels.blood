@@ -10,13 +10,17 @@ pub struct Canvas {
     rgb: Vec<u8>  // red, green and blue of every pixel, row by row from the top
     climbs: Vec<i64>  // for every pixel around the outlines that are being filled: how far their sides climb in it, in steps,
     lefts: Vec<i64>  // and twice the area between them and its left edge, in steps by steps
+    spans: Vec<(i64, i64)>  // for every row around them: from which column to which one there is something to fill
 }
 
 /// A rectangle of whole pixels, without the column at `right` and the row at `low`.
 @derive(Copy)
 pub struct Tiles { left: i64, top: i64, right: i64, low: i64 }
 
-pub fn Canvas.new(wide: i64, high: i64) -> Canvas { Canvas { wide, high, rgb: Vec.filled((3 * wide * high).to_u64(), 255u8), climbs: [], lefts: [] } }
+/// The number of a pixel among those of the rectangle, row by row.
+fn Tiles.number(t: Tiles, x: i64, y: i64) -> u64 { ((y - t.top) * (t.right - t.left) + x - t.left).to_u64() }
+
+pub fn Canvas.new(wide: i64, high: i64) -> Canvas { Canvas { wide, high, rgb: Vec.filled((3 * wide * high).to_u64(), 255u8), climbs: [], lefts: [], spans: [] } }
 
 /// Fills what lies inside of closed outlines and inside of `clip`. If it is to be `solid`, a pixel that they only touch gets the full colour, too.
 pub fn Canvas.fill(mut c: Canvas, outlines: Vec<Vec<Dot>>, colour: u32, solid: bool, clip: Tiles) {
@@ -28,26 +32,27 @@ pub fn Canvas.fill(mut c: Canvas, outlines: Vec<Vec<Dot>>, colour: u32, solid: b
         right: std.num.min(clip.right, box.right.floor().to_i64() + 1), low: std.num.min(clip.low, box.high.floor().to_i64() + 1)
     }
     if area.left >= area.right || area.top >= area.low { return }
-    let wide = area.right - area.left
-    while c.climbs.len().to_i64() < wide * (area.low - area.top) {
+    while c.climbs.len() < area.number(area.left, area.low) {
         c.climbs.push(0)
         c.lefts.push(0)
     }
+    c.spans.clear()
+    for _ in area.top..area.low { c.spans.push((area.right, area.left)) }
     for line in outlines {
         for i in 0..line.len() {
             let a = line[if i == 0 { line.len() - 1 } else { i - 1 }]
             c.side(area, in_steps(a.x), in_steps(a.y), in_steps(line[i].x), in_steps(line[i].y))
         }
     }
-    let i: u64 = 0
     for y in area.top..area.low {
+        let (from, to) = c.spans[(y - area.top).to_u64()]
         let climb: i64 = 0
-        for x in area.left..area.right {
+        for x in from..to {
+            let i = area.number(x, y)
             climb += c.climbs[i]
             let part = std.num.min(((512 * climb - c.lefts[i]) >> 9).abs(), 255)
             c.climbs[i] = 0
             c.lefts[i] = 0
-            i += 1
             if part > 0 { c.mix((3 * (y * c.wide + x)).to_u64(), colour, if solid { 255 } else { part.to_u32() }) }
         }
     }
@@ -82,12 +87,16 @@ fn Canvas.part(mut c: Canvas, area: Tiles, row: i64, x1: i64, y1: i64, x2: i64, 
     while true {
         let next_x = if column == last { x2 } else if x2 > x1 { (column + 1) << 8 } else { column << 8 }
         let next_y = if column == last { y2 } else { y1 + ((next_x - x1).abs() * (y2 - y1)).div_floor((x2 - x1).abs()) }
-        if column < area.right {
-            // What climbs to the left of the area does so for its first pixel, too.
-            let i = ((row - area.top) * (area.right - area.left) + std.num.max(column, area.left) - area.left).to_u64()
+        // What climbs to the left of the area does so for its first pixel, too.
+        let at = std.num.max(column, area.left)
+        if at < area.right {
+            let i = area.number(at, row)
             c.climbs[i] += next_y - y
-            if column >= area.left { c.lefts[i] += (x + next_x - 2 * (column << 8)) * (next_y - y) }
+            if at == column { c.lefts[i] += (x + next_x - 2 * (column << 8)) * (next_y - y) }
         }
+        let line = (row - area.top).to_u64()
+        let (from, to) = c.spans[line]
+        c.spans[line] = (std.num.min(from, at), std.num.max(to, std.num.min(at + 1, area.right)))
         if column == last { return }
         x = next_x
         y = next_y

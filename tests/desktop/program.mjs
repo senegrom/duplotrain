@@ -2,10 +2,11 @@
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
+import { words } from "../../scripts/common.mjs";
 
-// What is tested: the program in the repository's folder, or the command line in DUPLOTRAIN, its words parted by blanks.
+// What is tested: the program in the repository's folder, or the command line in DUPLOTRAIN.
 const PROGRAM = process.platform === "win32" ? "duplotrain.exe" : "duplotrain";
-export const COMMAND = process.env.DUPLOTRAIN?.split(" ") ?? [fileURLToPath(new URL(`../../${PROGRAM}`, import.meta.url))];
+export const COMMAND = process.env.DUPLOTRAIN ? words(process.env.DUPLOTRAIN) : [fileURLToPath(new URL(`../../${PROGRAM}`, import.meta.url))];
 export const MESSAGE = /^duplotrain editor at http:\/\/127\.0\.0\.1:(\d+)\/  \(Ctrl\+C to stop\)\r?\n$/;
 
 const running = new Set();

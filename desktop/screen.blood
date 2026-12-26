@@ -13,11 +13,26 @@ extern service WindowsConsole {
     fn screen_buffer(handle: u64, mut info: std.sys.WinConsoleScreenBufferInfo) -> i32 = "GetConsoleScreenBufferInfo";
 }
 
+/// The number of Windows for one of the three streams.
+fn windows_number(stream: i32) -> i32 { -10 - stream }
+
+/// Whether the program was given an output. One that is started without a console, or whose output was closed, has none.
+fn has_output() -> bool needs { std.sys.Fs, WindowsConsole } {
+    if std.os.target() is .Windows {
+        let handle = WindowsConsole.standard_handle(windows_number(1))
+        return handle != 0 && handle != std.u64.MAX
+    }
+    let fd = std.os.from_raw(1)
+    let there = (try std.sys.Fs.stat_fd(fd)).is_ok()
+    let _ = std.os.into_raw(move fd)
+    there
+}
+
 /// How many characters fit into a line of the terminal behind this stream, 0 if there is none.
 fn terminal_width(stream: i32) -> u64 needs { std.sys.Tty, WindowsConsole } {
     if std.os.target() is .Windows {
         let info = std.sys.WinConsoleScreenBufferInfo { size_x: 0, size_y: 0, cur_x: 0, cur_y: 0, attrs: 0, win_left: 0, win_top: 0, win_right: -1, win_bottom: 0, max_x: 0, max_y: 0 }
-        let good = WindowsConsole.screen_buffer(WindowsConsole.standard_handle(-10 - stream), mut info) != 0
+        let good = WindowsConsole.screen_buffer(WindowsConsole.standard_handle(windows_number(stream)), mut info) != 0
         return if good { (info.win_right.to_i64() - info.win_left.to_i64() + 1).to_u64() } else { 0 }
     }
     let fd = std.os.from_raw(stream)
@@ -81,5 +96,7 @@ pub fn Screen.say(s: Screen, parts: [(str, Look)]) needs { std.sys.Stdio } fails
 
 pub fn Screen.table(s: Screen, t: Table) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s.painted(t.lines(s.width)))? }
 
-/// Says what is going on until the next call. An empty text takes the last one away.
-pub fn Screen.wait(s: Screen, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { if s.live { std.sys.Stdio.write_out("\r\u{1b}[2K$text")? } }
+/// Says what is going on until the next call. An empty text takes the last one away; of one that is wider than the terminal only the last line would go.
+pub fn Screen.wait(s: Screen, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if s.live { std.sys.Stdio.write_out("\r\u{1b}[2K${if text.len() < s.width { text } else { "" }}")? }
+}

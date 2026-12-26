@@ -75,7 +75,7 @@ fn moved(l: duplo.Layout, turn: i64, by: duplo.Place) -> duplo.Layout {
     out
 }
 
-/// The words "a piece" and so on that a refusal says.
+/// What a refusal says, and nothing if there was none.
 fn refusal<T>(r: Result<T, duplo.Refused>) -> str { if r is .Err(e) { e.text.clone() } else { "" } }
 
 fn about_equal(x: f64, y: f64) -> bool { (x - y).abs() < 0.000001 }

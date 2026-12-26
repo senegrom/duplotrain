@@ -16,6 +16,12 @@ test "wide characters take two cells, marks and joined characters none" {
     assert shown_in(plain("a\u{200b}b e\u{301}te\u{301} ☀\u{fe0f}👨\u{200d}👩\u{200d}👧"), 8, false) == "a\u{200b}b e\u{301}te\u{301}\n☀\u{fe0f}👨\u{200d}👩\u{200d}👧\n"
 }
 
+test "a tab goes on to the next multiple of eight cells, also behind characters that take no room" {
+    assert shown_in(plain("a\tb\t12345678\tc\n\t\td"), 60, false) == "a       b       12345678        c\n                d\n"
+    // A joiner takes the blank with it.
+    assert shown_in(plain("\u{200d}\u{200d}\tx"), 60, false) == "\u{200d}\u{200d} x\n"
+}
+
 test "numbers, brackets, quotes and names before a bracket have colours of their own" {
     let found = sentence([("12", BOLD), (" distinct loop(s) found (1,234 states searched in 0.1s, ", PLAIN), ("stopped: node_limit", YELLOW), (")", PLAIN)])
     assert shown_in(found, 200, true) == "\u{1b}[1;36m12\u{1b}[0m distinct \u{1b}[1;35mloop\u{1b}[0m\u{1b}[1m(\u{1b}[0ms\u{1b}[1m)\u{1b}[0m found \u{1b}[1m(\u{1b}[0m\u{1b}[1;36m1\u{1b}[0m,\u{1b}[1;36m234\u{1b}[0m states searched in \u{1b}[1;36m0.\u{1b}[0m1s, \u{1b}[33mstopped: node_limit\u{1b}[0m\u{1b}[1m)\u{1b}[0m\n"

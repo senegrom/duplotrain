@@ -76,19 +76,16 @@ pub fn arrow_parts(from: Dot, to: Dot) -> (Vec<Dot>, Vec<Dot>) {
 
 // ---- files ----
 
-/// Writes a picture in the format that the name ends with. A name without an ending gets `.png`.
+/// Writes a picture in the format that the name ends with.
 pub fn write_picture(p: Picture, path: str) needs { std.sys.Fs } fails { duplo.Refused } {
-    let ending = std.text.lower(std.path.extension_in(std.path.host_flavor(), path) ?? "")
+    let ending = std.text.lower(path[ending_at(path, on_windows())..])
     let bytes = match ending {
-        "" | "png" => png_file(p)?
-        "svg" => svg_file(p)
-        "pdf" => pdf_file(p)
-        _ => fail duplo.Refused { text: "Format ${duplo.quoted(ending)} is not supported (supported formats: pdf, png, svg)" }
+        ".png" => png_file(p)?
+        ".svg" => svg_file(p)
+        ".pdf" => pdf_file(p)
+        _ => fail duplo.Refused { text: "Format ${duplo.quoted(ending.replace(".", ""))} is not supported (supported formats: pdf, png, svg)" }
     }
-    let end = path.len()
-    while end > 0 && path.byte(end - 1) == '.' { end -= 1 }
-    let name = if ending.is_empty() { "${path[..end]}.png" } else { path.clone() }
-    try { save(name, bytes)? } catch { std.sys.IoError { kind, .. } => fail duplo.Refused { text: kind.message() } }
+    try { save(path, bytes)? } catch { std.sys.IoError { kind, .. } => fail duplo.Refused { text: kind.message() } }
 }
 
 /// Writes into the file that is there, or a new one. The library's own `write` puts a new file in the place of the old one, even if that is protected.

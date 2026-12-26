@@ -1,0 +1,42 @@
+/// The limits of `networks` and `perfect`, and what they say. Whole runs are held by tests/desktop/commands.test.mjs.
+namespace duplotrain
+
+/// The limits that these words after `networks` stand for, for a box with `count` pieces, or what is wrong with them.
+fn limits_of(words: [str], count: i64) -> str needs { std.sys.Fs } {
+    let args: Vec<str> = ["networks"]
+    for w in words { args.push(w.clone()) }
+    let l = try { network_limits(read_call(usual_commands(), args, 78)?, [(duplo.CURVE, count)])? } catch { Halt { text, .. } => return text }
+    "${l.least} to ${l.most}, ${l.results} results, ${l.nodes} nodes${if l.whole_box { ", all pieces" } else { "" }}"
+}
+
+test "a network has 18 pieces at most, or all of the box if they must all be used" {
+    provide { std.sys.MemFs } {
+        assert limits_of([], 40) == "2 to 18, 200 results, 2000000 nodes"
+        assert limits_of(["--use-all"], 40) == "2 to 40, 200 results, 2000000 nodes, all pieces"
+        assert limits_of(["--use-all", "--max-pieces", "30"], 40) == "2 to 30, 200 results, 2000000 nodes, all pieces"
+        assert limits_of(["--min-pieces", "3", "--max-pieces", "9", "--max-results", "5", "--max-nodes", "99999999999999999999"], 40) == "3 to 9, 5 results, 1000000000000000 nodes"
+    }
+}
+
+test "bounds between which nothing fits are wrong, but not if nobody gave the upper one" {
+    provide { std.sys.MemFs } {
+        assert limits_of(["--min-pieces", "19"], 40).ends_with("Error: --min-pieces 19 is above --max-pieces 18: no network fits between them\n")
+        assert limits_of(["--min-pieces", "41", "--use-all"], 40) == "41 to 40, 200 results, 2000000 nodes, all pieces"
+    }
+}
+
+test "what a limit left out is said for each search" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let call = read_call(usual_commands(), ["perfect", "--max-nodes", "7"], 78)?
+        a_screen(200, false).tell_cuts(call, [("ring", .NodeLimit), ("dogbone", .PieceLimit), ("network", .ResultLimit), ("network", .PieceLimit)], NetworkLimits { most: 12 })?
+        a_screen(200, false).tell_cuts(call, [("network", .PieceLimit)], NetworkLimits { most: 1000 })?
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == """
+            The search for rings ran out of --max-nodes 7; raise it to search further.
+            Dogbones of more than 400 pieces were not looked for.
+            The search for networks stopped at --max-results 200; raise it for more.
+            Networks of more than --max-pieces 12 were not looked for.
+            Networks of more than 400 pieces were not looked for.
+
+            """
+    }
+}

@@ -1,0 +1,111 @@
+/// What the commands that search do with their finds: the words about them, the table, and the files of the best.
+namespace duplotrain
+
+/// One line of a table, and one saved loop. `closure` says how it closes, or what kind of track it is.
+struct Row { found: duplo.Found, score: Score, closure: str, size: str }
+
+fn row(kit: duplo.Kit, box: Vec<(u64, i64)>, f: duplo.Found) -> Row {
+    let (width, height) = size_of_layout(kit, f.layout)
+    let closure = if f.gap == 0.0 { "exact" } else { "forced (${std.text.fmt_f64_fixed_ties_even(f.gap, 1)} mm)" }
+    if f.reversing { closure.push(" reversing") }
+    Row { found: f.clone(), score: score(kit, f, box), closure, size: "${duplo.no_places(width / 10.0)} x ${duplo.no_places(height / 10.0)}" }
+}
+
+/// What stands over the picture of a loop.
+fn Row.caption(r: Row, rank: u64) -> str { "#$rank  score ${duplo.no_places(r.score.total())}  |  ${r.closure}  |  ${r.size} cm" }
+
+/// The first line about what was found, with why the search stopped short, if it did.
+fn Screen.tell_found(s: Screen, count: u64, what: str, states: i64, began: u64, cuts: Vec<duplo.Stop>) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let seconds = (std.sys.Clock.now() - began).to_f64() / 1000000000.0
+    let parts: Vec<(str, Look)> = [("$count", BOLD), (" distinct $what found (${in_threes("$states")} states searched in ${std.text.fmt_f64_fixed_ties_even(seconds, 1)}s", PLAIN)]
+    if cuts.len() > 0 {
+        parts.push((", ", PLAIN))
+        parts.push(("stopped: ${cuts[0].name()}", YELLOW))
+    }
+    parts.push((")", PLAIN))
+    s.say(parts)?
+}
+
+/// The table of what was found. `own` are the columns that only one command has, and `cells` gives what stands there.
+fn results_table(what: str, rows: Vec<Row>, all: duplo.Pieces, move own: Vec<Column>, cells: Row -> Vec<Marked>) -> Table {
+    let columns: Vec<Column> = [Column { title: "#", right: true }, Column { title: "score", right: true }, Column { title: "pieces" }, Column { title: "size (cm)", right: true }]
+    columns.append_move(move own)
+    columns.push(Column { title: "on bricks", right: true })
+    let lines: Vec<Vec<Marked>> = []
+    for r in rows {
+        let counts: Vec<(str, u64)> = [(all.list[kind].id.clone(), n) for (kind, n) in r.found.layout.counts()]
+        counts.sort()
+        let pieces: Vec<str> = ["${n}x$id" for (id, n) in counts]
+        let line: Vec<Marked> = [plain("${lines.len() + 1}"), plain(duplo.no_places(r.score.total())), plain(std.text.join(pieces, " ")), plain(r.size)]
+        line.append_move(cells(r))
+        line.push(plain("${r.score.raised}"))
+        lines.push(line)
+    }
+    Table { title: "$what, on the floor first, then nicest", columns, rows: lines }
+}
+
+/// Says that nothing fits, and what may help: some words, the option that they speak of, and what stands behind it.
+fn Screen.tell_tips(s: Screen, nothing: str, tips: Vec<(str, str, str)>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let parts: Vec<(str, Look)> = [(nothing.clone(), PLAIN)]
+    for i in 0..tips.len() {
+        parts.push((if i == 0 { " Try " } else { ", or " }, PLAIN))
+        parts.push((tips[i].0.clone(), PLAIN))
+        parts.push((tips[i].1.clone(), BOLD))
+        parts.push((tips[i].2.clone(), PLAIN))
+    }
+    if !tips.is_empty() { parts.push((".", PLAIN)) }
+    s.say(parts)?
+}
+
+// ---- saving ----
+
+/// The folder for the results, if one is asked for. It is made if it is not there, and this sees whether files can be written and listed in it.
+fn output_folder(call: Call) -> Option<str> needs { std.sys.Fs } fails { Halt } {
+    let .Some(asked) = call.word("--out") else { return .None }
+    if asked.is_empty() { fail call.command.misuse("-o needs a directory name") }
+    let folder = tidy(asked, on_windows())
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { kind, .. } => fail trouble("cannot create $folder: $kind") }
+    try {
+        let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(folder)?]
+        let trial = "duplotrain-can-write"
+        while names.contains(trial) { trial.push("-") }
+        save(inside(folder, trial, on_windows()), [])?
+        std.sys.Fs.remove(inside(folder, trial, on_windows()))?
+    } catch { std.sys.IoError { kind, .. } => fail trouble("cannot write to $folder: $kind") }
+    .Some(folder)
+}
+
+/// Whether a file was saved by an earlier run: `loop_`, two digits or more, and one of the two endings.
+fn is_saved_loop(name: str) -> bool {
+    if !name.starts_with("loop_") || !(name.ends_with(".json") || name.ends_with(".png")) { return false }
+    let digits = std.bytes.of_str(name[5..name.rfind(".") ?? 5])
+    digits.len() >= 2 && digits.all({ d => std.text.is_ascii_digit(d) })
+}
+
+/// Deletes the loops of an earlier run: more of them, or pictures of other ones, would stand beside the new files.
+fn clear_earlier(folder: str) needs { std.sys.Fs } fails { Halt } {
+    try {
+        for e in std.sys.Fs.list(folder)? {
+            let path = inside(folder, e.name, on_windows())
+            if is_saved_loop(e.name) && !(kind_at(path) is .Some(.Dir)) { delete_file(path)? }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail trouble("cannot replace the earlier results in $folder: $kind") }
+}
+
+/// Saves the best finds in the folder, if there is one, each as a layout and as a picture. A teardrop gets its stone, where the train turns back.
+fn save_best(s: Screen, call: Call, place: Option<str>, kit: duplo.Kit, rows: Vec<Row>) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
+    let .Some(folder) = place else { return }
+    // Also a run that found nothing takes the place of the one before.
+    clear_earlier(folder)?
+    if rows.is_empty() { return }
+    let count = std.num.min(call.count("--top"), rows.len())
+    for i in 0..count {
+        let r = rows[i]
+        let l = r.found.layout.clone()
+        if r.found.reversing && place_for_stone(r.found) is .Some(piece) { l.stones.push(duplo.Clip { piece, stone: duplo.DIRECTION_STONE, port: .None }) }
+        let name = inside(folder, "loop_${if i < 9 { "0" } else { "" }}${i + 1}", on_windows())
+        try { save("$name.json", std.bytes.of_str(indented(l.to_json(kit.all))))? } catch { std.sys.IoError { kind, .. } => fail trouble("cannot write $name.json: $kind") }
+        picture(kit, l, .Some(r.caption(i + 1)), "$name.png")?
+    }
+    s.tell_file("Saved the top $count to", folder)?
+}

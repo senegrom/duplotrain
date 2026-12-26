@@ -16,6 +16,17 @@ fn list_at(j: duplo.Json, key: str) -> Vec<duplo.Json> { if j.get(key) is .Some(
 
 fn whole_at(j: duplo.Json, key: str) -> Vec<i64> { [v.whole() ?? -1 for v in list_at(j, key)] }
 
+/// A recorded picture, drawn once more. Some layouts have pieces of their own.
+fn drawn_again(picture: duplo.Json) -> Picture fails { duplo.Refused } {
+    let c = duplo.Catalogue.new()
+    if picture.get("catalogue") is .Some(own) { c.add("own.json", own)? }
+    let all = c.pieces()?
+    let .Some(data) = picture.get("layout") else { fail duplo.Refused { text: "a picture without a layout" } }
+    let l = duplo.Layout.from_json(all, data)?
+    let used = [kind for (kind, _) in l.counts()]
+    draw_layout(duplo.Kit.of(move all, used), l, text_at(picture, "title"))?
+}
+
 /// A mark as it is written down: what it is and its colours and sizes, and its places.
 fn told_as(m: Mark) -> (str, Vec<Dot>) {
     match m {
@@ -43,13 +54,11 @@ fn read_mark(line: str) -> (str, Vec<Dot>) {
 @timeout(secs: 120)
 test "every mark of the recorded pictures is painted as it was" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
-        let kit = duplo.Kit.new()
         let count = 0u64
         let wrong = 0u64
         for picture in recorded()? {
             let name = text_at(picture, "name") ?? ""
-            let .Some(layout) = picture.get("layout") else { continue }
-            let p = draw_layout(kit, duplo.Layout.from_json(kit.all, layout)?, text_at(picture, "title"))?
+            let p = drawn_again(picture)?
             let marks: Vec<(str, Vec<Dot>)> = [("field", [Dot { x: p.field.right, y: p.field.high }])]
             for m in p.marks { marks.push(told_as(m)) }
             let lines = list_at(picture, "marks")
@@ -74,13 +83,11 @@ test "every mark of the recorded pictures is painted as it was" {
 @timeout(secs: 120)
 test "the finished pictures look as they did" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
-        let kit = duplo.Kit.new()
         let cuts = 0u64
         for picture in recorded()? {
             let size = whole_at(picture, "size")
-            let .Some(layout) = picture.get("layout") else { continue }
             if size.len() == 0 { continue }
-            let p = draw_layout(kit, duplo.Layout.from_json(kit.all, layout)?, text_at(picture, "title"))?
+            let p = drawn_again(picture)?
             let c = painted(p, ((p.page.right - p.page.left) * FINE).to_i64(), ((p.page.high - p.page.low) * FINE).to_i64())
             assert (c.wide - size[0]).abs() <= 1 && (c.high - size[1]).abs() <= 1
             for cut in list_at(picture, "cuts") {

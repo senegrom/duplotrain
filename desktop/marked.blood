@@ -87,7 +87,7 @@ fn Marked.own_lines(m: Marked) -> Vec<Marked> {
     out
 }
 
-/// Every tab as at least one blank, up to the next multiple of eight cells.
+/// Every tab as a blank, and as many more as it takes to the next multiple of eight cells.
 fn Marked.without_tabs(m: Marked) -> Marked {
     if !m.chars.contains('\t') { return m.clone() }
     let out = Marked { chars: [], spans: [] }
@@ -101,7 +101,7 @@ fn Marked.without_tabs(m: Marked) -> Marked {
         if tab {
             let last = piece.chars.len() - 1
             piece.chars[last] = ' '
-            let fill = 7 - (at + cells(piece.chars) - 1) % 8
+            let fill = (8 - (at + cells(piece.chars)) % 8) % 8
             let end = piece.chars.len()
             for _ in 0..fill { piece.chars.push(' ') }
             for s in mut piece.spans { if s.to == end { s.to += fill } }
@@ -217,21 +217,22 @@ pub fn Marked.lines(m: Marked, room: u64, side: Side, fold: bool) -> Vec<Marked>
     out
 }
 
-/// The parts of a line, painted over `base`.
+/// The parts of a line, painted over `base`. One ends wherever a look begins or ends, also if the next has the same.
 fn Marked.inked(m: Marked, base: Look) -> Vec<Inked> {
-    let edges: Vec<u64> = [0, m.chars.len()]
+    let looks = Vec.filled(m.chars.len(), base)
+    let ends = Vec.filled(m.chars.len() + 1, false)
+    ends[m.chars.len()] = true
     for s in m.spans {
-        edges.push(s.from)
-        edges.push(s.to)
+        ends[s.from] = true
+        ends[s.to] = true
+        for i in s.from..s.to { looks[i] = s.look.over(looks[i]) }
     }
-    edges.sort()
-    edges.dedup()
     let out: Vec<Inked> = []
-    for i in 1..edges.len() {
-        let from = edges[i - 1]
-        let look = base
-        for s in m.spans { if s.from <= from && s.to > from { look = s.look.over(look) } }
-        out.push(Inked { chars: m.chars.view_of()[from..edges[i]].to_vec(), look })
+    let from: u64 = 0
+    for to in 1..=m.chars.len() {
+        if !ends[to] { continue }
+        out.push(Inked { chars: m.chars.view_of()[from..to].to_vec(), look: looks[from] })
+        from = to
     }
     out
 }

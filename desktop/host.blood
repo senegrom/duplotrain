@@ -1,5 +1,5 @@
 /// The editor's server. One thread serves everybody, so nothing comes between a request and the session. It never waits for
-/// one client: each has a phase, and a time at which that phase is over, whatever has come by then.
+/// one client: each has a phase, and a time at which that phase is over.
 namespace duplotrain.host
 
 const SECOND: u64 = 1_000_000_000
@@ -20,6 +20,7 @@ enum Phase {
     Body  // waits for the rest of its body
     Drain  // has the answer ready and takes in what is left of a refused body
     Answer  // sends
+    Next  // has its answer, and more requests came with that one: they wait until the others have had their turn
     Linger  // has said that no more will come, and waits for the client to close
     Over
 }
@@ -74,28 +75,33 @@ fn Caller.hang_up(move c: Caller) needs { std.sys.Net } {
 
 /// Waits until something happens, at most `most` nanoseconds, and deals with it.
 pub fn Host.turn(mut h: Host, most: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let now = std.sys.Clock.now()
+    let before = std.sys.Clock.now()
     let wait = most
-    for i in 0..h.callers.len_linear() {
-        let until = h.callers[i].until
-        wait = std.num.min(wait, if until > now { until - now } else { 0 })
-    }
+    for i in 0..h.callers.len_linear() { wait = std.num.min(wait, h.callers[i].until.saturating_sub(before)) }
     let _ = std.sys.Poll.wait(mut h.poller, mut h.events, .Some(wait))?
+    let now = std.sys.Clock.now()
+    for i in 0..h.callers.len_linear() { if h.callers[i].until <= now { h.time_over(i) } }
     let knocks = false
+    let idle = false  // the poller has reported somebody for whom nothing could be done
     for k in 0..h.events.len() {
         let number = h.events[k].token.raw
         if number == LISTENER { knocks = true }
-        for i in 0..h.callers.len_linear() { if h.callers[i].number == number { h.serve(i) } }
+        for i in 0..h.callers.len_linear() {
+            if h.callers[i].number != number { continue }
+            let sent = h.callers[i].sent
+            h.serve(i)
+            if h.callers[i].phase == .Answer && h.callers[i].sent == sent { idle = true }
+        }
     }
-    let after = std.sys.Clock.now()
     let i = h.callers.len_linear()
     while i > 0 {
         i -= 1
-        if h.callers[i].until <= after { h.time_over(i) }
         if h.callers[i].phase != .Over { h.watch(i) }
         if h.callers[i].phase == .Over { if (try h.callers.swap_remove(i)) is .Ok(c) { c.hang_up() } }
     }
     if knocks { h.let_in() }
+    // Windows reports a client that has said its last word again and again, also one that does not take its answer.
+    if idle { std.sys.Clock.sleep(std.time.millis(1)) }
 }
 
 /// Tells the poller what this caller waits for.
@@ -128,7 +134,7 @@ fn Host.let_in(mut h: Host) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
 
 /// The poller has something for this caller.
 fn Host.serve(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
-    if h.callers[i].phase != .Answer { if !h.callers[i].receive() { h.callers[i].phase = .Over } }
+    if h.callers[i].phase != .Answer && h.callers[i].phase != .Next { if !h.callers[i].receive() { h.callers[i].phase = .Over } }
     h.go_on(i)
 }
 
@@ -170,9 +176,9 @@ fn Host.go_on(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
                     .Lost => h.callers[i].phase = .Over
                     .Stuck => return
                     .Sent => {
-                        if !h.callers[i].keep { h.callers[i].part() } else {
-                            h.callers[i].phase = .Head
-                            h.callers[i].until = std.sys.Clock.now() + PATIENCE
+                        if !h.callers[i].keep { h.callers[i].part() } else if h.callers[i].reader.input.len() == 0 { h.callers[i].listen() } else {
+                            h.callers[i].phase = .Next
+                            h.callers[i].until = 0
                         }
                     }
                 }
@@ -181,16 +187,27 @@ fn Host.go_on(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
                 if !h.callers[i].discard() { return }
                 h.callers[i].phase = .Over
             }
-            .Over => return
+            .Next | .Over => return
         }
     }
 }
 
-/// The caller's time is over.
+/// Waits for the next request.
+fn Caller.listen(mut c: Caller) needs { std.sys.Clock } {
+    c.phase = .Head
+    c.until = std.sys.Clock.now() + PATIENCE
+}
+
+/// The caller's time is over, unless a last look at what has come brings it on: the computer may have slept, or the server been
+/// busy with others.
 fn Host.time_over(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    let until = h.callers[i].until
+    h.serve(i)
+    if h.callers[i].until != until { return }
     match h.callers[i].phase {
         .Head | .Answer => h.callers[i].part()
         .Body => h.callers[i].refuse("408 Request Timeout", "request body timed out")
+        .Next => h.callers[i].listen()
         .Drain => h.callers[i].left = 0
         .Linger | .Over => h.callers[i].phase = .Over
     }
@@ -199,7 +216,7 @@ fn Host.time_over(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
 
 /// Throws away what has come. True when that is all there will be, or enough.
 fn Caller.discard(mut c: Caller) -> bool {
-    c.left -= std.num.min(c.left, c.reader.input.len())
+    c.left = c.left.saturating_sub(c.reader.input.len())
     c.reader.input.clear()
     c.left == 0 || c.reader.ended
 }

@@ -151,7 +151,7 @@ fn classify_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } f
     let (kit, l) = open_layout(call)?
     // A joint that cannot exist would be driven through as if it did.
     if l.joint_issues(kit.all).len() > 0 { fail trouble("classify needs track whose joints fit exactly; `duplotrain check` lists them") }
-    let v = try { classify(l, kit.all, up_to_budget(call.whole("--max-runs", 100000)))? } catch { duplo.Refused { text } => fail trouble(text) }
+    let v = try { classify(l, kit.all, call.count("--max-runs"))? } catch { duplo.Refused { text } => fail trouble(text) }
     if v.runs == 0 { fail trouble("nothing to classify: no drivable track") }
     s.tell_step("locally looping", v.locally, "some placement runs forever")?
     s.tell_step("looping", v.looping, "every placement runs forever")?
@@ -170,12 +170,6 @@ fn Screen.tell_step(s: Screen, name: str, holds: bool, meaning: str) needs { std
     s.say([("  $name${" ".repeat(21 - name.len())}", PLAIN), if holds { ("yes", GREEN) } else { ("no", RED) }, ("   ", PLAIN), (meaning.clone(), DIM)])?
 }
 
-/// A number from the command line as a budget. No computer counts to 10^15 while somebody waits.
-fn up_to_budget(n: std.bigint.BigInt) -> u64 {
-    let most: u64 = 1_000_000_000_000_000
-    if n > std.bigint.BigInt.from_u64(most) { most } else { n.to_u64_wrapping() }
-}
-
 // ---- pictures ----
 
 /// A picture without an ending is a PNG.
@@ -188,14 +182,10 @@ fn picture(kit: duplo.Kit, l: duplo.Layout, title: Option<str>, path: str) needs
 fn render_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails { Halt, std.sys.IoError } {
     let (kit, l) = open_layout(call)?
     if l.len() == 0 { fail trouble("nothing to render: the layout is empty") }
-    let out = std.text.join(call.words("--out"), "")
+    let out = call.word("--out") ?? ""
     let source = tidy(call.file, on_windows())
     let path = if out.is_empty() { "${source[..ending_at(source, on_windows())]}.png" } else { picture_name(out) }
     if is_same_file(path, call.file) { fail call.command.misuse("the picture would replace the layout file; name it with -o") }
     picture(kit, l, .None, path)?
     s.tell_file("Wrote", path)?
-}
-
-fn is_same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.resolve(a)? == std.sys.Fs.resolve(b)? } catch { std.sys.IoError { .. } => false }
 }

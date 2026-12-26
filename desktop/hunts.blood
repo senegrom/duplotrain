@@ -1,138 +1,92 @@
 /// `networks` and `perfect`: track that is more than one loop, and track on which a train goes everywhere for ever.
 namespace duplotrain
 
-/// The commands for the list of all commands. `ids` are the built-in pieces.
-fn networks_options(ids: Vec<str>) -> Command {
-    Command {
-        name: "networks"
-        about: "Find closed networks buildable from your pieces.\n\nIn a closed network every end is joined to another or is the bumper of a buffer: all branches of its switches are in use, so it can be more than one loop."
-        options: hunt_options(ids, "networks", [])
-    }
-}
+/// How many pieces a network has at least and at most if nobody says. Every piece more takes the search several times as long.
+const FEWEST: i64 = 2
+const USUAL_MOST: i64 = 18
 
-fn perfect_options(ids: Vec<str>) -> Command {
-    Command {
-        name: "perfect"
-        about: "Find track that a train sweeps for ever, all of it, both ways.\n\nThat holds wherever the train is put down and however the switches point. Looks for rings with a direction-change stone, for dogbones (two teardrops tail to tail, which need no stone) and for networks with such a stone before every buffer."
-        options: hunt_options(ids, "layouts of each kind", [Opt { name: "--stones", takes: whole_from(0), help: "Direction-change stones you own besides those of your sets. Default: 1 if you name no set." }])
-    }
+fn network_limits(call: Call, box: Vec<(u64, i64)>) -> NetworkLimits fails { Halt } {
+    let whole_box = call.has("--use-all")
+    let bounded = call.has_value("--max-pieces") || !whole_box
+    let least = call.whole("--min-pieces")
+    let most = if call.has_value("--max-pieces") { call.whole("--max-pieces") } else { std.bigint.BigInt.from_i64(if whole_box { count_of(box) } else { USUAL_MOST }) }
+    if bounded && least > most { fail call.command.misuse("--min-pieces ${least.to_str()} is above --max-pieces ${most.to_str()}: no network fits between them") }
+    NetworkLimits { least: call.count("--min-pieces").to_i64(), most: up_to_budget(most).to_i64(), results: call.count("--max-results"), nodes: call.count("--max-nodes").to_i64(), whole_box }
 }
-
-/// What the two commands take, with those of `solve` that make sense for them.
-fn hunt_options(ids: Vec<str>, what: str, move own: Vec<Opt>) -> Vec<Opt> {
-    let out: Vec<Opt> = []
-    for o in solve_options(ids) {
-        match o.name {
-            "--slop" | "--reversing" => {}
-            "--min-pieces" => out.push(Opt { name: "--min-pieces", takes: whole_from(0), shown: "2", help: "Smallest network to look for." })
-            "--max-pieces" => out.push(Opt { name: "--max-pieces", takes: whole_from(1), shown: "18", help: "Largest network to look for: every piece more takes the search several times as long." })
-            "--max-results" => out.push(Opt { name: "--max-results", takes: whole_from(1), shown: "200", help: "How many $what to find and rank." })
-            "--use-all" => out.push(Opt { name: "--use-all", takes: .Nothing, help: "Only layouts using every piece you own." })
-            _ => out.push(o.clone())
-        }
-    }
-    out.append_move(move own)
-    out
-}
-
-fn network_limits(call: Call) -> NetworkLimits fails { Halt } {
-    let least = call.whole("--min-pieces", 2)
-    let most = call.whole("--max-pieces", 18)
-    if least > most { fail call.command.misuse("--min-pieces ${least.to_str()} is above --max-pieces ${most.to_str()}: no network fits between them") }
-    NetworkLimits {
-        least: up_to_budget(least).to_i64(), most: up_to_budget(most).to_i64(), results: up_to_budget(call.whole("--max-results", 200))
-        nodes: up_to_budget(call.whole("--max-nodes", 2000000)).to_i64(), whole_box: call.has("--use-all")
-    }
-}
-
-/// What a hunt has to say: its finds, how many states it searched, and which of its searches a limit stopped.
-struct Bag { rows: Vec<Row>, states: i64, cuts: Vec<(str, duplo.Stop)> }
 
 fn networks_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Halt, std.sys.IoError } {
-    let (kit, box) = kit_for(call)?
-    let limits = network_limits(call)?
-    s.show_hunt(call, kit, "network", { =>
-        let found = find_networks(kit, box, limits, { move l => .Some(l) })
-        Bag { rows: [hunted(kit, box, l, "network") for l in found.layouts], states: found.nodes, cuts: if found.stop == .Exhausted { [] } else { [("network", found.stop)] } }
-    })?
+    let (kit, box, _) = kit_for(call)?
+    let limits = network_limits(call, box)?
+    let folder = output_folder(call)?
+    let began = std.sys.Clock.now()
+    s.wait("searching for networks...")?
+    let found = find_networks(kit, box, limits, { move l => .Some(l) })
+    s.wait("")?
+    let rows = ranked([hunted(kit, box, l, "network") for l in found.layouts])
+    let cuts: Vec<(str, duplo.Stop)> = if found.stop == .Exhausted { [] } else { [("network", found.stop)] }
+    s.tell_found(rows.len(), "network(s)", found.nodes, began, [c.1 for c in cuts])?
+    if !rows.is_empty() { s.table(results_table("Closed networks", rows, kit.all, [], { _ => [] }))? } else if cuts.is_empty() {
+        let tips = usual_tips(box, limits)
+        if count_in(box, duplo.BUFFER) < 2 { tips.push(("two buffers (one for each end)", "", "")) }
+        s.tell_tips("No closed network fits.", tips)?
+    } else { s.tell("No network found within the search limits; one may still exist.", PLAIN)? }
+    s.tell_cuts(call, cuts, limits)?
+    save_best(s, call, folder, kit, rows)?
 }
 
 fn perfect_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Halt, std.sys.IoError } {
-    let (kit, box) = kit_for(call)?
-    let limits = network_limits(call)?
-    let stones = turning_stones(call)
-    let undecided: u64 = 0
-    s.show_hunt(call, kit, "perfect layout", { =>
-        let track = perfect_track(kit, box, stones, limits)
-        undecided = track.undecided
-        Bag { rows: [hunted(kit, box, p.layout, p.how) for p in track.found], states: track.nodes, cuts: track.cuts.clone() }
-    })?
-    if undecided > 0 { s.tell("Not listed: $undecided layout(s) with too many switches to try every setting.", DIM)? }
-    if stones == 0 { s.tell("Without a direction-change stone (--stones) only a dogbone is perfect.", DIM)? }
-}
-
-fn kit_for(call: Call) -> (duplo.Kit, Vec<(u64, i64)>) needs { std.sys.Fs } fails { Halt } {
-    let all = pieces_with(call.words("--catalog"))?
-    let (box, _) = owned(call, all)?
-    let used: Vec<u64> = [kind for (kind, _) in box]
-    (duplo.Kit.of(move all, used), box)
-}
-
-/// How many stones there are that send a train back.
-fn turning_stones(call: Call) -> u64 {
-    let count: u64 = 0
-    for code in call.words("--set") {
-        for t in duplo.train_sets() { if t.code == duplo.stripped(code) { for (stone, n) in t.stones { if stone == duplo.DIRECTION_STONE { count += n.to_u64() } } } }
-    }
-    count + up_to_budget(call.whole("--stones", if call.has_value("--set") { 0 } else { 1 }))
-}
-
-fn hunted(kit: duplo.Kit, box: Vec<(u64, i64)>, l: duplo.Layout, how: str) -> Row {
-    Row { closure: how.clone(), ..row(kit, box, duplo.Found { layout: l.clone(), legs: [], gap: 0.0, reversing: false, marks: [] }) }
-}
-
-/// Searches, lists what was found, the best first, and saves it if that is asked for. `what` is what is hunted.
-fn Screen.show_hunt(s: Screen, call: Call, kit: duplo.Kit, what: str, hunt: () -> Bag) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Halt, std.sys.IoError } {
-    let folder: Option<str> = if call.has_value("--out") { .Some(output_folder(call)?) } else { .None }
+    let (kit, box, of_sets) = kit_for(call)?
+    let limits = network_limits(call, box)?
+    let stones = of_sets + (if call.has_value("--stones") || call.has_value("--set") { call.count("--stones") } else { 1 })
+    let folder = output_folder(call)?
     let began = std.sys.Clock.now()
-    s.wait("searching for ${what}s...")?
-    let bag = hunt()
+    s.wait("searching for perfect track...")?
+    let track = perfect_track(kit, box, stones, limits)
     s.wait("")?
-    let seconds = (std.sys.Clock.now() - began).to_f64() / 1000000000.0
-    bag.rows.sort_by { a, b => a.score.rank(b.score) }
-    s.say([("${bag.rows.len()}", BOLD), (" $what(s) found (${in_threes("${bag.states}")} states searched in ${std.text.fmt_f64_fixed_ties_even(seconds, 1)}s)", PLAIN)])?
-    if !bag.rows.is_empty() { s.table(hunt_table(what, bag.rows, kit.all))? } else if bag.cuts.is_empty() { s.tell("No $what fits your pieces.", PLAIN)? }
-    for (how, why) in bag.cuts {
-        s.tell("The search for ${how}s ${match why {
-            .NodeLimit => "ran out of --max-nodes ${call.whole("--max-nodes", 2000000).to_str()}."
-            .ResultLimit => "stopped at --max-results ${call.whole("--max-results", 200).to_str()}; raise it for more."
-            _ if how == "network" => "went no further than --max-pieces ${call.whole("--max-pieces", 18).to_str()}."
-            _ => "went no further than 400 pieces."
-        }}", DIM)?
-    }
-    if folder is .Some(path) { save_loops(s, path, kit, bag.rows, up_to_budget(call.whole("--top", 10)))? }
+    let rows = ranked([hunted(kit, box, p.layout, p.how) for p in track.found])
+    s.tell_found(rows.len(), "perfect layout(s)", track.nodes, began, [c.1 for c in track.cuts])?
+    if !rows.is_empty() {
+        let own: Vec<Column> = [Column { title: "kind" }, Column { title: "stones", right: true }]
+        s.table(results_table("Perfect track", rows, kit.all, own, { r => [plain(r.closure), plain("${r.found.layout.stones.len()}")] }))?
+    } else if track.cuts.is_empty() {
+        let tips = usual_tips(box, limits)
+        if count_in(box, duplo.STRAIGHT) < 2 { tips.push(("more straights (a stone clips onto one)", "", "")) }
+        if stones == 0 { tips.push(("a direction-change stone (", "--stones 1", ")")) }
+        s.tell_tips("No perfect track fits.", tips)?
+    } else { s.tell("No perfect track found within the search limits; there may still be some.", PLAIN)? }
+    s.tell_cuts(call, track.cuts, limits)?
+    if track.undecided > 0 { s.tell("Not listed: ${track.undecided} layout(s) with too many switches to try every setting.", DIM)? }
+    if stones == 0 && !(rows.is_empty() && track.cuts.is_empty()) { s.tell("Without a direction-change stone (--stones) only a dogbone is perfect.", DIM)? }
+    save_best(s, call, folder, kit, rows)?
 }
 
-/// Perfect track also tells what kind it is and how many stones it takes.
-fn hunt_table(what: str, rows: Vec<Row>, all: duplo.Pieces) -> Table {
-    let perfect = what != "network"
-    let columns: Vec<Column> = [
-        Column { title: "#", right: true }, Column { title: "score", right: true }, Column { title: "pieces" }, Column { title: "size (cm)", right: true }, Column { title: "on bricks", right: true }
-    ]
-    if perfect { for title in ["kind", "stones"] { columns.push(Column { title: title.clone(), right: title == "stones" }) } }
-    let lines: Vec<Vec<Marked>> = []
-    for r in rows {
-        let l = r.found.layout
-        let counts: Vec<(str, u64)> = [(all.list[kind].id.clone(), n) for (kind, n) in l.counts()]
-        counts.sort()
-        let line: Vec<Marked> = [
-            plain("${lines.len() + 1}"), plain(duplo.no_places(r.score.total())), plain(std.text.join(["${n}x$id" for (id, n) in counts], " ")), plain(r.size), plain("${r.score.raised}")
-        ]
-        if perfect {
-            line.push(plain(r.closure))
-            line.push(plain("${l.stones.len()}"))
+fn hunted(kit: duplo.Kit, box: Vec<(u64, i64)>, l: duplo.Layout, kind: str) -> Row {
+    Row { closure: kind.clone(), ..row(kit, box, duplo.Found { layout: l.clone(), legs: [], gap: 0.0, reversing: false, marks: [] }) }
+}
+
+fn ranked(move rows: Vec<Row>) -> Vec<Row> {
+    rows.sort_by { a, b => a.score.rank(b.score) }
+    rows
+}
+
+/// What may help either command and was not tried.
+fn usual_tips(box: Vec<(u64, i64)>, limits: NetworkLimits) -> Vec<(str, str, str)> {
+    let tips: Vec<(str, str, str)> = []
+    if limits.whole_box { tips.push(("without ", "--use-all", "")) }
+    if limits.least > FEWEST { tips.push(("a lower ", "--min-pieces", "")) }
+    if count_in(box, duplo.CURVE) < 12 { tips.push(("more curves (12 make a circle)", "", "")) }
+    tips
+}
+
+/// Which searches a limit stopped, and what that means.
+fn Screen.tell_cuts(s: Screen, call: Call, cuts: Vec<(str, duplo.Stop)>, limits: NetworkLimits) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for (kind, why) in cuts {
+        let text = match why {
+            .NodeLimit => "The search for ${kind}s ran out of --max-nodes ${call.whole("--max-nodes").to_str()}; raise it to search further."
+            .ResultLimit => "The search for ${kind}s stopped at --max-results ${call.whole("--max-results").to_str()}; raise it for more."
+            _ if kind == "network" && limits.most < MOST_PLACED => "Networks of more than --max-pieces ${limits.most} were not looked for."
+            _ => "${kind[..1].upper()}${kind[1..]}s of more than $MOST_PLACED pieces were not looked for."
         }
-        lines.push(line)
+        s.tell(text, DIM)?
     }
-    Table { title: "${if perfect { "Perfect track" } else { "Closed networks" }}, on the floor first, then nicest", columns, rows: lines }
 }

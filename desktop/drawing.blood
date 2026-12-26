@@ -27,7 +27,7 @@ const HEIGHTS: [(f64, f64, f64, f64); 7] = [
     (307.2, 86.0, 96.0, 178.0), (384.0, 70.0, 150.0, 180.0), (460.8, 225.0, 230.0, 238.0)
 ]
 
-pub fn elevation_colour(z: f64) -> u32 {
+fn elevation_colour(z: f64) -> u32 {
     let next: u64 = 0
     while next < HEIGHTS.len() && HEIGHTS[next].0 < z { next += 1 }
     if next == 0 || next == HEIGHTS.len() {
@@ -54,7 +54,7 @@ fn placed_lines(all: duplo.Pieces, p: duplo.Placed, spacing: f64) -> Vec<Vec<dup
 }
 
 /// The line moved sideways by `distance`, to the left of travel.
-pub fn moved_aside(line: Vec<Dot>, distance: f64) -> Vec<Dot> {
+fn moved_aside(line: Vec<Dot>, distance: f64) -> Vec<Dot> {
     let out: Vec<Dot> = []
     for i in 0..line.len() {
         let before = line[if i == 0 { 0 } else { i - 1 }]
@@ -131,7 +131,7 @@ fn Track.cuts(t: Track) -> Vec<u64> {
 
 /// The end of a road plate's track, and how far the plate lies past it.
 @derive(Copy)
-pub struct Rim { at: duplo.Point, reach: f64 }
+struct Rim { at: duplo.Point, reach: f64 }
 
 /// The rim that a route ending at `end` lies on: where the route ends at the plate's height within the rim's reach of the plate's own end, so the piece joined to the
 /// plate there, or one a joint's play off. Track that only crosses a plate does not lie on it, whatever its height. Of two such plates the higher counts: the track is
@@ -148,12 +148,12 @@ fn rim_met(end: duplo.Point, rims: Vec<Rim>) -> Option<Rim> {
 
 /// When something is painted: with the others of its height, or `late`, after them.
 @derive(Copy)
-pub struct Band { height: f64, late: bool }
+struct Band { height: f64, late: bool }
 
 fn Band.cmp(a: Band, b: Band) -> Ordering { if a.height < b.height { .Less } else if a.height > b.height { .Greater } else { a.late.cmp(b.late) } }
 
 /// A part of a piece's track that is painted in one band.
-pub struct Chunk {
+struct Chunk {
     band: Band
     decks: Vec<(f64, Vec<Dot>)>  // each with the height that it is tinted by
     edges: Option<Vec<Vec<Dot>>>  // lines along the decks. None: a line goes round the deck.
@@ -170,7 +170,7 @@ pub struct Chunk {
 /// The track that meets a road plate lies on its rim: of a route that ends there, the parts within the rim's reach are of the plate's height and painted after it,
 /// however the route climbs to it. A flat piece lies on a rim as a whole, with all its flat routes of that height: drawn apart, a switch's branch on the rim would
 /// cover the rails of the other branch where the two overlap. A plate itself lies on no rim.
-pub fn track_chunks(routes: Vec<Vec<duplo.Point>>, half: f64, overhang: f64, rims: Vec<Rim>) -> Vec<Chunk> {
+fn track_chunks(routes: Vec<Vec<duplo.Point>>, half: f64, overhang: f64, rims: Vec<Rim>) -> Vec<Chunk> {
     let tracks = [Track.new(r, half) for r in routes]
     let met: Vec<(Option<Rim>, Option<Rim>)> = []
     for r in routes { met.push(if overhang > 0.0 { (.None, .None) } else { (rim_met(r[0], rims), rim_met(r[r.len() - 1], rims)) }) }
@@ -255,17 +255,16 @@ const SPARE: f64 = 0.08
 const STEP: f64 = 6.0
 const MOST_POINTS: f64 = 1000000.0
 
-/// Draws a layout whose pieces `kit` was made for. By default the title tells how many there are of each, and the size. An empty title is none.
+/// Draws a layout whose pieces `kit` was made for. By default the title tells how many there are of each, and the size.
 pub fn draw_layout(kit: duplo.Kit, l: duplo.Layout, title: Option<str>) -> Picture fails { duplo.Refused } {
     if points_needed(kit.all, l) > MOST_POINTS { fail duplo.Refused { text: "the layout has too much track for a picture" } }
     let routes = routes_from_floor(kit.all, l)
     let laid = laid_marks(kit.all, l, routes)
     let view = View.around(laid)
-    let marks: Vec<Mark> = []
-    for m in laid { if view.shows(m) { marks.push(view.of(m)) } }
+    let marks: Vec<Mark> = [view.of(m) for m in laid if view.shows(m)]
     marks.append_move(labels(kit.all, l, routes, view))
     let text = title.clone() ?? default_title(kit, l)
-    if !text.is_empty() { marks.push(.Words { at: Dot { x: (view.wide - text_width(text, 10.0)) / 2.0, y: view.high + TITLE_UP }, text, size: 10.0, colour: 0x000000 }) }
+    marks.push(.Words { at: Dot { x: (view.wide - text_width(text, 10.0)) / 2.0, y: view.high + TITLE_UP }, text, size: 10.0, colour: 0x000000 })
 
     let field = duplo.Rect { left: 0.0, low: 0.0, right: view.wide, high: view.high }
     let page = field
@@ -278,10 +277,10 @@ pub fn draw_layout(kit: duplo.Kit, l: duplo.Layout, title: Option<str>) -> Pictu
     Picture { page: duplo.Rect { left: page.left - MARGIN, low: page.low - MARGIN, right: page.right + MARGIN, high: page.high + MARGIN }, field, marks }
 }
 
-/// About how many points the routes of a layout have.
+/// About how many points the routes of a layout have. Even the shortest arc has two.
 fn points_needed(all: duplo.Pieces, l: duplo.Layout) -> f64 {
     let sum = 0.0
-    for p in l.placed { for r in all.list[p.kind].routes { for s in r.segments { sum += s.length() / STEP + 1.0 } } }
+    for p in l.placed { for r in all.list[p.kind].routes { for s in r.segments { sum += s.length() / STEP + 2.0 } } }
     sum
 }
 
@@ -436,16 +435,12 @@ fn View.around(marks: Vec<Mark>) -> View {
         }
     }
     if marks.is_empty() { box = duplo.Rect { left: 0.0, low: 0.0, right: 0.0, high: 0.0 } }
-    // All track is 8 mm wide or more, but a route can be so short that its points are one and the same float. The field needs a size all the same.
-    let x = (box.left + box.right) / 2.0
-    let y = (box.low + box.high) / 2.0
-    box.grow(x - 4.0, y - 4.0)
-    box.grow(x + 4.0, y + 4.0)
-    let wide = (box.right - box.left) * (1.0 + 2.0 * SPARE)
-    let high = (box.high - box.low) * (1.0 + 2.0 * SPARE)
+    let middle = Dot { x: (box.left + box.right) / 2.0, y: (box.low + box.high) / 2.0 }
+    // No track is less than 8 mm wide, but a route can be so short that its points are one and the same float.
+    let wide = std.num.max(box.right - box.left, 8.0) * (1.0 + 2.0 * SPARE)
+    let high = std.num.max(box.high - box.low, 8.0) * (1.0 + 2.0 * SPARE)
     let scale = std.num.min(FIELD_WIDE / wide, FIELD_HIGH / high)
-    let corner = Dot { x: box.left - SPARE * (box.right - box.left), y: box.low - SPARE * (box.high - box.low) }
-    View { zoom: Zoom { from: corner, to: Dot { x: 0.0, y: 0.0 }, x: scale, y: scale }, wide: wide * scale, high: high * scale }
+    View { zoom: Zoom { from: middle, to: Dot { x: wide * scale / 2.0, y: high * scale / 2.0 }, x: scale, y: scale }, wide: wide * scale, high: high * scale }
 }
 
 /// An arrow that would leave the field is not drawn.

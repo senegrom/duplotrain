@@ -212,6 +212,18 @@ describe("after ten seconds", { concurrency: true }, () => {
     near(performance.now() - begun);
     assert.deepEqual([answer.status, answer.json.error], [408, "request body timed out"]);
   });
+  test("what came while the program did not get to run is answered", { skip: process.platform === "win32" && "there is no signal that stops a program" }, async t => {
+    const other = await start(), line = await open(other.port);
+    t.after(() => other.stop());
+    line.send(request(other.port, "POST", "/api/state", KEEP));
+    await line.answers(1);
+    other.child.kill("SIGSTOP");
+    line.send(request(other.port, "POST", "/api/state", KEEP));
+    await pause(11000);
+    other.child.kill("SIGCONT");
+    assert.equal((await line.answers(2))[1].status, 200);
+    line.socket.destroy();
+  });
 });
 
 // ---- many clients ----
