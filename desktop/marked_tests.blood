@@ -29,6 +29,7 @@ test "numbers, brackets, quotes and names before a bracket have colours of their
     let found = sentence([("12", BOLD), (" distinct loop(s) found (1,234 states searched in 0.1s, ", PLAIN), ("stopped: node_limit", YELLOW), (")", PLAIN)])
     assert shown_in(found, 200, true) == "\u{1b}[1;36m12\u{1b}[0m distinct \u{1b}[1;35mloop\u{1b}[0m\u{1b}[1m(\u{1b}[0ms\u{1b}[1m)\u{1b}[0m found \u{1b}[1m(\u{1b}[0m\u{1b}[1;36m1\u{1b}[0m,\u{1b}[1;36m234\u{1b}[0m states searched in \u{1b}[1;36m0.\u{1b}[0m1s, \u{1b}[33mstopped: node_limit\u{1b}[0m\u{1b}[1m)\u{1b}[0m\n"
     assert shown_in(sentence([("ends <-> 1e-07 mm, ramp 'high'", PLAIN)]), 200, true) == "ends \u{1b}[1m<\u{1b}[0m\u{1b}[1;95m-\u{1b}[0m\u{1b}[1m>\u{1b}[0m \u{1b}[1;36m1e-07\u{1b}[0m mm, ramp \u{1b}[32m'high'\u{1b}[0m\n"
+    assert shown_in(sentence([("a[]", PLAIN)]), 20, true) == "a\u{1b}[1m[\u{1b}[0m\u{1b}[1m]\u{1b}[0m\n"  // each for itself
     // The look of a part lies over them.
     assert shown_in(sentence([("9 left", DIM)]), 200, true) == "\u{1b}[1;2;36m9\u{1b}[0m\u{1b}[2m left\u{1b}[0m\n"
 }

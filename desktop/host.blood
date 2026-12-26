@@ -294,14 +294,7 @@ fn Host.ask(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
         duplo.Refused { text } => h.callers[i].refuse("409 Conflict", text)
         duplo.Conflict { .. } => {
             o = duplo.Out.new()
-            o.open('{')
-            o.key("error")
-            o.text("The session changed in another tab, or this page is out of date. Your action was not applied. Review the refreshed layout and try again.")
-            o.key("code")
-            o.text("stale_revision")
-            o.key("state")
-            o.state(h.session, .None)
-            o.close('}')
+            o.conflict(h.session, "error")
             h.callers[i].answer("409 Conflict", JSON, o.bytes, true)
         }
     }
