@@ -155,9 +155,10 @@ jobs:
       - name: Use it on a Windows without Visual C++'s DLL, which this machine has
         if: runner.os == 'Windows'
         shell: pwsh
-        run: >-
-          docker run --rm -v "$PWD\duplotrain-windows-x86_64:C:\app" mcr.microsoft.com/windows/servercore:ltsc2022
-          cmd /c "if exist C:\Windows\System32\vcruntime140.dll (exit 1) else C:\app\duplotrain.exe solve --curve 12 -o C:\out"
+        run: |
+          Start-Service docker # which does not always run by itself
+          docker run --rm -v "$PWD\duplotrain-windows-x86_64:C:\app" mcr.microsoft.com/windows/servercore:ltsc2022 `
+            cmd /c "if exist C:\Windows\System32\vcruntime140.dll (exit 1) else C:\app\duplotrain.exe solve --curve 12 -o C:\out"
   publish:
     # It builds nothing, and runs nothing of what the other jobs hand over.
     if: startsWith(github.ref, 'refs/tags/v')
