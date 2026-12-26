@@ -21,6 +21,33 @@ test "a number may have any exponent, also the smallest whole number there is" {
     assert read_own("[${a_line("fine", "\"64e-64\"")}]")?.list.len() == REAL_PIECES + 1
 }
 
+/// What is said about a piece that consists of straights, one list of lengths for each path. Nothing if it can be read.
+fn said_of(paths: Vec<Vec<str>>) -> str {
+    let texts: Vec<str> = []
+    for i in 0..paths.len() {
+        let runs: Vec<str> = ["{\"type\": \"straight\", \"run\": \"$run\"}" for run in paths[i]]
+        texts.push("{\"start\": {\"y\": ${i * 100}}, \"segments\": [${std.text.join(runs, ",")}]}")
+    }
+    try {
+        let _ = read_own("[{\"id\": \"odd\", \"paths\": [${std.text.join(texts, ",")}]}]")?
+        ""
+    } catch { Refused { text } => text }
+}
+
+test "a piece has 128 segments at most, on however many paths" {
+    let ones: Vec<str> = ["1" for _ in 0..64]
+    assert said_of([ones.clone(), ones.clone()]) == ""
+    assert said_of([ones.clone(), ones, ["1"]]) == "piece 'odd' may have at most 128 segments in all"
+}
+
+test "the places along a path may not need ever longer fractions" {
+    // No two of these numbers below the line have a factor in common, so that every sum is as long as both together.
+    let zeros = std.text.join(["0" for _ in 0..59], "")
+    let nines = std.text.join(["9" for _ in 0..60], "")
+    assert said_of([["100", "1/1${zeros}0", "1/1${zeros}1"]]) == ""
+    assert said_of([["100", "1/1${zeros}0", "1/1${zeros}1", "1/$nines"]]) == "the places along a path may use at most 512 bits in a numerator or denominator"
+}
+
 test "no train comes in by a sealed port, also where a junction has one" {
     let all = read_own("""
         [{"id": "fork", "sealed_ports": [2], "paths": [

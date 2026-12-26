@@ -1,0 +1,15 @@
+/// Colours in sentences that no command line of tests/data has. The answers are those of rich 15.
+namespace duplotrain
+
+fn coloured(text: str) -> str { shown_in(sentence([(text.clone(), PLAIN)]), 200, true) }
+
+test "a number has its sign in colour, but not behind a word" {
+    assert coloured("off by -5 mm") == "off by \u{1b}[1;36m-5\u{1b}[0m mm\n"
+    assert coloured("a-5 and - 5") == "a-\u{1b}[1;36m5\u{1b}[0m and - \u{1b}[1;36m5\u{1b}[0m\n"
+}
+
+test "a quote behind a backslash opens nothing, and in quotes brackets are not bold" {
+    assert coloured("say \\'x' now") == "say \\'x' now\n"
+    let green = std.text.join(["\u{1b}[32m$c\u{1b}[0m" for c in ["'", "(", "a", ")", "'"]], "")
+    assert coloured("in '(a)' now") == "in $green now\n"
+}

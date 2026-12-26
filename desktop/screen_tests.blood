@@ -1,0 +1,14 @@
+/// How wide the program writes.
+namespace duplotrain
+
+test "help pages have lines of 50 to 78 characters, everything else those of the terminal" {
+    provide { std.sys.Host, std.os.Libc, WindowsConsole } {
+        for (columns, help) in [("40", 50u64), ("70", 68), ("200", 78)] {
+            let map = std.sys.EnvMap.from([("COLUMNS", columns.clone())])?
+            provide { std.sys.Env.Fixed(move map) } {
+                let s = Screen.new()
+                assert s.help == help && "${s.width}" == columns
+            }
+        }
+    }
+}

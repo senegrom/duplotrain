@@ -1,0 +1,16 @@
+/// Where the stone of a teardrop goes.
+namespace duplotrain
+
+test "a teardrop has its stone on the first straight of its tail" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 3), (duplo.SWITCH, 1)]
+    let limits = duplo.Limits { nodes: 100000, results: 40, pieces: UNBOUNDED }
+    let drops = hunt(kit, box, duplo.Wish { reversing: true, plain: false, fewest: 14 }, limits, { f => place_for_stone(f).is_some() })
+    assert drops.found.len() == 40
+    for f in drops.found {
+        let piece = place_for_stone(f).get()?
+        assert f.layout.placed[piece].kind == duplo.STRAIGHT && f.layout.placed[..piece].all { p => p.kind != duplo.STRAIGHT }
+        // From there on the train comes back: only what lies before the stone is never driven.
+        assert f.layout.joined(duplo.End { piece: 0, port: 0 }).is_none() || f.layout.joined(duplo.End { piece: 0, port: 1 }).is_none()
+    }
+}

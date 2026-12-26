@@ -51,7 +51,9 @@ fn perfect_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std
     } else if track.cuts.is_empty() {
         let tips = usual_tips(box, limits)
         if count_in(box, duplo.STRAIGHT) < 2 { tips.push(("more straights (a stone clips onto one)", "", "")) }
-        if stones == 0 { tips.push(("a direction-change stone (", "--stones 1", ")")) }
+        // A line between two buffers takes a stone before each of them, anything else one.
+        let needed: u64 = if count_in(box, duplo.BUFFER) < 2 { 1 } else { 2 }
+        if stones < needed { tips.push((if needed == 1 { "a direction-change stone (" } else { "two direction-change stones (" }, "--stones ${needed - of_sets}", ")")) }
         s.tell_tips("No perfect track fits.", tips)?
     } else { s.tell("No perfect track found within the search limits; there may still be some.", PLAIN)? }
     s.tell_cuts(call, track.cuts, limits)?

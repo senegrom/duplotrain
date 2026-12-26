@@ -4,12 +4,13 @@ namespace duplo
 
 const MOST_PATHS: u64 = 16
 const MOST_SEGMENTS: u64 = 64
+const MOST_IN_ALL: u64 = 128  // segments of all paths together: whoever compares track goes through them again and again
 /// How long a path may be, and how far from the origin of its piece it may begin: beyond, floats would lose their precision.
 const LONGEST_PATH: f64 = 10000.0
 const NARROWEST: f64 = 8.0
 const WIDEST: f64 = 1000.0
 const MOST_ROOTS: i64 = 1000000
-const MOST_BITS: u64 = 512
+const MOST_BITS: u64 = 512  // of a numerator or denominator, also where a path has added up many
 
 /// The pieces of the box and those of files. One with an id that is known takes the place of the older one.
 pub struct Catalogue { ids: Map<str, u64>, items: Vec<Item> }
@@ -208,14 +209,27 @@ fn read_path(spec: Json) -> Route fails { Refused, Missing } {
     if specs.len() > MOST_SEGMENTS { fail Refused { text: "a path may have at most $MOST_SEGMENTS segments" } }
     let out = Route { start: Place { x: from[0].clone(), y: from[1].clone(), z: from[2].clone(), heading }, segments: [] }
     let length = Sum.new()
+    let at = out.start.clone()
     for s in specs {
         let segment = read_segment(s)?
         length.add(segment.length())
+        at = at.then(segment.step())
+        // Fractions without a common denominator grow with every sum.
+        if at.bits() > MOST_BITS { fail Refused { text: "the places along a path may use at most $MOST_BITS bits in a numerator or denominator" } }
         out.segments.push(segment)
     }
     if specs.len() == 0 { fail Refused { text: "a path needs at least one segment" } }
     if !(length.get() <= LONGEST_PATH) { fail Refused { text: "a path may be at most 10000 mm long" } }
     out
+}
+
+/// How large the numerators and denominators of a place are, the largest of them in bits.
+fn Place.bits(p: Place) -> u64 {
+    let most: u64 = 0
+    for v in [p.x.clone(), p.y.clone(), p.z.clone()] {
+        for q in [v.a.clone(), v.b.clone(), v.c.clone(), v.d.clone()] { most = std.num.max(most, std.num.max(q.num().bit_len(), q.den().bit_len())) }
+    }
+    most
 }
 
 // ---- pieces ----
@@ -305,6 +319,9 @@ fn read_piece(spec: Json) -> Piece fails { Refused } {
         Refused { text } => fail Refused { text }
     }
     if routes.len() == 0 { fail Refused { text: "piece $piece has no paths" } }
+    let segments: u64 = 0
+    for r in routes { segments += r.segments.len() }
+    if segments > MOST_IN_ALL { fail Refused { text: "piece $piece may have at most $MOST_IN_ALL segments in all" } }
     let p = Piece { id, name, category, parts, notes, routes, underpass, provisional }
     try { p.connect(names, kinds, [])? } catch { Refused { text } => fail Refused { text: "piece $piece: $text" } }
     // Two connectors at one place would join each other, and a piece joined to itself would pass for a loop.

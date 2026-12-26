@@ -1,19 +1,23 @@
-// The command line: what it prints, how it ends and what it writes, against the answers in tests/data/commands.jsonl.
+// The command line: what it prints, how it ends and what it writes, against the answers in tests/data/commands.jsonl. Where one differs on
+// Windows, all present answers are left in commands.jsonl.new. A new question is a line {"args":[...]}, with "env" and "before" if it needs them.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { COMMAND as PROGRAM } from "./program.mjs";
 
 const WINDOWS = process.platform === "win32";
-// What is tested: the program in the repository's folder, or the command line in DUPLOTRAIN, its words parted by blanks.
-const PROGRAM = process.env.DUPLOTRAIN?.split(" ") ?? [fileURLToPath(new URL(`../../duplotrain${WINDOWS ? ".exe" : ""}`, import.meta.url))];
-const COMMANDS = ["check", "classify", "demo", "gui", "pieces", "render", "sets", "solve"];
+const COMMANDS = ["check", "classify", "demo", "gui", "networks", "perfect", "pieces", "render", "sets", "solve"];
 
-const recorded = readFileSync(new URL("../data/commands.jsonl", import.meta.url), "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+const DATA = new URL("../data/commands.jsonl", import.meta.url);
+const recorded = readFileSync(DATA, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+const present = new Map();  // for lines whose answer is another one now
+after(() => {
+  if (present.size > 0 && WINDOWS) writeFileSync(new URL("commands.jsonl.new", DATA), recorded.map(line => `${JSON.stringify(present.get(line) ?? line)}\n`).join(""));
+});
 const environment = { ...process.env };
 for (const name of ["COLUMNS", "FORCE_COLOR", "NO_COLOR", "TERM"]) delete environment[name];
 
@@ -79,7 +83,8 @@ const system = text => WINDOWS ? text : text.replaceAll("\\", "/");
 const like = (text, model) => typeof model !== "string" ? text : model.startsWith("sha256 ") ? `sha256 ${createHash("sha256").update(text).digest("hex").slice(0, 16)}` : system(text);
 
 /** What is wrong with the answer to one command line, if anything. */
-function wrong({ args, env, before, code, out, err, files: left = {} }) {
+function wrong(line) {
+  const { args, env, before, code, out = "", err = "", files: left = {} } = line;
   const got = answer(args, { env, before });
   got.out = like(got.out, out);
   got.err = system(got.err);
@@ -87,6 +92,7 @@ function wrong({ args, env, before, code, out, err, files: left = {} }) {
   try {
     assert.deepEqual(got, { code, out: system(out), err: system(err), files: left });
   } catch (error) {
+    present.set(line, { ...line, ...got, files: Object.keys(got.files).length > 0 ? got.files : undefined });
     return `duplotrain ${args.map(word => JSON.stringify(word)).join(" ")}   ${JSON.stringify({ env, before })}\n${error.message.slice(0, 3000)}\n`;
   }
 }
@@ -106,6 +112,8 @@ test("the version is that of the package", () => {
 
 test("what solve saves, check and render can read", () => {
   assert.equal(run(["solve", "--curve", "12", "-o", "trip"]).code, 0);
+  // Other people can as well, as far as files here are for others at all.
+  if (!WINDOWS) for (const name of ["loop_01.json", "loop_01.png"]) assert.equal(statSync(join(room, "trip", name)).mode & 0o044, 0o044 & ~process.umask());
   assert.match(run(["check", "trip/loop_01.json"]).out, /\nFully closed: every connector is exactly mated\.\n/);
   assert.deepEqual(run(["render", "trip/loop_01.json"]), { code: 0, out: system("Wrote trip\\loop_01.png\n"), err: "" });
   rmSync(join(room, "trip"), { recursive: true });
@@ -127,6 +135,31 @@ test("pictures that cannot be written", () => {
   }
 });
 
+test("a picture never takes the place of its own layout file, whatever that is called", () => {
+  const file = files.get("ring.png");
+  const same = [["-o", "ring.png"], ["-o", "./dir/../ring.png"], ["-o", "w/other.png"], ...(WINDOWS ? [["-o", "RING.PNG"]] : [])];
+  for (const out of same) {
+    const prepare = () => { linkSync(join(room, "ring.png"), join(room, "w", "other.png")); };
+    const { code, err, files } = answer(["render", "ring.png", ...out], { prepare });
+    assert.equal(code, 2);
+    assert.match(err, /Error: the picture would replace the layout file; name it with -o\n$/);
+    assert.deepEqual(files, { "w/other.png": file.text });
+  }
+});
+
+test("a file that is protected stays as it is", () => {
+  if (process.getuid?.() === 0) return;  // whom nothing is forbidden
+  const protect = name => () => { chmodSync(join(room, name), 0o444); return () => chmodSync(join(room, name), 0o644); };
+  const before = ["w/p.png"], untouched = { "w/p.png": "old" };
+  assert.deepEqual(refused(["render", "circle.json", "-o", "w/p.png"], "Error: cannot write w/p.png: ", { before, prepare: protect("w/p.png") }), { out: "", files: untouched });
+  if (!WINDOWS) return;  // elsewhere the folder decides what can be deleted
+  for (const name of ["w/out/loop_01.json", "w/out/loop_40.png"]) {
+    const { out, files } = refused(["solve", "--curve", "12", "-o", "w/out"], "Error: cannot replace the earlier results in w\\out: ", { before: [name], prepare: protect(name) });
+    assert.match(out, /Loops, on the floor first/);  // what was found is shown all the same
+    assert.deepEqual(files, { [name]: "old" });
+  }
+});
+
 test("a folder for the results that cannot be used costs no search", () => {
   const solve = ["solve", "--curve", "12", "-o"];
   assert.deepEqual(refused([...solve, "box.json/sub"], "Error: cannot create box.json\\sub: "), { out: "", files: {} });
@@ -141,14 +174,30 @@ test("a folder for the results that cannot be used costs no search", () => {
 });
 
 test("results are shown, also if they cannot be saved", () => {
-  const solve = ["solve", "--curve", "12", "-o", "w/out"];
-  for (const name of ["loop_01.json", "loop_01.png"]) {
-    assert.match(refused(solve, `Error: cannot write w\\out\\${name}: `, { before: [`w/out/${name}/`] }).out, /Loops, on the floor first/);
+  for (const [command, title] of [["solve", /Loops, on the floor first/], ["networks", /Closed networks, on the floor first/]]) {
+    for (const name of ["loop_01.json", "loop_01.png"]) {
+      assert.match(refused([command, "--curve", "12", "-o", "w/out"], `Error: cannot write w\\out\\${name}: `, { before: [`w/out/${name}/`] }).out, title);
+    }
   }
-  if (!WINDOWS) return;  // elsewhere a file that is protected can be deleted
-  const old = join(room, "w/out/loop_01.json");
-  const prepare = () => { chmodSync(old, 0o444); return () => chmodSync(old, 0o644); };
-  const { out, files } = refused(solve, "Error: cannot replace the earlier results in w\\out: ", { before: ["w/out/loop_01.json"], prepare });
-  assert.match(out, /Loops, on the floor first/);
-  assert.deepEqual(files, { "w/out/loop_01.json": "old" });
+});
+
+test("a reader that goes away early ends the program without a word", async () => {
+  const [file, ...words] = PROGRAM;
+  const child = spawn(file, [...words, "pieces", "--json"], { cwd: room, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.destroy();
+  let err = "";
+  child.stderr.on("data", data => { err += data; });
+  const how = await new Promise(done => child.on("close", (code, signal) => done(code ?? signal)));
+  assert.ok(how === 1 || how === "SIGPIPE", `${how}`);
+  assert.equal(err, "");
+});
+
+test("without an output the work is done all the same", t => {
+  mkdirSync(join(room, "w"));
+  const shell = WINDOWS ? "C:\\Program Files\\Git\\bin\\bash.exe" : "sh";
+  const { error, status, stderr } = spawnSync(shell, ["-c", '"$0" "$@" >&-', ...PROGRAM, "solve", "--curve", "12", "-o", "w/out"], { cwd: room, encoding: "utf8" });
+  const saved = Object.keys(changes());
+  rmSync(join(room, "w"), { recursive: true });
+  if (error) return t.skip("no shell that can close it");
+  assert.deepEqual([status, stderr, saved], [0, "", ["w/out/loop_01.json", "w/out/loop_01.png"]]);
 });
