@@ -70,31 +70,37 @@ fn Look.codes(l: Look, colours: bool) -> str {
     std.text.join(codes, ";")
 }
 
-/// Lines as this screen gets them.
-fn Screen.painted(s: Screen, lines: Vec<Vec<Inked>>) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    for line in lines {
-        for part in line {
-            if part.chars.is_empty() { continue }
-            let codes = if s.looks { part.look.codes(s.colours) } else { "" }
-            if !codes.is_empty() { out.push_str("\u{1b}[${codes}m") }
-            for c in part.chars { let _ = out.push_scalar(c) }
-            if !codes.is_empty() { out.push_str("\u{1b}[0m") }
-        }
-        out.push_byte('\n')
+/// Adds a line to `out`, as this screen gets it.
+fn Screen.paint(s: Screen, mut out: std.bytes.Bytes, line: Vec<Inked>) {
+    for part in line {
+        if part.chars.is_empty() { continue }
+        let codes = if s.looks { part.look.codes(s.colours) } else { "" }
+        if !codes.is_empty() { out.push_str("\u{1b}[${codes}m") }
+        for c in part.chars { let _ = out.push_scalar(c) }
+        if !codes.is_empty() { out.push_str("\u{1b}[0m") }
     }
+    out.push_byte('\n')
+}
+
+/// A text in as many lines as it takes.
+fn Screen.painted(s: Screen, text: Marked) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for line in text.lines(s.width, .Free, true) { s.paint(mut out, line.inked(PLAIN)) }
     out
 }
 
-/// Shows a text in as many lines as it takes.
-pub fn Screen.show(s: Screen, text: Marked) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(s.painted([line.inked(PLAIN) for line in text.lines(s.width, .Free, true)]))?
+fn Screen.painted_table(s: Screen, t: Table) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    t.draw(s.width, { line => s.paint(mut out, cropped(line, s.width)) })
+    out
 }
+
+pub fn Screen.show(s: Screen, text: Marked) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s.painted(text))? }
 
 /// Says a sentence, with its numbers and the like in colours of their own.
 pub fn Screen.say(s: Screen, parts: [(str, Look)]) needs { std.sys.Stdio } fails { std.sys.IoError } { s.show(sentence(parts))? }
 
-pub fn Screen.table(s: Screen, t: Table) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s.painted(t.lines(s.width)))? }
+pub fn Screen.table(s: Screen, t: Table) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s.painted_table(t))? }
 
 /// Says what is going on until the next call. An empty text takes the last one away; of one that is wider than the terminal only the last line would go.
 pub fn Screen.wait(s: Screen, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {

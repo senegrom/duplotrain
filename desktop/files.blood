@@ -1,4 +1,4 @@
-/// Reads JSON files, in any of the encodings that a text editor may give them.
+/// Files: what stands at a path, and JSON in any of the encodings that a text editor may give it.
 namespace duplotrain
 
 const MOST_BYTES: u64 = 2097152

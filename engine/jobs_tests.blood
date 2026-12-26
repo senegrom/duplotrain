@@ -250,6 +250,11 @@ test "a room is kept by the whole width of the track, by plates, and at any heig
     assert !plate.fits(kit, 0, Options { room: .Some([-97.0, -100.0, 300.0, 100.0]), ..FREELY }) && !plate.fits(kit, 0, around)
 }
 
+test "a line that comes to the corner of a place to leave free touches it" {
+    assert touches(0.0, 0.0, 10.0, 10.0, [10.0, 10.0, 20.0, 20.0]) && touches(0.0, 20.0, 20.0, 0.0, [10.0, 10.0, 20.0, 20.0]) && touches(0.0, 10.0, 10.0, 10.0, [10.0, 0.0, 20.0, 10.0])
+    assert !touches(0.0, 0.0, 9.9, 9.9, [10.0, 10.0, 20.0, 20.0]) && !touches(0.0, 19.0, 19.0, 0.0, [10.0, 10.0, 20.0, 20.0]) && !touches(0.0, 10.1, 10.0, 10.1, [10.0, 0.0, 20.0, 10.0])
+}
+
 test "suggestions are sorted by what the user asks for, exact ones first" {
     let kit = Kit.new()
     let base = chain(kit.all, "straight 0>1")?
@@ -300,6 +305,17 @@ test "two gaps are closed by one plan, with the pieces that the first has left" 
     let short = job_for(kit, ring, "curve 1", "{\"all_gaps\": true}")?
     short.settled(kit)
     assert short.offers.len() == 0 && short.status == "bounded_complete"
+}
+
+test "all gaps are closed with ten open ends, not with eleven" {
+    let kit = Kit.new()
+    let l = Layout.empty(kit.all)
+    for y in ["0", "1000", "2000", "3000", "4000"] { let _ = l.put(STRAIGHT, spot_of("0", y, "0", 0)) }
+    assert job_for(kit, l, "curve 2", "{\"all_gaps\": true}")?.status == "running"
+    let _ = l.put(BUFFER, spot_of("0", "5000", "0", 0))
+    assert l.open_ends(kit.all).len() == 11
+    let why = try { job_for(kit, l, "curve 2", "{\"all_gaps\": true}")?; "" } catch { Refused { text } => text }
+    assert why == "Close all gaps requires 2–10 open ends"
 }
 
 test "each plan and each closure is offered once" {

@@ -1,7 +1,7 @@
 /// Texts and sentences in lines, held against what rich 15 made of them.
 namespace duplotrain
 
-fn shown_in(m: Marked, width: u64, looks: bool) -> str { duplo.text_of(a_screen(width, looks).painted([line.inked(PLAIN) for line in m.lines(width, .Free, true)])) }
+fn shown_in(m: Marked, width: u64, looks: bool) -> str { duplo.text_of(a_screen(width, looks).painted(m)) }
 
 test "a text is broken between words, and a word that is too long at the end of the line" {
     let m = plain("Wrote ")
@@ -38,5 +38,5 @@ test "a number must not run into a word" {
 
 test "without colours a look keeps its weight" {
     let s = Screen { colours: false, ..a_screen(80, true) }
-    assert duplo.text_of(s.painted([sentence([("9 left", DIM)]).inked(PLAIN)])) == "\u{1b}[1;2m9\u{1b}[0m\u{1b}[2m left\u{1b}[0m\n"
+    assert duplo.text_of(s.painted(sentence([("9 left", DIM)]))) == "\u{1b}[1;2m9\u{1b}[0m\u{1b}[2m left\u{1b}[0m\n"
 }

@@ -149,6 +149,16 @@ test "a project that is opened can be undone, and a session that comes back begi
     }
 }
 
+test "a saved session is measured as it is written with blanks, after commas and colons" {
+    let p = Page.new()
+    p.lay("curve 2, straight, switch")
+    p.ask("stone", "\"placement\":2,\"id\":\"stone_stop\"")
+    let file = std.bytes.Bytes.new()
+    p.told("snapshot").write(mut file, true)
+    let s = p.session.clone()
+    assert saved_bytes(s.kit.all, s.layout(), s.inventory, s.stones, false) == file.len().to_i64() && text_of(file).contains("\"heading\": ")
+}
+
 // ---- the box ----
 
 test "the box is what was bought, set by set" {
@@ -226,8 +236,8 @@ test "suggestions count at their revision only, and only as far as the box goes"
     assert p.refusal() == "candidate is stale (solve again)"
     p.ask("search/publish", "\"job_id\":\"$id\"")
     assert p.revision == old + 1 && p.pieces() == 6 && p.session.history.len() == 7
-    // The box of another day.
-    p.session.inventory = [(CURVE, 6)]
+    // The box of another day has one curve too few.
+    p.session.inventory = [(CURVE, 11)]
     p.ask("apply", "\"index\":0")
     assert p.refusal() == "candidate exceeds the current inventory (solve again)"
     p.session.inventory = [(CURVE, 12), (STRAIGHT, 8)]

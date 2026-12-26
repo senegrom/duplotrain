@@ -199,7 +199,7 @@ fn demo_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio } fails
     let loops = hunt(kit, [(duplo.CURVE, 12), (duplo.STRAIGHT, 4)], wish, duplo.Limits { nodes: 2000000, results: 5, pieces: UNBOUNDED }, { _ => true })
     let path = if call.word("--out") is .Some(out) { picture_name(out) } else { "oval.png" }
     picture(kit, loops.found[0].layout, .Some("The classic DUPLO oval"), path)?
-    let line = Marked.of("The starter oval closes exactly; picture in ", PLAIN)
+    let line = plain("The starter oval closes exactly; picture in ")
     line.add(path, BOLD)
     line.add(". Now try:  duplotrain solve --curve 12 --straight 4 --switch 2 -o out", PLAIN)
     s.show(line)?

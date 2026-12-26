@@ -4,7 +4,7 @@ namespace duplotrain
 /// A screen that shows no colours, or all of them.
 fn a_screen(width: u64, looks: bool) -> Screen { Screen { width, help: 78, looks, colours: true, live: false } }
 
-fn lines_of(t: Table, width: u64) -> str { duplo.text_of(a_screen(width, false).painted(t.lines(width))) }
+fn lines_of(t: Table, width: u64) -> str { duplo.text_of(a_screen(width, false).painted_table(t)) }
 
 fn track_pieces() -> Table {
     Table {
@@ -60,5 +60,5 @@ test "a terminal too narrow for any text still gets the frame" {
 
 test "titles are bold, and so is a column that says so" {
     let t = Table { title: "T", columns: [Column { title: "id", bold: true }], rows: [[plain("a")]] }
-    assert duplo.text_of(a_screen(30, true).painted(t.lines(30))) == "\u{1b}[3m  T   \u{1b}[0m\n┏━━━━┓\n┃\u{1b}[1m \u{1b}[0m\u{1b}[1mid\u{1b}[0m\u{1b}[1m \u{1b}[0m┃\n┡━━━━┩\n│\u{1b}[1m \u{1b}[0m\u{1b}[1ma \u{1b}[0m\u{1b}[1m \u{1b}[0m│\n└────┘\n"
+    assert duplo.text_of(a_screen(30, true).painted_table(t)) == "\u{1b}[3m  T   \u{1b}[0m\n┏━━━━┓\n┃\u{1b}[1m \u{1b}[0m\u{1b}[1mid\u{1b}[0m\u{1b}[1m \u{1b}[0m┃\n┡━━━━┩\n│\u{1b}[1m \u{1b}[0m\u{1b}[1ma \u{1b}[0m\u{1b}[1m \u{1b}[0m│\n└────┘\n"
 }

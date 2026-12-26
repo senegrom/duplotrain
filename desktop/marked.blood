@@ -22,10 +22,12 @@ fn Look.over(top: Look, below: Look) -> Look {
     Look { colour: if top.colour != 0 { top.colour } else { below.colour }, on: (below.on & ~top.said) | top.on, said: below.said | top.said }
 }
 
+/// The look of one character. `seam` says that a look begins or ends before it, also if the one there was the same.
 @derive(Copy)
-struct Span { from: u64, to: u64, look: Look }
+struct Paint { look: Look, seam: bool = false }
 
-pub struct Marked { chars: Vec<u32>, spans: Vec<Span> }
+/// Text with a look for every character.
+pub struct Marked { chars: Vec<u32>, paint: Vec<Paint> }
 
 /// A piece of a line that looks the same all over.
 pub struct Inked { chars: Vec<u32>, look: Look }
@@ -43,35 +45,29 @@ fn shown(text: str) -> Vec<u32> {
 }
 
 pub fn Marked.of(text: str, look: Look) -> Marked {
-    let out = Marked { chars: [], spans: [] }
-    out.add(text, look)
-    out
+    let chars = shown(text)
+    let paint = Vec.filled(chars.len(), Paint { look })
+    Marked { chars, paint }
 }
 
 pub fn plain(text: str) -> Marked { Marked.of(text, PLAIN) }
 
-pub fn Marked.add(mut m: Marked, text: str, look: Look) {
-    let from = m.chars.len()
-    for c in shown(text) { m.chars.push(c) }
-    if look != PLAIN { m.spans.push(Span { from, to: m.chars.len(), look }) }
-}
-
-/// A part of the text, with the looks it has there.
-fn Marked.part(m: Marked, from: u64, to: u64) -> Marked {
-    let out = Marked { chars: m.chars.view_of()[from..to].to_vec(), spans: [] }
-    for s in m.spans {
-        let begin = std.num.max(s.from, from)
-        let end = std.num.min(s.to, to)
-        if end > begin { out.spans.push(Span { from: begin - from, to: end - from, look: s.look }) }
-    }
-    out
-}
-
 fn Marked.append(mut m: Marked, other: Marked) {
-    let by = m.chars.len()
-    for c in other.chars { m.chars.push(c) }
-    for s in other.spans { m.spans.push(Span { from: s.from + by, to: s.to + by, look: s.look }) }
+    let at = m.chars.len()
+    m.chars.append_copy(other.chars)
+    m.paint.append_copy(other.paint)
+    if at < m.paint.len() { m.paint[at].seam = m.paint[at].look != PLAIN }
 }
+
+pub fn Marked.add(mut m: Marked, text: str, look: Look) { m.append(Marked.of(text, look)) }
+
+/// Lays a look over a part of the text.
+fn Marked.mark(mut m: Marked, from: u64, to: u64, look: Look) {
+    for i in from..to { m.paint[i].look = look.over(m.paint[i].look) }
+    for i in [from, to] { if i < m.paint.len() { m.paint[i].seam = true } }
+}
+
+fn Marked.part(m: Marked, from: u64, to: u64) -> Marked { Marked { chars: m.chars.view_of()[from..to].to_vec(), paint: m.paint.view_of()[from..to].to_vec() } }
 
 /// The lines that the text itself has.
 fn Marked.own_lines(m: Marked) -> Vec<Marked> {
@@ -90,7 +86,7 @@ fn Marked.own_lines(m: Marked) -> Vec<Marked> {
 /// Every tab as a blank, and as many more as it takes to the next multiple of eight cells.
 fn Marked.without_tabs(m: Marked) -> Marked {
     if !m.chars.contains('\t') { return m.clone() }
-    let out = Marked { chars: [], spans: [] }
+    let out = plain("")
     let at: u64 = 0  // cells
     let from: u64 = 0
     for i in 0..=m.chars.len() {
@@ -99,12 +95,12 @@ fn Marked.without_tabs(m: Marked) -> Marked {
         let piece = m.part(from, if tab { i + 1 } else { i })
         from = i + 1
         if tab {
-            let last = piece.chars.len() - 1
-            piece.chars[last] = ' '
+            let look = piece.paint[piece.paint.len() - 1].look
+            piece.keep(piece.chars.len() - 1)
+            piece.chars.push(' ')
             let fill = (8 - (at + cells(piece.chars)) % 8) % 8
-            let end = piece.chars.len()
             for _ in 0..fill { piece.chars.push(' ') }
-            for s in mut piece.spans { if s.to == end { s.to += fill } }
+            while piece.paint.len() < piece.chars.len() { piece.paint.push(Paint { look }) }
         }
         at += cells(piece.chars)
         out.append(piece)
@@ -150,10 +146,8 @@ fn breaks(text: Vec<u32>, room: u64, fold: bool) -> Vec<u64> {
 
 /// Cuts the text to `length` characters.
 fn Marked.keep(mut m: Marked, length: u64) {
-    if length >= m.chars.len() { return }
     m.chars.truncate(length)
-    m.spans.retain { s => s.from < length }
-    for s in mut m.spans { s.to = std.num.min(s.to, length) }
+    m.paint.truncate(length)
 }
 
 fn Marked.trim_end(mut m: Marked) {
@@ -172,12 +166,12 @@ fn Marked.cut(mut m: Marked, room: u64, dots: bool) {
 }
 
 fn Marked.pad_left(mut m: Marked, count: u64) {
-    let out = Marked { chars: Vec.filled(count, ' '), spans: [] }
+    let out = plain(" ".repeat(count))
     out.append(m)
     m = out
 }
 
-fn Marked.pad_right(mut m: Marked, count: u64) { for _ in 0..count { m.chars.push(' ') } }
+fn Marked.pad_right(mut m: Marked, count: u64) { m.append(plain(" ".repeat(count))) }
 
 /// The text in lines of at most `room` cells, from 1 on. `fold` cuts words that are longer than a line; without it they end in three dots.
 pub fn Marked.lines(m: Marked, room: u64, side: Side, fold: bool) -> Vec<Marked> {
@@ -217,21 +211,13 @@ pub fn Marked.lines(m: Marked, room: u64, side: Side, fold: bool) -> Vec<Marked>
     out
 }
 
-/// The parts of a line, painted over `base`. One ends wherever a look begins or ends, also if the next has the same.
+/// The parts of a line, painted over `base`.
 fn Marked.inked(m: Marked, base: Look) -> Vec<Inked> {
-    let looks = Vec.filled(m.chars.len(), base)
-    let ends = Vec.filled(m.chars.len() + 1, false)
-    ends[m.chars.len()] = true
-    for s in m.spans {
-        ends[s.from] = true
-        ends[s.to] = true
-        for i in s.from..s.to { looks[i] = s.look.over(looks[i]) }
-    }
     let out: Vec<Inked> = []
     let from: u64 = 0
     for to in 1..=m.chars.len() {
-        if !ends[to] { continue }
-        out.push(Inked { chars: m.chars.view_of()[from..to].to_vec(), look: looks[from] })
+        if to < m.chars.len() && !m.paint[to].seam && m.paint[to].look == m.paint[from].look { continue }
+        out.push(Inked { chars: m.chars.view_of()[from..to].to_vec(), look: m.paint[from].look.over(base) })
         from = to
     }
     out

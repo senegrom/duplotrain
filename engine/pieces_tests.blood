@@ -55,6 +55,12 @@ test "a piece reaches as deep as its deepest path" {
     for kind in 0..REAL_PIECES { assert kit.all.low[kind].is_zero() }
 }
 
+test "a height becomes twentieths rounded up, where floats see no difference" {
+    for (height, up) in [("1/20", 1i64), ("50000000000000000001/1000000000000000000000", 2), ("49999999999999999999/1000000000000000000000", 1), ("-1/7", -2), ("0", 0), ("288/5", 1152)] {
+        assert number(height).twentieths_up() == up
+    }
+}
+
 // ---- the room that pieces take ----
 
 /// What a body has: for each cloud how many discs, and how large they are.

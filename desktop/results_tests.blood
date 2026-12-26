@@ -1,0 +1,21 @@
+/// What stands over the pictures that are saved. Everything else about them is held by tests/desktop/commands.test.mjs, which cannot look into a picture.
+namespace duplotrain
+
+test "every picture is saved with its number, how its loop closes, and its size" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12), (duplo.STRAIGHT, 2), (duplo.SWITCH, 1)]
+    let drops = hunt(kit, box, duplo.Wish { reversing: true, plain: false, fewest: 15 }, duplo.Limits { nodes: 100000, results: 2, pieces: UNBOUNDED }, { f => place_for_stone(f).is_some() })
+    let rows: Vec<Row> = [row(kit, box, f) for f in drops.found]
+    assert rows.len() == 2
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let call = read_call(usual_commands(), ["solve", "--top", "2"], 78)?
+        std.sys.Fs.make_dir_all("out")?
+        save_best(a_screen(80, false), call, .Some("out"), kit, rows)?
+        for i in 0..2u64 {
+            let l = rows[i].found.layout.clone()
+            if place_for_stone(rows[i].found) is .Some(piece) { l.stones.push(duplo.Clip { piece, stone: duplo.DIRECTION_STONE, port: .None }) }
+            let title = "#${i + 1}  score ${duplo.no_places(rows[i].score.total())}  |  exact reversing  |  ${rows[i].size} cm"
+            assert std.sys.Fs.read(inside("out", "loop_0${i + 1}.png", on_windows()))? == png_file(draw_layout(kit, l, .Some(title)))?
+        }
+    }
+}

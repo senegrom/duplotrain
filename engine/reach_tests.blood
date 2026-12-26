@@ -113,17 +113,17 @@ test "with tables and without, a search finds the same in any small box and from
     let d = Dice { state: 26 }
     let closed: u64 = 0
     let turned: u64 = 0
-    for _ in 0..30u64 {
+    for _ in 0..24u64 {
         let words = bases[d.below(bases.len())]
         let base = if words.is_empty() { Layout.empty(kit.all) } else { chain(kit.all, words)? }
         let ends = if words.is_empty() { Option<(End, End)>.None } else {
             let last = legs_in(kit.all, words)
             Option<(End, End)>.Some((port_of(base.len() - 1, last[last.len() - 1].2), port_of(0, last[0].1)))
         }
-        let box: Vec<str> = ["bend ${2 + d.below(5)}"]
-        for id in ["bar", "up", "fork", "cross"] { if d.below(5) < 2 { box.push("$id 1") } }
         let wish = Wish { fewest: 1, reversing: d.below(3) > 0, slop: if d.below(3) == 0 { 65.0 } else { 0.0 }, use_all: d.below(5) == 0 }
-        let most = Limits { nodes: 1000000, results: 1000, pieces: 7 }
+        let box: Vec<str> = ["bend ${2 + d.below(5)}"]
+        for (id, more) in [("bar", if wish.slop > 0.0 { 1u64 } else { 3 }), ("up", 1), ("fork", 1), ("cross", 1)] { if d.below(5) < 2 { box.push("$id ${1 + d.below(more)}") } }
+        let most = Limits { nodes: 1000000, results: 10000, pieces: 7 }
         let all = four_ways_within(kit, base, std.text.join(box, ", "), ends, wish, most)
         assert apart(kit, all, 0) == ""
         // What fits exactly is found once.

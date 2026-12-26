@@ -94,18 +94,17 @@ fn rule(widths: Vec<u64>, parts: str) -> Vec<Inked> {
     [Inked { chars: out, look: PLAIN }]
 }
 
-/// The lines of the table on a terminal of `room` cells, from 1 on.
-pub fn Table.lines(t: Table, room: u64) -> Vec<Vec<Inked>> {
+/// Gives the lines of the table to `take`, one after the other, for a terminal of `room` cells, from 1 on. Even without any text they can be wider.
+pub fn Table.draw(t: Table, room: u64, take: Vec<Inked> -> ()) {
     let count = t.columns.len()
-    let titles = [Marked.of(c.title, PLAIN) for c in t.columns]
+    let titles = [plain(c.title) for c in t.columns]
     let most: Vec<u64> = [widest_line(title.chars) for title in titles]
     for row in t.rows { for i in 0..count { most[i] = std.num.max(most[i], widest_line(row[i].chars)) } }
     let edges = count + 1
     let widths = column_widths(t.columns, most, if room > edges { room - edges } else { 0 })
 
-    let out: Vec<Vec<Inked>> = []
-    for line in Marked.of(t.title, PLAIN).lines(sum(widths) + edges, .Middle, true) { out.push(line.inked(ITALIC)) }
-    out.push(rule(widths, "┏━┳┓"))
+    for line in plain(t.title).lines(sum(widths) + edges, .Middle, true) { take(line.inked(ITALIC)) }
+    take(rule(widths, "┏━┳┓"))
     for r in 0..=t.rows.len() {
         let head = r == 0
         let blocks: Vec<Vec<Vec<Inked>>> = []
@@ -127,15 +126,14 @@ pub fn Table.lines(t: Table, room: u64) -> Vec<Vec<Inked>> {
                 }
                 line.push(wall.clone())
             }
-            out.push(move line)
+            take(line)
         }
-        if head { out.push(rule(widths, "┡━╇┩")) }
+        if head { take(rule(widths, "┡━╇┩")) }
     }
-    out.push(rule(widths, "└─┴┘"))
-    [cropped(line, room) for line in out]
+    take(rule(widths, "└─┴┘"))
 }
 
-/// The line cut off after `room` cells: even without any text a table can be too wide.
+/// The line cut off after `room` cells.
 fn cropped(line: Vec<Inked>, room: u64) -> Vec<Inked> {
     let out: Vec<Inked> = []
     let left = room
