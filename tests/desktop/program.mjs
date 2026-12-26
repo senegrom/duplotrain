@@ -7,7 +7,7 @@ import { words } from "../../scripts/common.mjs";
 // What is tested: the program in the repository's folder, or the command line in DUPLOTRAIN.
 const PROGRAM = process.platform === "win32" ? "duplotrain.exe" : "duplotrain";
 export const COMMAND = process.env.DUPLOTRAIN ? words(process.env.DUPLOTRAIN) : [fileURLToPath(new URL(`../../${PROGRAM}`, import.meta.url))];
-export const MESSAGE = /^duplotrain editor at http:\/\/127\.0\.0\.1:(\d+)\/  \(Ctrl\+C to stop\)\r?\n$/;
+export const MESSAGE = /^duplotrain editor at http:\/\/127\.0\.0\.1:(\d+)\/  \(Ctrl\+C to stop\)\n$/;
 
 const running = new Set();
 process.on("exit", () => { for (const child of running) child.kill("SIGKILL"); });
@@ -69,11 +69,11 @@ export function answersIn(bytes, method = "GET") {
     const fields = lines.map(line => { const at = line.indexOf(": "); return [line.slice(0, at).toLowerCase(), line.slice(at + 2)]; });
     const headers = Object.fromEntries(fields);
     // To HEAD the length is told, but no body follows.
-    const length = method === "HEAD" || reason.endsWith("('HEAD')") || status === "100" ? 0 : Number(headers["content-length"]);
+    const length = method === "HEAD" || status === "100" ? 0 : Number(headers["content-length"]);
     if (fields.length !== Object.keys(headers).length) throw new Error(`a field twice in ${first}`);
     if (bytes.length < end + 4 + length) return out;
     const body = bytes.subarray(end + 4, end + 4 + length);
-    out.push({ version, status: Number(status), reason, headers, body, ...(/^application\/json/.test(headers["content-type"]) ? { json: JSON.parse(body) } : {}) });
+    out.push({ version, status: Number(status), reason, headers, body, ...(length > 0 && /^application\/json/.test(headers["content-type"]) ? { json: JSON.parse(body) } : {}) });
     bytes = bytes.subarray(end + 4 + length);
   }
 }

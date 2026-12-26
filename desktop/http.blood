@@ -1,211 +1,89 @@
-/// HTTP/1.1 as the editor's server speaks it: the head of a request, why one is refused, and answers. Nothing here waits or
-/// sends; host.blood does.
+/// HTTP/1.1 as the editor's server speaks it: the head of a request, why one is turned down, and answers. Nothing here waits
+/// or sends; host.blood does.
 namespace duplotrain.http
 
-/// What a request says before its body. One older than HTTP/1.0, by its own word or because it names no version, has no
-/// fields: it names no host, and is refused for that like any other.
+/// What a request says before its body. The names of its fields are in small letters.
 pub struct Head { method: str = "", path: str = "", version: str = "", fields: Vec<(str, str)> = [] }
-
-/// A request that cannot be read or is of no known kind: the status, what the page says about it, and as much of the head as
-/// was understood.
-pub struct Broken { code: u16, text: str, why: str, head: Head }
-
-/// The head of a request while it comes in, piece by piece.
-pub struct Reader {
-    input: std.bytes.Bytes  // what has come and is not used yet
-    ended: bool = false  // no more will come
-    from: u64 = 0  // where the line begins that is being read
-    seen: u64 = 0  // how far it has been searched for its end
-    lines: u64 = 0  // that have been read of this head
-    head: Head = Head {}
-}
-
-pub enum Step {
-    More  // is to come before anything can be said
-    Nothing  // but the end, or an empty line: there is no request
-    Broken(Broken)
-    Whole(Head)  // the body follows
-}
-
-const LONGEST_LINE: u64 = 65536
-const MOST_LINES: u64 = 100  // of a head after its first, the empty one at the end included
-
-pub fn Reader.new() -> Reader { Reader { input: std.bytes.Bytes.new() } }
-
-/// Whether nothing of a request has come yet.
-pub fn Reader.is_idle(r: Reader) -> bool { r.lines == 0 && r.input.len() == 0 }
-
-/// The end of the next line, its line break included. None if that has not come yet.
-fn Reader.line_end(mut r: Reader) -> Option<u64> {
-    let bytes = r.input.view_of()
-    while r.seen < bytes.len() {
-        r.seen += 1
-        if bytes[r.seen - 1] == '\n' { return .Some(r.seen) }
-        if r.seen - r.from > LONGEST_LINE { return .Some(r.seen) }
-    }
-    if r.ended { .Some(r.seen) } else { .None }
-}
-
-/// Reads on in what has come. A head may end where the client stops sending.
-pub fn Reader.next(mut r: Reader) -> Step {
-    while true {
-        let from = r.from
-        let .Some(to) = r.line_end() else { return .More }
-        let long = to - from > LONGEST_LINE
-        if r.lines == 0 {
-            if long { return .Broken(Broken { code: 414, text: "URI Too Long", why: "URI is too long", head: Head { version: "HTTP/1.1" } }) }
-            match try Head.of(r.input.view_of()[from..to]) {
-                .Err(b) => return .Broken(b)
-                .Ok(head) => {
-                    let .Some(h) = head else { return .Nothing }
-                    r.head = h
-                }
-            }
-            r.input.consume(to)
-            r.seen = 0
-            r.lines = 1
-            if r.head.version == "" { return .Whole(r.take()) }
-            continue
-        }
-        if long { return .Broken(Broken { code: 431, text: "Line too long", why: "got more than $LONGEST_LINE bytes when reading header line", head: r.take() }) }
-        if r.lines > MOST_LINES { return .Broken(Broken { code: 431, text: "Too many headers", why: "got more than $MOST_LINES headers", head: r.take() }) }
-        r.lines += 1
-        r.from = to
-        let line = r.input.view_of()[from..to]
-        if line.len() == 0 || line[0] == '\n' || line.len() == 2 && line[0] == '\r' {
-            if !r.head.is_old() { r.head.fields = fields_in(latin1(r.input.view_of()[0..from])) }
-            r.input.consume(to)
-            r.from = 0
-            r.seen = 0
-            return .Whole(r.take())
-        }
-    }
-    .More
-}
-
-/// Hands out the head and is ready for that of the next request.
-fn Reader.take(mut r: Reader) -> Head {
-    r.lines = 0
-    std.mem.replace(mut r.head, Head {})
-}
-
-/// The first line of a request. None if there is nothing in it.
-fn Head.of(line: [u8]) -> Option<Head> fails { Broken } {
-    let text = without_break(latin1(line))
-    let words = words_in(line)
-    if words.len() == 0 { return .None }
-    let head = Head {}
-    if words.len() > 2 {
-        let version = words[words.len() - 1]
-        let .Some((major, _)) = version_of(version) else { fail Broken { code: 400, text: "Bad request version (${duplo.quoted(version)})", why: BAD, head } }
-        if major >= 2 { fail Broken { code: 505, text: "Invalid HTTP version (${version["HTTP/".len()..]})", why: "Cannot fulfill request", head } }
-        head.version = version.clone()
-    }
-    if words.len() == 1 || words.len() > 3 { fail Broken { code: 400, text: "Bad request syntax (${duplo.quoted(text)})", why: BAD, head } }
-    if words.len() == 2 && words[0] != "GET" { fail Broken { code: 400, text: "Bad HTTP/0.9 request type (${duplo.quoted(words[0])})", why: BAD, head } }
-    head.method = words[0].clone()
-    head.path = one_slash(words[1]).clone()
-    .Some(head)
-}
-
-const BAD: str = "Bad request syntax or unsupported method"
-
-/// The two numbers of a version like HTTP/1.1.
-fn version_of(text: str) -> Option<(u64, u64)> {
-    let dot = text.find(".") ?? 0
-    if !text.starts_with("HTTP/") || dot == 0 { return .None }
-    let major = text["HTTP/".len()..dot]
-    let minor = text[dot + 1..]
-    if !is_number(major) || !is_number(minor) { return .None }
-    .Some((std.num.parse_u64(major) ?? 0, std.num.parse_u64(minor) ?? 0))
-}
-
-/// Up to ten digits.
-fn is_number(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
-    text.len() > 0 && text.len() <= 10
-}
-
-/// Several slashes at the beginning count as one.
-fn one_slash(path: str) -> str {
-    let from: u64 = 0
-    while from + 1 < path.len() && path.byte(from) == '/' && path.byte(from + 1) == '/' { from += 1 }
-    path[from..]
-}
-
-/// The text without line breaks at its end.
-fn without_break(line: str) -> str {
-    let to = line.len()
-    while to > 0 && (line.byte(to - 1) == '\n' || line.byte(to - 1) == '\r') { to -= 1 }
-    line[0..to]
-}
-
-fn words_in(line: [u8]) -> Vec<str> {
-    let out: Vec<str> = []
-    let from: u64 = 0
-    for i in 0..=line.len() {
-        if i < line.len() && !duplo.is_blank(line[i].to_u32()) { continue }
-        if i > from { out.push(latin1(line[from..i])) }
-        from = i + 1
-    }
-    out
-}
-
-/// The fields of a head, their names in small letters. A line that begins with a blank belongs to the field before it. With a
-/// line that is no field the head is over, whatever follows.
-fn fields_in(text: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    let open = false  // the last field can go on
-    let from: u64 = 0
-    while from < text.len() {
-        let to = from
-        while to < text.len() && text.byte(to) != '\n' && text.byte(to) != '\r' { to += 1 }
-        if to + 1 < text.len() && text.byte(to) == '\r' && text.byte(to + 1) == '\n' { to += 1 }
-        if to < text.len() { to += 1 }
-        let line = text[from..to]
-        from = to
-        if line.byte(0) == ' ' || line.byte(0) == '\t' {
-            if open {
-                let last = out.len() - 1
-                out[last].1.push(line)
-            }
-            continue
-        }
-        open = false
-        if line.starts_with("From ") { continue }
-        let colon: u64 = 0
-        while colon < line.len() && line.byte(colon) > ' ' && line.byte(colon) < 127 && line.byte(colon) != ':' { colon += 1 }
-        if colon == line.len() || line.byte(colon) != ':' { break }
-        if colon == 0 { continue }
-        out.push((line[0..colon].lower(), line[colon + 1..].clone()))
-        open = true
-    }
-    [(f.0.clone(), value_of(f.1)) for f in out]
-}
-
-/// A field's value: blanks before it and line breaks around it are not part of it. Blanks after it are.
-fn value_of(text: str) -> str {
-    let from: u64 = 0
-    while from < text.len() && (text.byte(from) == ' ' || text.byte(from) == '\t' || text.byte(from) == '\r' || text.byte(from) == '\n') { from += 1 }
-    without_break(text[from..]).clone()
-}
-
-// ---- what is asked and what is refused ----
-
-/// Older than HTTP/1.0: the answer has no head.
-pub fn Head.is_old(h: Head) -> bool { h.version == "" || h.version == "HTTP/0.9" }
-
-/// The values of all fields with this name.
-fn Head.all(h: Head, name: str) -> Vec<str> { [f.1.clone() for f in h.fields if f.0 == name] }
 
 /// Why a request is turned down: the status, and the words for whoever sent it.
 pub struct Refusal { status: str, text: str }
+
+/// What has come from a client and is not used yet.
+pub struct Reader {
+    input: std.bytes.Bytes
+    seen: u64 = 0  // how much of that has been searched for the end of a head
+    ended: bool = false  // no more will come
+}
+
+pub enum Step {
+    More  // has to come before anything can be said
+    Nothing  // but the end, or an empty line: there is no request
+    Broken(Refusal)  // it cannot be read
+    Whole(Head)  // the body follows
+}
+
+/// Any page in the browser can send heads, over hundreds of connections at once. Together they must not fill the memory.
+const LONGEST_HEAD: u64 = 131072
+const TLS: u8 = 0x16  // what it begins with
+
+pub fn Reader.new() -> Reader { Reader { input: std.bytes.Bytes.new() } }
+
+/// Takes out the head of the next request, which ends with an empty line.
+pub fn Reader.next(mut r: Reader) -> Step {
+    let bytes = r.input.view_of()
+    // A browser that was told https waits for an answer. It hears at once that there will be none.
+    if bytes.len() > 0 && bytes[0] == TLS { return .Broken(Refusal { status: "400 Bad Request", text: "only HTTP is spoken here, not HTTPS" }) }
+    while r.seen < bytes.len() {
+        let at = r.seen
+        if at == LONGEST_HEAD { return .Broken(Refusal { status: "431 Request Header Fields Too Large", text: "request head too long" }) }
+        r.seen += 1
+        if bytes[at] != '\n' { continue }
+        let end = if at > 0 && bytes[at - 1] == '\r' { at - 1 } else { at }  // of the line before
+        if end == 0 { return .Nothing }
+        if bytes[end - 1] != '\n' { continue }
+        let head = try Head.of(std.text.from_utf8_lossy(bytes[0..end - 1]))
+        r.input.consume(r.seen)
+        r.seen = 0
+        return match head { .Ok(h) => .Whole(h), .Err(e) => .Broken(e) }
+    }
+    if r.ended { .Nothing } else { .More }
+}
+
+/// Reads the lines of a head.
+fn Head.of(text: str) -> Head fails { Refusal } {
+    let lines = text.split("\n")
+    let words = lines[0].trim().split(" ")
+    if words.len() != 3 { fail Refusal { status: "400 Bad Request", text: "bad request line" } }
+    if words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0" { fail Refusal { status: "505 HTTP Version Not Supported", text: "only HTTP/1.1 is spoken here" } }
+    let head = Head { method: words[0].clone(), path: words[1].clone(), version: words[2].clone() }
+    for i in 1..lines.len() {
+        let name = before(lines[i], ":")
+        if !is_word(name) || name.len() == lines[i].len() { fail Refusal { status: "400 Bad Request", text: "bad header field" } }
+        head.fields.push((name.lower(), lines[i][name.len() + 1..].trim()))
+    }
+    head
+}
+
+/// Whether a text is not empty and has nothing but visible ASCII letters.
+fn is_word(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) <= ' ' || text.byte(i) > '~' { return false } }
+    text.len() > 0
+}
+
+/// The part of a text before a mark, or all of it.
+pub fn before(text: str, mark: str) -> str { text[0..text.find(mark) ?? text.len()] }
+
+// ---- what is asked and what is refused ----
+
+/// The values of all fields with this name.
+fn Head.all(h: Head, name: str) -> Vec<str> { [f.1.clone() for f in h.fields if f.0 == name] }
 
 /// Turns down what must not get in, whatever it asks for. The server is bound to this computer, but any page in the browser
 /// can send requests here, and a foreign name can be made to point here. So the names are compared letter by letter: no
 /// other spelling of the address, no forwarded names.
 pub fn Head.check(h: Head, port: u16) fails { Refusal } {
     if h.method == "OPTIONS" { fail Refusal { status: "403 Forbidden", text: "cross-origin editor access is not enabled" } }
+    if h.method != "GET" && h.method != "POST" { fail Refusal { status: "501 Not Implemented", text: "unsupported method" } }
     let hosts = h.all("host")
     if hosts.len() != 1 || !is_here(hosts[0].lower(), port) { fail Refusal { status: "403 Forbidden", text: "invalid local editor host" } }
     let origins = h.all("origin")
@@ -217,22 +95,19 @@ pub fn Head.check(h: Head, port: u16) fails { Refusal } {
     // JSON also for an empty body: a form, or a page that may not ask first, cannot send that type. Leave to ask is never given.
     if h.method == "POST" {
         let types = h.all("content-type")
-        if types.len() != 1 || duplo.stripped(before(types[0], ";")).lower() != "application/json" { fail Refusal { status: "415 Unsupported Media Type", text: "editor requests require application/json" } }
+        if types.len() != 1 || before(types[0], ";").trim().lower() != "application/json" { fail Refusal { status: "415 Unsupported Media Type", text: "editor requests require application/json" } }
     }
 }
 
 fn is_here(host: str, port: u16) -> bool { host == "127.0.0.1:$port" || host == "localhost:$port" || port == 80 && (host == "127.0.0.1" || host == "localhost") }
-
-/// The part of a text before a mark, or all of it.
-pub fn before(text: str, mark: str) -> str { text[0..text.find(mark) ?? text.len()] }
 
 /// How long the body is.
 pub fn Head.length(h: Head) -> u64 fails { Refusal } {
     let lengths = h.all("content-length")
     if h.all("transfer-encoding").len() > 0 || lengths.len() > 1 { fail Refusal { status: "409 Conflict", text: "unsupported or ambiguous request framing" } }
     if lengths.len() == 0 { return 0 }
-    if !is_number(lengths[0]) { fail Refusal { status: "409 Conflict", text: "invalid request length" } }
-    std.num.parse_u64(lengths[0]) ?? 0
+    if lengths[0].starts_with("+") { fail Refusal { status: "409 Conflict", text: "invalid request length" } }
+    std.num.parse_u64(lengths[0]) ?? fail Refusal { status: "409 Conflict", text: "invalid request length" }
 }
 
 /// Whether the client wants to send its next request over the same connection.
@@ -240,7 +115,7 @@ pub fn Head.keeps(h: Head) -> bool {
     let kept = false
     for value in h.all("connection") {
         for option in value.split(",") {
-            let word = duplo.stripped(option).lower()
+            let word = option.trim().lower()
             if word == "close" { return false }
             if word == "keep-alive" { kept = true }
         }
@@ -251,7 +126,7 @@ pub fn Head.keeps(h: Head) -> bool {
 /// Whether the client waits for a word before it sends the body.
 pub fn Head.waits(h: Head) -> bool {
     let expected = h.all("expect")
-    expected.len() > 0 && expected[0].lower() == "100-continue" && h.version >= "HTTP/1.1"
+    expected.len() > 0 && expected[0].lower() == "100-continue" && h.version == "HTTP/1.1"
 }
 
 // ---- answers ----
@@ -267,87 +142,12 @@ pub fn push_go_on(mut out: std.bytes.Bytes) {
 
 /// The head of an answer. `status` is the number with its words, `kind` the type of the body.
 pub fn push_head(mut out: std.bytes.Bytes, status: str, kind: str, length: u64, closes: bool, now: std.time.Timestamp) {
-    out.push_str("HTTP/1.1 ")
-    push_latin1(mut out, status)
-    out.push_str("\r\nServer: duplotrain\r\nDate: ${std.time.format_civil(std.time.utc(now), "%a, %d %b %Y %T GMT")}\r\nContent-Type: $kind\r\nContent-Length: $length\r\n")
+    out.push_str("HTTP/1.1 $status\r\nServer: duplotrain\r\nDate: ${std.time.format_civil(std.time.utc(now), "%a, %d %b %Y %T GMT")}\r\nContent-Type: $kind\r\nContent-Length: $length\r\n")
     if closes { out.push_str("Connection: close\r\n") }
     out.push_str(RULES)
 }
 
-/// The page that tells of a broken request.
-pub fn Broken.page(b: Broken) -> str {
-    """
-    <!DOCTYPE HTML>
-    <html lang="en">
-        <head>
-            <meta charset="utf-8">
-            <style type="text/css">
-                :root {
-                    color-scheme: light dark;
-                }
-            </style>
-            <title>Error response</title>
-        </head>
-        <body>
-            <h1>Error response</h1>
-            <p>Error code: ${b.code}</p>
-            <p>Message: ${escaped(b.text)}.</p>
-            <p>Error code explanation: ${b.code} - ${escaped(b.why)}.</p>
-        </body>
-    </html>
-
-    """
-}
-
-fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
-
-// ---- letters ----
-
-/// Heads are read letter by letter: every byte is one character.
-fn latin1(bytes: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(bytes.len())
-    for b in bytes {
-        if b < 128 { out.push_byte(b) } else {
-            out.push_byte(0xc0 | b >> 6)
-            out.push_byte(0x80 | b & 63)
-        }
-    }
-    duplo.text_of(out)
-}
-
-/// The way back.
-fn push_latin1(mut out: std.bytes.Bytes, text: str) { for c in text.chars() { out.push_byte(c.to_u8()) } }
-
-/// A body as text. What is no UTF-8 is refused with the place where it goes wrong.
+/// A body as text.
 pub fn utf8(bytes: [u8]) -> str fails { duplo.Refused } {
-    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text }
-    let at: u64 = 0
-    while at < bytes.len() {
-        let good = letter_length(bytes, at)
-        if good is .Bad { count, why } {
-            let what = if count == 1 { "byte 0x${std.enc.hex_str(bytes[at..at + 1])} in position $at" } else { "bytes in position $at-${at + count - 1}" }
-            fail duplo.Refused { text: "'utf-8' codec can't decode $what: $why" }
-        }
-        if good is .Good(n) { at += n }
-    }
-    ""
-}
-
-enum Letter { Good(u64), Bad { count: u64, why: str } }
-
-/// How many bytes the character at `at` has, or how many of them are wrong and why.
-fn letter_length(bytes: [u8], at: u64) -> Letter {
-    let left = bytes.len() - at
-    let first = bytes[at]
-    if first < 0x80 { return .Good(1) }
-    if first < 0xc2 || first > 0xf4 { return .Bad { count: 1, why: "invalid start byte" } }
-    let length: u64 = if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
-    for i in 1..length {
-        if i == left { return .Bad { count: left, why: "unexpected end of data" } }
-        let c = bytes[at + i]
-        let low: u8 = if i > 1 { 0x80 } else if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
-        let high: u8 = if i > 1 { 0xbf } else if first == 0xed { 0x9f } else if first == 0xf4 { 0x8f } else { 0xbf }
-        if c < low || c > high { return .Bad { count: i, why: "invalid continuation byte" } }
-    }
-    .Good(length)
+    try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => fail duplo.Refused { text: "request body is no UTF-8 text" } }
 }

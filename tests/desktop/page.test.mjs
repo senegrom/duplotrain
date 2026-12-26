@@ -17,11 +17,10 @@ test("desktop/page.blood belongs to the page's files", () => {
 
 test("every file is handed out as it is", async () => {
   for (const name of FILES)
-    for (const path of name === "editor.html" ? ["/", "/index.html", "//"] : [`/${name}`, `/${name}?v=1`, `//${name}`]) {
+    for (const path of name === "editor.html" ? ["/", "/index.html"] : [`/${name}`, `/${name}?v=1`]) {
       const answer = await get(path);
       assert.deepEqual([path, answer.status, answer.headers["content-type"]], [path, 200, typeOf(name)]);
-      const same = answer.body.equals(content(name)) || answer.body.toString().replaceAll("\r\n", "\n") === content(name).toString();
-      assert.ok(answer.body.length > 0 && same, path);
+      assert.ok(answer.body.length > 0 && answer.body.equals(content(name)), path);
     }
 });
 
@@ -39,8 +38,8 @@ test("the page and its manifest name only files that there are", async () => {
 
 for (const path of ["/icons/../editor.html", "/static/editor.html", "/editor.html", "/icons/duplotrain-app-192-v1.png/", "/ICONS/duplotrain-app-192-v1.png",
   "/icons/duplotrain-app-192-v2.png", "/duplotrain-icon.svg", "/duplotrain-icon.svg.bak", "/pyproject.toml", "/icons/duplotrain-app-192-v1.png/..", "/icons/", "/icons",
-  "/%65ditor.js", "/?page", "/index.html?page", "/api/state", "editor.js", "/\xe9\xff"])
+  "/%65ditor.js", "/?page", "/index.html?page", "/api/state", "editor.js", "//editor.js", "/caf\xc3\xa9"])
   test(`nothing else is: ${JSON.stringify(path)}`, async () => {
     const answer = await get(path);
-    assert.deepEqual([answer.status, answer.headers["content-type"], answer.json.error], [404, "application/json", `no route ${path}`]);
+    assert.deepEqual([answer.status, answer.headers["content-type"], answer.json.error], [404, "application/json", `no route ${Buffer.from(path, "latin1")}`]);
   });

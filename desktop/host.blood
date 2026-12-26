@@ -140,7 +140,7 @@ fn Host.serve(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
 
 /// Takes in what has come. False if the connection is lost.
 fn Caller.receive(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } {
-    let waited = c.phase == .Head && c.reader.is_idle()
+    let waited = c.phase == .Head && c.reader.input.len() == 0
     let most = if c.phase == .Drain || c.phase == .Linger { c.left } else { PIECE }
     let count = try { std.sys.Net.recv_upto(c.fd, mut c.reader.input, most)? } catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
     if count == 0 { c.reader.ended = true }
@@ -156,7 +156,7 @@ fn Host.go_on(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
                 match h.callers[i].reader.next() {
                     .More => return
                     .Nothing => h.callers[i].part()
-                    .Broken(b) => h.callers[i].show(b)
+                    .Broken(e) => h.callers[i].refuse(e.status, e.text)
                     .Whole(head) => {
                         h.callers[i].head = head
                         h.begin(i)
@@ -195,6 +195,7 @@ fn Host.go_on(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
 /// Waits for the next request.
 fn Caller.listen(mut c: Caller) needs { std.sys.Clock } {
     c.phase = .Head
+    c.left = 0
     c.until = std.sys.Clock.now() + PATIENCE
 }
 
@@ -253,10 +254,6 @@ fn Host.begin(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
         let _ = h.callers[i].send()
     }
     let head = h.callers[i].head.clone()
-    if head.method != "GET" && head.method != "POST" && head.method != "OPTIONS" {
-        h.callers[i].show(duplotrain.http.Broken { code: 501, text: "Unsupported method (${duplo.quoted(head.method)})", why: "Server does not support this operation", head })
-        return
-    }
     let port = h.port
     h.callers[i].left = std.num.min(head.length() ?? 0, MOST_DISCARDED)  // of a body that is promised, should the request be refused
     try {
@@ -286,7 +283,6 @@ fn file_at(path: str) -> (str, Vec<u8>) fails { duplotrain.http.Refusal } {
 fn Host.ask(mut h: Host, i: u64) needs { std.sys.Net, std.sys.Clock } {
     let length = h.callers[i].left
     let path = h.callers[i].head.path.clone()
-    h.callers[i].left = 0
     h.session.now = std.sys.Clock.now().to_f64() / 1_000_000.0
     let o = duplo.Out.new()
     try {
@@ -319,11 +315,10 @@ fn Caller.refuse(mut c: Caller, status: str, text: str) needs { std.sys.Clock } 
     o.key("error")
     o.text(text)
     o.close('}')
-    let left = if c.phase == .Head { c.left } else { 0 }
+    let sends = c.phase == .Head && c.left > 0  // the client, maybe still
     c.answer(status, JSON, o.bytes, false)
-    if left > 0 {
+    if sends {
         c.phase = .Drain
-        c.left = left
         c.until = std.sys.Clock.now() + DRAIN
     }
 }
@@ -331,14 +326,8 @@ fn Caller.refuse(mut c: Caller, status: str, text: str) needs { std.sys.Clock } 
 /// `keep`: the connection may stay for the next request, if the client asked for it.
 fn Caller.answer(mut c: Caller, status: str, kind: str, body: [u8], keep: bool) needs { std.sys.Clock } {
     c.keep = keep && c.head.keeps()
-    if !c.head.is_old() { duplotrain.http.push_head(mut c.out, status, kind, body.len(), !c.keep, std.sys.Clock.wall()) }
+    duplotrain.http.push_head(mut c.out, status, kind, body.len(), !c.keep, std.sys.Clock.wall())
     if c.head.method != "HEAD" { c.out.push_bytes(body) }
     c.phase = .Answer
     c.until = std.sys.Clock.now() + PATIENCE
-}
-
-/// Answers a broken request with a page.
-fn Caller.show(mut c: Caller, b: duplotrain.http.Broken) needs { std.sys.Clock } {
-    c.head = b.head.clone()
-    c.answer("${b.code} ${b.text}", "text/html;charset=utf-8", std.bytes.of_str(b.page()), false)
 }

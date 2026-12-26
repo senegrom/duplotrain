@@ -92,9 +92,8 @@ test("a body in chunks is not taken for an empty one", async () => {
 
 for (const [body, error] of [
   ["not json", "Expecting value: line 1 column 1 (char 0)"],
-  ["\xff", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"],
-  ['{"a": "\xe2\x82"}', "'utf-8' codec can't decode bytes in position 7-8: invalid continuation byte"],
-  ['{"a": "\xf0\x9f\x9a', "'utf-8' codec can't decode bytes in position 7-9: unexpected end of data"],
+  ["\xff", "request body is no UTF-8 text"],
+  ['{"a": "\xf0\x9f\x9a', "request body is no UTF-8 text"],
   ["[".repeat(2000) + "]".repeat(2000), "JSON nested more than 64 levels deep"],
   ["[]", "request body must be a JSON object"],
 ])
@@ -137,29 +136,27 @@ test("answers cannot be framed, kept or taken for something else", async () => {
     assertRules(await once(port, request(port, method, path)));
 });
 
-for (const [name, lines, status, reason, explanation] of [
-  ["a method there is not", ["HEAD / HTTP/1.1"], 501, "Unsupported method ('HEAD')", null],
-  ["a word that is no method", ["B<&'D / HTTP/1.1"], 501, 'Unsupported method ("B<&\'D")', "Server does not support this operation"],
-  ["too many fields", ["GET / HTTP/1.1", ...Array.from({ length: 101 }, (_, i) => `X-${i}: y`)], 431, "Too many headers", "got more than 100 headers"],
-  ["a field too long", ["GET / HTTP/1.1", `X: ${"y".repeat(65536)}`], 431, "Line too long", "got more than 65536 bytes when reading header line"],
-  ["an address too long", [`GET /${"a".repeat(65536)} HTTP/1.1`], 414, "URI Too Long", "URI is too long"],
-  ["a first line of four words", ["GET / and HTTP/1.1"], 400, "Bad request syntax ('GET / and HTTP/1.1')", "Bad request syntax or unsupported method"],
+for (const [name, line, status, reason, error] of [
+  ["a method there is not", "PUT / HTTP/1.1", 501, "Not Implemented", "unsupported method"],
+  ["a head too long", `GET /${"a".repeat(131072)} HTTP/1.1`, 431, "Request Header Fields Too Large", "request head too long"],
+  ["a first line of four words", "GET / and HTTP/1.1", 400, "Bad Request", "bad request line"],
+  ["a line that is no field", "GET / HTTP/1.1\r\n more", 400, "Bad Request", "bad header field"],
+  ["a request older than HTTP/1.0", "GET /", 400, "Bad Request", "bad request line"],
+  ["another version", "GET / HTTP/2.0", 505, "HTTP Version Not Supported", "only HTTP/1.1 is spoken here"],
 ])
-  test(`the server's own pages keep the same rules: ${name}`, async () => {
-    const answer = await once(port, [...lines, "Host: x", "", ""].join("\r\n"));
-    assert.equal(answer.status, status);
-    assert.equal(answer.reason, reason);
+  test(`what cannot be read is refused by the same rules: ${name}`, async () => {
+    const answer = await once(port, `${line}\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
     assertRules(answer);
-    assert.equal(answer.headers["content-type"], "text/html;charset=utf-8");
-    assert.equal(answer.headers.connection, "close");
-    if (explanation === null) return;
-    const text = reason.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    assert.ok(answer.body.includes(`<p>Error code: ${status}</p>\n        <p>Message: ${text}.</p>\n        <p>Error code explanation: ${status} - ${explanation}.</p>`));
+    assert.deepEqual([answer.status, answer.reason, answer.headers["content-type"], answer.headers.connection, answer.json], [status, reason, "application/json", "close", { error }]);
   });
 
-test("a request older than HTTP/1.0 is answered without a head, and names no host", async () => {
-  for (const line of ["GET /", "GET / HTTP/0.9\r\nHost: 127.0.0.1:" + port])
-    assert.equal((await once(port, `${line}\r\n\r\n`)).whole.toString(), '{"error":"invalid local editor host"}');
-  for (const [line, text] of [["POST /", "Bad HTTP/0.9 request type ('POST')"], ["GET / HTTP/x", "Bad request version ('HTTP/x')"], ["GET / HTTP/2.0", "Invalid HTTP version (2.0)"]])
-    assert.ok((await once(port, `${line}\r\n\r\n`)).whole.toString().startsWith("<!DOCTYPE HTML>") && (await once(port, `${line}\r\n\r\n`)).whole.includes(`<p>Message: ${text}.</p>`));
+test("a browser that was told https does not wait", async () => {
+  const { status, took } = await once(port, "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03");
+  assert.equal(status, 400);
+  assert.ok(took < 3000);
+});
+
+test("an answer to HEAD has no body", async () => {
+  const { status, whole } = await once(port, `HEAD / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+  assert.deepEqual([status, whole.indexOf("\r\n\r\n")], [501, whole.length - 4]);
 });

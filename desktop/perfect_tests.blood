@@ -42,7 +42,7 @@ test "perfect_track finds rings, teardrops, dogbones and networks, each curve on
         ([(duplo.CURVE, 24), (duplo.SWITCH, 2)], 0, NetworkLimits { most: 6 }, (0, 0, 1, 0))
         ([(duplo.STRAIGHT, 4), (duplo.BUFFER, 2), (duplo.RAMP, 2), (duplo.SPAN, 2)], 2, NetworkLimits { most: 10 }, (0, 0, 0, 34))
         ([(duplo.CURVE, 12), (duplo.STRAIGHT, 3), (duplo.BUFFER, 2), (duplo.SWITCH, 1)], 2, NetworkLimits { most: 6 }, (2, 7, 0, 7))  // three tails behind one loop, and one straight behind four loops with two
-        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 1), (duplo.SWITCH, 1), (duplo.BUFFER, 1)], 1, NetworkLimits { most: 6, whole_box: true }, (0, 1, 0, 0))
+        ([(duplo.CURVE, 12), (duplo.STRAIGHT, 2), (duplo.SWITCH, 1), (duplo.BUFFER, 1)], 1, NetworkLimits { most: 6, whole_box: true }, (0, 1, 0, 0))
     ]
     for (box, stones, limits, wanted) in hunts {
         let p = perfect_track(kit, box, stones, limits)
@@ -54,6 +54,15 @@ test "perfect_track finds rings, teardrops, dogbones and networks, each curve on
             assert classify(f.layout, kit.all, MOST_RUNS)?.perfectly && forms.insert(Curve.of(f.layout, kit.all).form())
         }
     }
+}
+
+test "perfect_teardrop puts a stone and a buffer behind the tail, where there is room for them" {
+    let kit = duplo.Kit.new()
+    if perfect_teardrop(kit, closed(kit.all, "S $TEARDROP")?, duplo.BUFFER)? is .Some(l) {
+        assert l.len() == 15 && l.stones == [duplo.Clip { piece: 0, stone: duplo.DIRECTION_STONE, port: .Some(0) }] && classify(l, kit.all, MOST_RUNS)?.perfectly
+    } else { assert false }
+    // A tail without a straight at its end, one that hangs off a branch, and one that curls back so far that the buffer would lie on the loop.
+    for words in [TEARDROP, "L $TEARDROP", "S L switch.1.0 L*11", "S L*8 $TEARDROP"] { assert perfect_teardrop(kit, closed(kit.all, words)?, duplo.BUFFER)?.is_none() }
 }
 
 test "perfect_dogbone refuses one whose loops would lie on each other" {
