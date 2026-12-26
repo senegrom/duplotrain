@@ -1,0 +1,9 @@
+/// Hidden files and patterns, which Windows leaves to the program.
+namespace duplotrain
+
+test "a pattern leaves out hidden files unless it asks for them" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        for name in ["ring.json", ".old.json"] { std.sys.Fs.write(name, [])? }
+        assert expanded(["*.json"]) == ["ring.json"] && expanded([".*.json"]) == [".old.json"] && expanded(["*"]) == ["ring.json"]
+    }
+}

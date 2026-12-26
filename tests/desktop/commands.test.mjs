@@ -182,12 +182,15 @@ test("results are shown, also if they cannot be saved", () => {
 });
 
 test("a reader that goes away early ends the program without a word", async () => {
+  // The answer is longer than any pipe, so the program has to wait for its reader.
+  put("long.json", JSON.stringify([{ id: "long", notes: "a".repeat(1000000), paths: [{ segments: [{ type: "straight", run: 128 }] }] }]));
   const [file, ...words] = PROGRAM;
-  const child = spawn(file, [...words, "pieces", "--json"], { cwd: room, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(file, [...words, "pieces", "--json", "--catalog", "long.json"], { cwd: room, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.destroy();
   let err = "";
   child.stderr.on("data", data => { err += data; });
   const how = await new Promise(done => child.on("close", (code, signal) => done(code ?? signal)));
+  rmSync(join(room, "long.json"));
   assert.ok(how === 1 || how === "SIGPIPE", `${how}`);
   assert.equal(err, "");
 });

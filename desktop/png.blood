@@ -8,11 +8,13 @@ const FINE: f64 = 150.0 / 72.0
 const MOST_PIXELS: i64 = 1 << 26
 
 pub fn png_file(p: Picture) -> Vec<u8> fails { duplo.Refused } {
-    let wide = ((p.page.right - p.page.left) * FINE).to_i64()
-    let high = ((p.page.high - p.page.low) * FINE).to_i64()
+    let (wide, high) = pixels_of(p)
     if wide > MOST_PIXELS / high { fail duplo.Refused { text: "Image size of ${wide}x$high pixels is too large" } }
     packed(painted(p, wide, high))
 }
+
+/// How many pixels a picture is wide and high.
+fn pixels_of(p: Picture) -> (i64, i64) { (((p.page.right - p.page.left) * FINE).to_i64(), ((p.page.high - p.page.low) * FINE).to_i64()) }
 
 /// The picture on pixels.
 pub fn painted(p: Picture, wide: i64, high: i64) -> Canvas {
@@ -41,6 +43,7 @@ pub fn painted(p: Picture, wide: i64, high: i64) -> Canvas {
             }
             .Words { at, text, size, colour } => {
                 // Letters stand on a row of pixels and are stretched a little upwards, so that small and capital ones end with a row, too: that keeps small text sharp.
+                // An x is 1120 units high, and an o reaches up to 1147.
                 let d = place.of(at)
                 let unit = size * FINE / UNITS
                 let stretch = (1147.0 * unit).ceil() / (1120.0 * unit)

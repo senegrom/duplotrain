@@ -67,7 +67,7 @@ pub fn commands(ids: Vec<str>) -> Vec<Command> {
         }
         Command {
             name: "perfect"
-            about: "Find track that a train sweeps for ever, all of it, both ways.\n\nThat holds wherever the train is put down and however the switches point. Looks for rings with a direction-change stone, for dogbones (two teardrops tail to tail, which need no stone) and for networks with such a stone before every buffer."
+            about: "Find track that a train sweeps for ever, all of it, both ways.\n\nThat holds wherever the train is put down and however the switches point. Looks for rings with a direction-change stone, for teardrops whose tail ends at such a stone and a buffer, for dogbones (two teardrops tail to tail, which need no stone) and for networks with such a stone before every buffer."
             options: network_options(
                 ids, [Opt { name: "--stones", takes: whole_from(0), help: "Direction-change stones you own besides those of your sets. Default: 1 if you name no set." }]
                 "How many layouts of each kind to find and rank.", "The budget of the search for each kind, in states searched."

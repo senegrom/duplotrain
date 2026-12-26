@@ -30,7 +30,7 @@ fn networks_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, st
         if count_in(box, duplo.BUFFER) < 2 { tips.push(("two buffers (one for each end)", "", "")) }
         s.tell_tips("No closed network fits.", tips)?
     } else { s.tell("No network found within the search limits; one may still exist.", PLAIN)? }
-    s.tell_cuts(call, cuts, limits)?
+    s.tell_cuts(call, cuts, limits, rows)?
     save_best(s, call, folder, kit, rows)?
 }
 
@@ -56,9 +56,7 @@ fn perfect_command(s: Screen, call: Call) needs { std.sys.Fs, std.sys.Stdio, std
         if stones < needed { tips.push((if needed == 1 { "a direction-change stone (" } else { "two direction-change stones (" }, "--stones ${needed - of_sets}", ")")) }
         s.tell_tips("No perfect track fits.", tips)?
     } else { s.tell("No perfect track found within the search limits; there may still be some.", PLAIN)? }
-    s.tell_cuts(call, track.cuts, limits)?
-    if track.undecided > 0 { s.tell("Not listed: ${track.undecided} layout(s) with too many switches to try every setting.", DIM)? }
-    if stones == 0 && !(rows.is_empty() && track.cuts.is_empty()) { s.tell("Without a direction-change stone (--stones) only a dogbone is perfect.", DIM)? }
+    s.tell_notes(call, track, limits, stones, rows)?
     save_best(s, call, folder, kit, rows)?
 }
 
@@ -81,14 +79,29 @@ fn usual_tips(box: Vec<(u64, i64)>, limits: NetworkLimits) -> Vec<(str, str, str
 }
 
 /// Which searches a limit stopped, and what that means.
-fn Screen.tell_cuts(s: Screen, call: Call, cuts: Vec<(str, duplo.Stop)>, limits: NetworkLimits) needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn Screen.tell_cuts(s: Screen, call: Call, cuts: Vec<(str, duplo.Stop)>, limits: NetworkLimits, rows: Vec<Row>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     for (kind, why) in cuts {
+        let finds: u64 = 0
+        let pieces: u64 = 0
+        for r in rows {
+            if r.closure != kind { continue }
+            finds += 1
+            pieces += r.found.layout.len()
+        }
         let text = match why {
             .NodeLimit => "The search for ${kind}s ran out of --max-nodes ${call.whole("--max-nodes").to_str()}; raise it to search further."
+            .ResultLimit if pieces >= limits.room => "The search for ${kind}s stopped after $finds find(s): there is no room for more."
             .ResultLimit => "The search for ${kind}s stopped at --max-results ${call.whole("--max-results").to_str()}; raise it for more."
             _ if kind == "network" && limits.most < MOST_PLACED => "Networks of more than --max-pieces ${limits.most} were not looked for."
             _ => "${kind[..1].upper()}${kind[1..]}s of more than $MOST_PLACED pieces were not looked for."
         }
         s.tell(text, DIM)?
     }
+}
+
+/// What `perfect` has to say below its list, or in the place of one.
+fn Screen.tell_notes(s: Screen, call: Call, track: PerfectTrack, limits: NetworkLimits, stones: u64, rows: Vec<Row>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    s.tell_cuts(call, track.cuts, limits, rows)?
+    if track.undecided > 0 { s.tell("Not listed: ${track.undecided} layout(s) with too many switches to try every setting.", DIM)? }
+    if stones == 0 && !(rows.is_empty() && track.cuts.is_empty()) { s.tell("Without a direction-change stone (--stones) only a dogbone is perfect.", DIM)? }
 }

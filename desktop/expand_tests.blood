@@ -9,7 +9,7 @@ test "the home folder, and the files that a pattern stands for" {
         std.sys.Fs.write(".loop_03.json", [])?
         std.sys.Fs.write("loop_01.png", [])?
         assert expanded(["check", "~/x.json", "~", "a~b"]) == ["check", "C:\\Users\\me/x.json", "C:\\Users\\me", "a~b"]
-        assert expanded(["loop_*.json"]) == ["Loop_02.json", "loop_01.json"]
+        assert expanded(["loop_*.json"]) == ["Loop_02.json", "loop_01.json"] && expanded(["*.json"]) == ["Loop_02.json", "loop_01.json"] && expanded([".l*"]) == [".loop_03.json"]
         assert expanded(["loop_0?.p*"]) == ["loop_01.png"]
         assert expanded(["none*.json", "[loop]"]) == ["none*.json", "[loop]"]
     }

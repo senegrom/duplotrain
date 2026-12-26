@@ -6,7 +6,7 @@ test "between two points off a letter's curve lies one on it" {
     let o = text_contours("o", Dot { x: 0.0, y: 0.0 }, 2048.0, 1.0)
     assert o.len() == 2 && o[0].start.x == 627.0 && o[0].start.y == 991.0 && o[0].parts.len() == 8
     let first = o[0].parts[0]
-    let .Some(by) = first.by else { return }
+    let by = first.by.get()?
     assert by.x == 479.0 && by.y == 991.0 && first.to.x == 393.0 && first.to.y == 875.5
     // Every curve ends where it began.
     for contour in o { assert distance_between(contour.start, contour.parts[contour.parts.len() - 1].to) == 0.0 }

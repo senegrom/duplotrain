@@ -25,17 +25,27 @@ test "bounds between which nothing fits are wrong, but not if nobody gave the up
     }
 }
 
-test "what a limit left out is said for each search" {
+test "what a limit left out is said for each search, and what else perfect has to say" {
+    let kit = duplo.Kit.new()
+    let box: Vec<(u64, i64)> = [(duplo.CURVE, 12)]
+    let circle = [hunted(kit, box, l, "network") for l in find_networks(kit, box, NetworkLimits {}, { move l => .Some(l) }).layouts]
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         let call = read_call(usual_commands(), ["perfect", "--max-nodes", "7"], 78)?
-        a_screen(200, false).tell_cuts(call, [("ring", .NodeLimit), ("dogbone", .PieceLimit), ("network", .ResultLimit), ("network", .PieceLimit)], NetworkLimits { most: 12 })?
-        a_screen(200, false).tell_cuts(call, [("network", .PieceLimit)], NetworkLimits { most: 1000 })?
+        let s = a_screen(200, false)
+        s.tell_cuts(call, [("ring", .NodeLimit), ("dogbone", .PieceLimit), ("network", .ResultLimit), ("network", .PieceLimit)], NetworkLimits { most: 12 }, circle)?
+        s.tell_cuts(call, [("network", .PieceLimit), ("network", .ResultLimit)], NetworkLimits { most: 1000, room: 12 }, circle)?
+        s.tell_notes(call, PerfectTrack { found: [], nodes: 0, cuts: [("teardrop", .NodeLimit)], undecided: 3 }, NetworkLimits {}, 0, [])?
+        s.tell_notes(call, PerfectTrack { found: [], nodes: 0, cuts: [], undecided: 0 }, NetworkLimits {}, 0, [])?  // a tip has said it
         assert (std.sys.Stdio.Capture.stdout_text() ?? "") == """
             The search for rings ran out of --max-nodes 7; raise it to search further.
             Dogbones of more than 400 pieces were not looked for.
             The search for networks stopped at --max-results 200; raise it for more.
             Networks of more than --max-pieces 12 were not looked for.
             Networks of more than 400 pieces were not looked for.
+            The search for networks stopped after 1 find(s): there is no room for more.
+            The search for teardrops ran out of --max-nodes 7; raise it to search further.
+            Not listed: 3 layout(s) with too many switches to try every setting.
+            Without a direction-change stone (--stones) only a dogbone is perfect.
 
             """
     }

@@ -46,6 +46,17 @@ test("networks of just one size are found and saved", () => {
   for (const name of names) assert.equal(layout("nets", name).placements.length, 5);
 });
 
+test("perfect track has as many stones as the sets have, and those that are added", () => {
+  // A ring needs one stone, a line between two buffers one before each of them. Set 10874 has one.
+  const stones = (folder, ...more) => {
+    assert.equal(run("perfect", "--set", "10874", "--buffer", "2", "--max-pieces", "6", "-o", folder, "--top", "99", ...more).code, 0);
+    const saved = readdirSync(join(room, folder)).filter(name => name.endsWith(".json")).map(name => layout(folder, name).accessories.length);
+    return [...new Set(saved)].sort();
+  };
+  assert.deepEqual(stones("one"), [1]);
+  assert.deepEqual(stones("two", "--stones", "1"), [1, 2]);
+});
+
 test("a forced loop is accepted with just its gap for play, and not with less", () => {
   // Twelve curves close by themselves; one straight more leaves a gap of its own length.
   assert.equal(run("solve", "--curve", "12", "--straight", "1", "--use-all", "--slop", "128", "-o", "forced", "--top", "1").code, 0);
