@@ -41,10 +41,14 @@ pub fn Body.of(owner: u64, move points: Vec<Point>, radius: f64, underpass: bool
     Body { owner, radius, underpass, hull, points }
 }
 
+/// Whether two bodies are so close that they could overlap.
+@inline
+fn Body.is_near(a: Body, b: Body) -> bool { a.hull.near(b.hull, a.radius + b.radius - TOUCH) }
+
 /// Whether two bodies overlap. Touching is allowed.
 pub fn Body.meets(a: Body, b: Body) -> bool {
+    if !a.is_near(b) { return false }
     let limit = a.radius + b.radius - TOUCH
-    if !a.hull.near(b.hull, limit) { return false }
     let square = limit * limit
     for p in a.points {
         if p.x - b.hull.x1 >= limit || b.hull.x0 - p.x >= limit || p.y - b.hull.y1 >= limit || b.hull.y0 - p.y >= limit { continue }
@@ -62,14 +66,15 @@ pub fn Body.meets(a: Body, b: Body) -> bool {
 
 /// Whether a body overlaps any in the field but those of the pieces to `ignore`.
 pub fn Field.hit(f: Field, body: Body, ignore: Vec<u64>) -> bool {
-    for other in f.bodies { if !ignore.contains(other.owner) && body.meets(other) { return true } }
+    for other in f.bodies { if body.is_near(other) && !ignore.contains(other.owner) && body.meets(other) { return true } }
     false
 }
 
 // ---- whole layouts ----
 
-/// The clouds of a placed piece, in the order of sums that the original has: x + cos*px, then - sin*py.
+/// The clouds of a placed piece, in the order of sums that the original has: x + cos*px, then - sin*py. `shapes` is its entry in `Shapes`.
 pub fn Placed.clouds(p: Placed, all: Pieces, owner: u64, shapes: [Cloud]) -> Vec<Body> {
+    if shapes.len() == 0 { return p.clouds(all, owner, all.list[p.kind].body()) }
     let (cos, sin) = direction(p.at.heading())
     let (x, y, z) = p.at.xyz()
     let out: Vec<Body> = []
@@ -81,15 +86,23 @@ pub fn Placed.clouds(p: Placed, all: Pieces, owner: u64, shapes: [Cloud]) -> Vec
     out
 }
 
-/// The bodies of pieces, worked out once.
+/// So many points all entries of `Shapes` may have together. Beyond, those of a box full of long pieces would fill the memory.
+const MOST_POINTS: u64 = 8000000
+
+/// The bodies of pieces, worked out once. An empty entry says that the body has to be worked out anew.
 pub struct Shapes { body: Vec<Vec<Cloud>>, swept: Vec<Vec<Cloud>> }
 
 pub fn Shapes.new(all: Pieces, used: Vec<u64>) -> Shapes {
-    let out = Shapes { body: [], swept: [] }
-    for kind in 0..all.list.len() {
-        let wanted = used.contains(kind)
-        out.body.push(if wanted { all.list[kind].body() } else { [] })
-        out.swept.push(if wanted { all.list[kind].swept() } else { [] })
+    let out = Shapes { body: Vec.filled(all.list.len(), []), swept: Vec.filled(all.list.len(), []) }
+    let points: u64 = 0
+    for kind in used {
+        let body = all.list[kind].body()
+        let swept = all.list[kind].swept()
+        for c in body { points += c.points.len() }
+        for c in swept { points += c.points.len() }
+        if points > MOST_POINTS { break }
+        out.body[kind] = body
+        out.swept[kind] = swept
     }
     out
 }

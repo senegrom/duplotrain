@@ -42,7 +42,7 @@ test "a piece can be laid in as many ways as it looks different" {
 }
 
 test "a hump between two equal ends makes two pieces of one" {
-    let kit = kit_with("[{\"id\": \"hump\", \"width\": 40, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": 128, \"degrees\": 90}, {\"type\": \"arc\", \"radius\": 128, \"degrees\": -180}, {\"type\": \"arc\", \"radius\": 128, \"degrees\": 90}]}]}]")?
+    let kit = kit_of("hump 40: arc 128 90, arc 128 -180, arc 128 90")?
     let hump = kit.all.find("hump") ?? 0
     let p = kit.all.list[hump].clone()
     assert p.step(0, 1) == p.step(1, 0) && kit.about[hump].moves.len() == 2 && p.entries() == [0, 1]
@@ -50,7 +50,7 @@ test "a hump between two equal ends makes two pieces of one" {
 }
 
 test "a piece reaches as deep as its deepest path" {
-    let kit = kit_with("[{\"id\": \"dip\", \"width\": 40, \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 128, \"rise\": \"-1/7\"}, {\"type\": \"ramp\", \"run\": 128, \"rise\": \"1/7\"}]}]}, {\"id\": \"lower\", \"width\": 40, \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 256}]}, {\"start\": {\"y\": 200, \"z\": -40}, \"segments\": [{\"type\": \"straight\", \"run\": 256}]}]}]")?
+    let kit = kit_of("dip 40: climb 128 -1/7, climb 128 1/7; lower 40: run 256 | at 0 200 0 -40, run 256")?
     assert kit.all.low[kit.all.find("dip") ?? 0] == number("-1/7") && kit.all.low[kit.all.find("lower") ?? 0] == number("-40")
     for kind in 0..REAL_PIECES { assert kit.all.low[kind].is_zero() }
 }
@@ -100,7 +100,7 @@ test "how a body is made up follows from its width and what reaches past its end
 }
 
 test "every disc of a body lies inside the larger body that is asked first" {
-    let kit = kit_with("[{\"id\": \"bent\", \"width\": 96, \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 16}, {\"type\": \"arc\", \"radius\": 64, \"degrees\": -90}, {\"type\": \"ramp\", \"run\": 40, \"rise\": 24}]}]}]")?
+    let kit = kit_of("bent 96: run 16, arc 64 -90, climb 40 24")?
     let list = kit.all.list.clone()
     for (run, width, overhang) in [(16i64, "64", "0"), (128, "200", "0"), (128, "100", "4"), (128, "400", "20"), (128, "32", "0"), (128, "160", "80"), (128, "160", "16")] { list.push(bar(run, width, overhang)?) }
     for p in list {

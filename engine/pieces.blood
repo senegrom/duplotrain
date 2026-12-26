@@ -394,15 +394,19 @@ pub fn Piece.swept(p: Piece) -> Vec<Cloud> {
 @derive(Copy)
 pub struct Rect { left: f64, low: f64, right: f64, high: f64 }
 
-/// The rectangle a piece fills on the floor when it lies at the origin with this heading.
-pub fn Piece.footprint(p: Piece, heading: i64) -> Rect {
+/// The rectangles a piece fills on the floor when it lies at the origin, one for every heading.
+pub fn Piece.footprints(p: Piece) -> Vec<Rect> {
+    let lines = p.centrelines(BODY_SPACING)
+    [p.footprint(lines, h) for h in 0..HEADINGS]
+}
+
+fn Piece.footprint(p: Piece, lines: Vec<Vec<Point>>, heading: i64) -> Rect {
     let inf = std.f64.INFINITY
     let box = Rect { left: inf, low: inf, right: -inf, high: -inf }
     let half = p.width / 2.0
     let (cos, sin) = direction(heading)
-    for r in p.routes {
-        let line: Vec<(f64, f64)> = []
-        for s in r.samples(BODY_SPACING) { line.push((cos * s.at.x - sin * s.at.y, sin * s.at.x + cos * s.at.y)) }
+    for points in lines {
+        let line: Vec<(f64, f64)> = [(cos * q.x - sin * q.y, sin * q.x + cos * q.y) for q in points]
         let last = line.len() - 1
         for i in 0..=last {
             let (x, y) = line[i]

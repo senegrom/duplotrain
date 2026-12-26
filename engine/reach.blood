@@ -12,7 +12,7 @@ const PROBE_WORK: u64 = 1024
 const MOST_ANSWERS: u64 = 4096
 
 /// A play in millimetres as a whole number of 1e-9 mm, rounded up, and 2 more.
-pub fn padded(slack: f64) -> i64 {
+fn padded(slack: f64) -> i64 {
     if slack <= 0.0 { return 2 }
     let nine = rational.Rational.from_i64(1_000_000_000)
     let size = (rational.Rational.from_f64(slack) ?? rational.Rational.zero()).mul(nine).ceil_bigint()
@@ -20,25 +20,24 @@ pub fn padded(slack: f64) -> i64 {
 }
 
 /// A step back: the heading that it leads to, and what it adds to the bounds.
+@derive(Eq, Hash)
 struct Back<S> { heading: u64, by: S }
 
 /// For every heading (in steps of 15 degrees) and every number of moves the widest bounds of a place that still leads home.
 struct Bounds<S> { near: bool, steps: Vec<Vec<Back<S>>>, layers: Vec<Vec<Option<S>>>, settled: bool }
 
-fn Bounds.new<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(moves: Vec<Q>, zeros: Vec<P>, anchor: P, near: bool) -> Bounds<S> {
-    let distinct: Vec<Q> = []
-    for step in moves { if !distinct.contains(step) { distinct.push(step.clone()) } }
-    let steps: Vec<Vec<Back<S>>> = []
-    for _ in 0..24u64 { steps.push([]) }
+fn Bounds.new<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(moves: Vec<Q>, zeros: Vec<P>, anchor: P, near: bool) -> Bounds<S> {
+    let distinct: Set<Q> = Set.new()
+    for step in moves { distinct.insert(step.clone()) }
+    let steps: Vec<Vec<Back<S>>> = Vec.filled(24, [])
     for zero in zeros {
-        let row: Vec<Back<S>> = []
-        for step in distinct {
+        let row: Set<Back<S>> = Set.new()
+        for step in distinct.items_view() {
             let before = zero.turned_round().ahead(step).turned_round()
             let by: S = before.extent(near)
-            let heading = before.course().to_u64()
-            if !(row.any { b => b.heading == heading && b.by == by }) { row.push(Back { heading, by }) }
+            row.insert(Back { heading: before.course().to_u64(), by })
         }
-        steps[zero.course().to_u64()] = row
+        steps[zero.course().to_u64()] = row.items()
     }
     let first: Vec<Option<S>> = Vec.filled(24, .None)
     let home: S = anchor.extent(near)
@@ -70,11 +69,49 @@ fn Bounds.extend<S: Extent + std.Clone + std.Eq>(mut b: Bounds<S>, moves: u64, m
 }
 
 /// Whether the bounds leave a way home within so many moves, with so much play.
-fn Bounds.allow<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(b: Bounds<S>, p: P, moves: u64, play: i64) -> bool {
+fn Bounds.allow<P: Nav + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(b: Bounds<S>, p: P, moves: u64, play: i64) -> bool {
     if moves >= b.layers.len() && !b.settled { return true }
     let row = std.num.min(moves, b.layers.len() - 1)
     let mine: S = p.extent(b.near)
     if b.layers[row][p.course().to_u64()] is .Some(all) { all.admits(mine, play) } else { false }
+}
+
+/// Places by the fewest moves that lead to them: layer 0 has only the place where all begin.
+struct Layers<Q> {
+    first: Map<Q, u64>  // the layer of each place, one layer after the other
+    begins: Vec<u64>  // with which place each layer begins, and the one that comes next
+    steps: Vec<Q>
+}
+
+fn Layers.new<Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable>(from: Q, move steps: Vec<Q>) -> Layers<Q> {
+    let l = Layers<Q> { first: Map.new(), begins: [0, 1], steps }
+    l.first.insert(from.clone(), 0)
+    l
+}
+
+fn Layers.len<Q>(l: Layers<Q>) -> u64 { l.begins.len() - 1 }
+
+fn Layers.layer_of<Q: std.Eq + std.Hash>(l: Layers<Q>, place: Q) -> u64 { l.first.lookup(place) ?? NOBODY }
+
+/// Works out the layers up to number `moves`, whole ones only, as far as `most` allows. The answer is the work done.
+fn Layers.extend<Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable>(mut l: Layers<Q>, moves: u64, most: i64) -> i64 {
+    let spent: i64 = 0
+    while l.len() <= moves {
+        let layer = l.len()
+        let from = l.begins[layer - 1]
+        let to = l.begins[layer]
+        let work = (to - from).to_i64() * l.steps.len().to_i64()
+        if work > most - spent { break }
+        spent += work
+        for i in from..to {
+            for step in l.steps {
+                let place = l.first.keys_view()[i].next(step)
+                l.first.ensure(place, layer)
+            }
+        }
+        l.begins.push(l.first.len())
+    }
+    spent
 }
 
 /// The frames of one heading in one layer, sorted by their left edges.
@@ -95,15 +132,9 @@ pub struct Reach<P, Q, S> {
     max_nodes: i64
     work: i64
     decided: bool  // whether the last answer is final
-    before: Vec<Q>  // the steps back, on the floor, and
-    after: Vec<Q>  // the steps ahead, both as seen from where they start
-    kinds_of_moves: i64
-    rises: Vec<Q>
-    first: Map<Q, u64>  // the first layer that has a place on the floor, as seen from the anchor
-    added: Vec<Vec<Q>>  // what each layer added
-    heights: Map<Q, u64>  // the same for heights above the anchor
-    last_heights: Vec<Q>
-    height_layers: u64
+    floor: Layers<Q>  // places on the floor, as seen from the anchor, from which so many moves lead home
+    heights: Layers<Q>  // the same for heights above the anchor
+    after: Vec<Q>  // the steps ahead on the floor, as seen from where they start
     bounds: Bounds<S>
     shelves: Vec<Vec<Shelf>>  // with play: per layer and heading
     kept: Vec<Kept<P>>
@@ -115,41 +146,32 @@ pub struct Reach<P, Q, S> {
 }
 
 /// `moves` are the steps of all pieces a search may lay, `zeros` places at the origin with every heading there is, `returns` one entry for each piece.
-pub fn Reach.new<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(moves: Vec<Q>, zeros: Vec<P>, anchor: P, slop: f64, max_nodes: i64, returns: Vec<Vec<P>>) -> Reach<P, Q, S> {
+pub fn Reach.new<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(moves: Vec<Q>, zeros: Vec<P>, anchor: P, slop: f64, max_nodes: i64, returns: Vec<Vec<P>>) -> Reach<P, Q, S> {
     let here: Q = anchor.from_anchor(anchor)
-    let level: Vec<Q> = []
-    let rises: Vec<Q> = []
-    let back: Vec<Q> = []
+    let level: Set<Q> = Set.new()
+    let rises: Set<Q> = Set.new()
     for step in moves {
-        let flat = step.flat()
-        if !level.contains(flat) {
-            back.push(here.facing_back().next(flat).facing_back())
-            level.push(flat)
-        }
-        let rise = step.climb()
-        if !rises.contains(rise) { rises.push(rise) }
+        level.insert(step.flat())
+        rises.insert(step.climb())
     }
-    let first: Map<Q, u64> = Map.new()
-    let heights: Map<Q, u64> = Map.new()
-    first.insert(here.clone(), 0)
-    heights.insert(here.clone(), 0)
+    let before: Vec<Q> = [here.facing_back().next(step).facing_back() for step in level.items_view()]
     let floors: Vec<(u64, i64, bool)> = Vec.filled(returns.len(), (0, -1, false))
     Reach {
-        anchor: anchor.copied(), slop: if slop > 0.0 { .Some(padded(slop)) } else { .None }, max_nodes, work: 0, decided: true, before: back, kinds_of_moves: level.len().to_i64(), after: level
-        rises, first, added: [[here.clone()]], heights, last_heights: [here], height_layers: 1
-        bounds: Bounds.new(moves, zeros, anchor, slop > 0.0), shelves: [], kept: [], places: Map.new(), newest: NOBODY, oldest: NOBODY, returns: returns.clone(), floors
+        anchor: anchor.copied(), slop: if slop > 0.0 { .Some(padded(slop)) } else { .None }, max_nodes, work: 0, decided: true
+        floor: Layers.new(here, move before), heights: Layers.new(here, rises.items()), after: level.items(), bounds: Bounds.new(moves, zeros, anchor, slop > 0.0)
+        shelves: [], kept: [], places: Map.new(), newest: NOBODY, oldest: NOBODY, returns: returns.clone(), floors
     }
 }
 
 /// What may still be spent after so many steps of the search.
-fn Reach.left<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(r: Reach<P, Q, S>, nodes: i64) -> i64 {
+fn Reach.left<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(r: Reach<P, Q, S>, nodes: i64) -> i64 {
     let earned = std.num.min(4096i64, r.max_nodes / 8) + WORK_FOR_A_STEP * nodes
     std.num.min(MOST_WORK, earned) - r.work
 }
 
 /// Whether some way of at most `moves` pieces leads home from `at`, with `slack` millimetres of play if the search allows play.
 /// No is certain. Yes may only mean that nobody knows yet: see `decided`.
-fn Reach.ask<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool {
+fn Reach.ask<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool {
     let key = Asked { at: at.copied(), moves, slack: if slack is .Some(s) { s.to_bits() } else { std.u64.MAX } }
     if r.places.lookup(key) is .Some(i) {
         r.touch(i)
@@ -161,7 +183,7 @@ fn Reach.ask<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + s
     answer
 }
 
-fn Reach.touch<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, i: u64) {
+fn Reach.touch<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, i: u64) {
     if r.newest == i { return }
     let newer = r.kept[i].newer
     let older = r.kept[i].older
@@ -173,7 +195,7 @@ fn Reach.touch<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash +
     r.newest = i
 }
 
-fn Reach.keep<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, key: Asked<P>, answer: bool) {
+fn Reach.keep<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, key: Asked<P>, answer: bool) {
     let i = r.kept.len()
     if i < MOST_ANSWERS { r.kept.push(Kept { key: key.clone(), answer, newer: NOBODY, older: r.newest }) } else {
         // The one that nobody has asked for longest makes room.
@@ -188,7 +210,7 @@ fn Reach.keep<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + 
     r.places.insert(key.clone(), i)
 }
 
-fn Reach.find_out<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool {
+fn Reach.find_out<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool {
     r.decided = true
     let most = r.left(nodes)
     r.work += r.bounds.extend(moves, most)
@@ -198,17 +220,21 @@ fn Reach.find_out<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Has
         r.decided = moves < r.bounds.layers.len() || r.bounds.settled
         return true
     }
-    if !r.extend_heights(moves, nodes) {
+    let enough = r.left(nodes)
+    r.work += r.heights.extend(moves, enough)
+    if r.heights.len() <= moves {
         r.decided = false
         return true
     }
     let seen: Q = at.from_anchor(r.anchor)
-    if r.height_layer(seen) > moves { return false }
-    if r.extend_places(std.num.min(moves, DEEPEST), nodes) && moves <= DEEPEST {
+    if r.heights.layer_of(seen.climb()) > moves { return false }
+    let rest = r.left(nodes)
+    r.work += r.floor.extend(std.num.min(moves, DEEPEST), rest)
+    if moves < r.floor.len() {
         if play is .Some(p) { return r.near(at.frame(), at.course().to_u64(), moves, p) }
-        return r.floor_layer(seen) <= moves
+        return r.floor.layer_of(seen.flat()) <= moves
     }
-    let depth = r.added.len() - 1
+    let depth = r.floor.len() - 1
     let gap = moves - depth
     if gap <= PROBE_DEPTH {
         if r.probe(at, seen, depth, gap, play) is .Some(answer) { return answer }
@@ -217,55 +243,8 @@ fn Reach.find_out<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Has
     true
 }
 
-/// Heights that `moves` moves can lead to. False if that costs too much for now.
-fn Reach.extend_heights<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, moves: u64, nodes: i64) -> bool {
-    while r.height_layers <= moves {
-        let work = r.last_heights.len().to_i64() * r.rises.len().to_i64()
-        if work > r.left(nodes) { return false }
-        r.work += work
-        let next: Vec<Q> = []
-        for z in r.last_heights {
-            for rise in r.rises {
-                let height = z.next(rise)
-                if r.heights.contains(height) { continue }
-                r.heights.insert(height.clone(), r.height_layers)
-                next.push(height)
-            }
-        }
-        r.last_heights = next
-        r.height_layers += 1
-    }
-    true
-}
-
-fn Reach.extend_places<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, moves: u64, nodes: i64) -> bool {
-    while r.added.len() <= moves {
-        let layer = r.added.len()
-        let last = layer - 1
-        let work = r.added[last].len().to_i64() * r.kinds_of_moves
-        if work > r.left(nodes) { return false }
-        r.work += work
-        let next: Vec<Q> = []
-        for f in r.added[last] {
-            for step in r.before {
-                let p = f.next(step)
-                if r.first.contains(p) { continue }
-                r.first.insert(p.clone(), layer)
-                next.push(p)
-            }
-        }
-        r.added.push(move next)
-    }
-    true
-}
-
-/// The first layer that has a place on the floor, as it is seen from the anchor, and the first that has its height.
-fn Reach.floor_layer<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(r: Reach<P, Q, S>, seen: Q) -> u64 { r.first.lookup(seen.flat()) ?? NOBODY }
-
-fn Reach.height_layer<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(r: Reach<P, Q, S>, seen: Q) -> u64 { r.heights.lookup(seen.climb()) ?? NOBODY }
-
 /// Goes up to `gap` moves ahead and looks whether any of the places there lies in layer `depth`. Nothing if that are too many.
-fn Reach.probe<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, at: P, seen: Q, depth: u64, gap: u64, play: Option<i64>) -> Option<bool> {
+fn Reach.probe<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, at: P, seen: Q, depth: u64, gap: u64, play: Option<i64>) -> Option<bool> {
     let from = seen.flat()
     let here: Vec<Q> = [r.anchor.from_anchor(r.anchor)]  // as seen from where the walk stands
     let tried: u64 = 0
@@ -288,13 +267,13 @@ fn Reach.probe<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash +
                 let ahead = at.ahead(f)
                 if r.near(ahead.frame(), ahead.course().to_u64(), depth, p) { return .Some(true) }
             }
-        } else { for f in here { if (r.first.lookup(from.next(f)) ?? NOBODY) <= depth { return .Some(true) } } }
+        } else { for f in here { if r.floor.layer_of(from.next(f)) <= depth { return .Some(true) } } }
     }
     .Some(false)
 }
 
 /// Whether some pose of a layer with this heading lies within the play.
-fn Reach.near<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, at: Frame, heading: u64, layer: u64, play: i64) -> bool {
+fn Reach.near<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, at: Frame, heading: u64, layer: u64, play: i64) -> bool {
     while r.shelves.len() <= layer { r.add_shelves() }
     let shelf = r.shelves[layer][heading]
     if shelf.frames.len() == 0 { return false }
@@ -337,12 +316,12 @@ fn first_from(frames: Vec<Frame>, x: i64) -> u64 {
 }
 
 /// The next layer sorted for `near`: everything of the layer before, and what it added.
-fn Reach.add_shelves<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>) {
+fn Reach.add_shelves<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>) {
     let layer = r.shelves.len()
     let groups: Vec<Vec<Frame>> = []
     for h in 0..24u64 { groups.push(if layer > 0 { r.shelves[layer - 1][h].frames.clone() } else { [] }) }
-    for f in r.added[layer] {
-        let p = r.anchor.ahead(f)
+    for i in r.floor.begins[layer]..r.floor.begins[layer + 1] {
+        let p = r.anchor.ahead(r.floor.first.keys_view()[i])
         groups[p.course().to_u64()].push(p.frame())
     }
     let shelves: Vec<Shelf> = []
@@ -362,17 +341,17 @@ fn Reach.add_shelves<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.
 
 /// So many moves are proven too few to drive away from a junction of this kind and come back into it. -1 if it cannot be
 /// entered again.
-fn Reach.lowest_loop<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable>(mut r: Reach<P, Q, S>, kind: u64) -> i64 {
+fn Reach.lowest_loop<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable>(mut r: Reach<P, Q, S>, kind: u64) -> i64 {
     if r.returns[kind].len() == 0 { return -1 }
     let (known, floor, final) = r.floors[kind]
-    let depth = r.added.len()
+    let depth = r.floor.len()
     if final || known >= depth { return floor }
     for k in known..depth {
         let hit = false
         for q in r.returns[kind].clone() {
             let seen: Q = q.from_anchor(r.anchor)
-            if r.height_layer(seen) > k { continue }
-            hit = if r.slop is .Some(play) { r.near(q.frame(), q.course().to_u64(), k, play) } else { r.floor_layer(seen) <= k }
+            if r.heights.layer_of(seen.climb()) > k { continue }
+            hit = if r.slop is .Some(play) { r.near(q.frame(), q.course().to_u64(), k, play) } else { r.floor.layer_of(seen.flat()) <= k }
             if hit { break }
         }
         if hit {
@@ -391,12 +370,10 @@ pub trait Tables<P> {
     fn allows(mut t: Self, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool
     fn transit_floor(mut t: Self, kind: u64) -> i64
     fn is_decided(t: Self) -> bool
-    fn spent(t: Self) -> i64
 }
 
-impl<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Storable> Tables<P> for Reach<P, Q, S> {
+impl<P: Nav + Anchored<Q> + Chart<S> + std.Clone + std.Eq + std.Hash + std.Storable, Q: Relative + std.Clone + std.Eq + std.Hash + std.Storable, S: Extent + std.Clone + std.Eq + std.Hash + std.Storable> Tables<P> for Reach<P, Q, S> {
     fn allows(mut t: Self, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool { t.ask(at, moves, slack, nodes) }
     fn transit_floor(mut t: Self, kind: u64) -> i64 { t.lowest_loop(kind) }
     fn is_decided(t: Self) -> bool { t.decided }
-    fn spent(t: Self) -> i64 { t.work }
 }

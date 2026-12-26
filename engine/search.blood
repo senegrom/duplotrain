@@ -26,6 +26,9 @@ pub enum Leg {
 /// An open port of a junction, on the floor before or laid by the walk.
 struct Stub<P> { piece: u64, port: u64, at: P }
 
+/// One that the walk goes through, and its number in the list of the open ones.
+struct Taken<P> { number: u64, stub: Stub<P> }
+
 /// Bounds that can be raised while the search goes on.
 @derive(Copy)
 pub struct Limits { nodes: i64, results: u64, pieces: i64 }
@@ -55,7 +58,7 @@ enum Phase { Enter, Prune, Stubs, Routes, Place, Next, Leave }
 enum Undo { Nothing, Transit, Piece { kind: u64, opened: u64 } }
 
 /// What all moves from one place have in common when the tables are asked about them.
-struct Outlook<P> { transits: i64, turns: i64, targets: Vec<P>, junctions: Vec<u64>, most_turn: i64 }
+struct Outlook { transits: i64, turns: i64, junctions: Vec<u64>, most_turn: i64 }
 
 /// How far the pieces and passes that are left can go.
 @derive(Copy)
@@ -75,11 +78,10 @@ struct Visit<P> {
     undo: Undo
     phase: Phase
     told: bool
-    stubs: Vec<Stub<P>>
     i: u64
     gap: f64
     r: u64
-    outlook: Outlook<P>
+    outlook: Outlook
     left: f64
     choices: Vec<Choice<P>>
     c: u64
@@ -130,7 +132,8 @@ pub struct Walk<P, T> {
     floors: Vec<Vec<Depth>>  // for the pieces that climb: how deep each port may lie
     kinds: Vec<u64>  // of all pieces: those on the floor, then the walk's
     frames: Vec<P>  // where the walk's pieces lie
-    stubs: Vec<Stub<P>>
+    stubs: Vec<Stub<P>>  // open now
+    taken: Vec<Taken<P>>  // two for every pass through a junction
     legs: Vec<Leg>
     field: Field
     tables: T
@@ -161,8 +164,8 @@ pub struct Walk<P, T> {
 
 fn Visit.new<P>(move at: P, used: i64, slack: f64, prev: u64, kind: Option<Kind>, handed: bool, joiner: Option<u64>, undo: Undo) -> Visit<P> {
     Visit {
-        at, used, slack, prev, kind, handed, joiner, undo, phase: .Enter, told: false, stubs: [], i: 0, gap: 0.0, r: 0
-        outlook: Outlook { transits: 0, turns: 0, targets: [], junctions: [], most_turn: 0 }, left: 0.0, choices: [], c: 0
+        at, used, slack, prev, kind, handed, joiner, undo, phase: .Enter, told: false, i: 0, gap: 0.0, r: 0
+        outlook: Outlook { transits: 0, turns: 0, junctions: [], most_turn: 0 }, left: 0.0, choices: [], c: 0
         budget: Budget { slots: 0, moves: 0, free_turns: 0, turns: 0 }, reach: []
     }
 }
@@ -305,7 +308,7 @@ pub fn Walk.new<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
     let tables = prepare(ways, anchor, returns)
     let w = Walk {
         base: base.clone(), fresh, grow, target, wish, limits, local, anchor, mate: goal, start, start_kind, target_kind, one_handed
-        toward_x: x - 128.0 * cos, toward_y: y - 128.0 * sin, stock: ordered, longest, counts, pieces, floors, kinds, frames: [], stubs, legs: [], field
+        toward_x: x - 128.0 * cos, toward_y: y - 128.0 * sin, stock: ordered, longest, counts, pieces, floors, kinds, frames: [], stubs, taken: [], legs: [], field
         tables, closing, later: Map.new(), found: Map.new(), waiting: .None
         joiners: [], first_joiner: .None, span_left: spans.get(), turn_left, pass_turns, most_span: if most_span == 0.0 { 1.0 } else { most_span }, most_turn
         simple: !fresh && !(ordered.any { k => all.list[k].is_junction() })
@@ -357,16 +360,19 @@ fn Walk.plates<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.St
 /// Whether so many pieces make a result.
 fn Walk.is_enough<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, used: i64) -> bool { used >= w.wish.fewest && (!w.wish.use_all || used == w.pieces) }
 
-@inline
-fn Hull.moved(h: Hull, by: Point) -> Hull { Hull { x0: h.x0 + by.x, x1: h.x1 + by.x, y0: h.y0 + by.y, y1: h.y1 + by.y, z0: h.z0 + by.z, z1: h.z1 + by.z } }
-
 /// The first cloud of a piece that the walk lays.
 pub fn lying<P: Nav>(kit: Kit, kind: u64, frame: P, owner: u64) -> Body {
-    let discs = kit.about[kind].discs[frame.facing()]
-    let by = frame.shift()
-    let points = Vec.with_capacity<Point>(discs.points.len())
-    for p in discs.points { points.push(Point { x: p.x + by.x, y: p.y + by.y, z: p.z + by.z }) }
-    Body { owner, radius: kit.shapes.body[kind][0].radius, underpass: kit.all.list[kind].underpass, hull: discs.hull.moved(by), points }
+    let turn = kit.turns[frame.facing()]
+    let underpass = kit.all.list[kind].underpass
+    if kit.shapes.body[kind].len() > 0 { kit.shapes.body[kind][0].laid(turn, frame.shift(), owner, underpass) } else { kit.all.list[kind].body()[0].laid(turn, frame.shift(), owner, underpass) }
+}
+
+/// The cloud turned first and then moved, as the search of the original does it: compare `Placed.clouds`.
+fn Cloud.laid(c: Cloud, turn: (f64, f64), by: Point, owner: u64, underpass: bool) -> Body {
+    let (cos, sin) = turn
+    let points = Vec.with_capacity<Point>(c.points.len())
+    for p in c.points { points.push(Point { x: (cos * p.x - sin * p.y) + by.x, y: (sin * p.x + cos * p.y) + by.y, z: p.z + by.z }) }
+    Body.of(owner, move points, c.radius, underpass)
 }
 
 /// The first joiner from `number` on that still has room. `owners` are pieces it may touch if it was laid from their end.
@@ -432,10 +438,8 @@ fn Walk.advance<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
                 if w.ready.take() is .Some(found) { return .Some(.Candidate(found)) }
             }
             .Prune => {
-                if w.hopeful(kit, t) {
-                    w.stack[t].stubs = w.stubs.clone()
-                    w.stack[t].phase = .Stubs
-                } else { w.stack[t].phase = .Leave }
+                let hopeful = w.hopeful(kit, t)
+                w.stack[t].phase = if hopeful { .Stubs } else { .Leave }
             }
             .Stubs => {
                 w.try_stub(kit, t)
@@ -464,12 +468,11 @@ fn Walk.try_target<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
 /// The next open port of a junction: does the walk meet it?
 fn Walk.try_stub<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) {
     let i = w.stack[t].i
-    if i == w.stack[t].stubs.len() {
+    if i == w.stubs.len() {
         w.stack[t].phase = .Place
         return
     }
-    let s = w.stack[t].stubs[i].clone()
-    let .Some(gap) = w.meets(kit, t, s) else {
+    let .Some(gap) = w.meets(kit, t, w.stubs[i]) else {
         w.stack[t].i += 1
         return
     }
@@ -477,7 +480,8 @@ fn Walk.try_stub<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.
     w.stack[t].phase = .Routes
     w.stack[t].r = 0
     let slack = w.stack[t].slack + gap
-    if w.wish.reversing && w.legs.len() > 0 && w.is_enough(w.stack[t].used) && w.has_tail(kit, s.piece, s.port) { w.emit(kit, slack, .Some(End { piece: s.piece, port: s.port })) }
+    let stub = End { piece: w.stubs[i].piece, port: w.stubs[i].port }
+    if w.wish.reversing && w.legs.len() > 0 && w.is_enough(w.stack[t].used) && w.has_tail(kit, stub.piece, stub.port) { w.emit(kit, slack, .Some(stub)) }
 }
 
 /// Whether a walk that closes into this port makes a teardrop. From nothing it does not where the port leads straight to the way out of its first piece: that
@@ -499,9 +503,10 @@ fn Walk.meets<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Sto
 /// The next way through the junction that the walk has met.
 fn Walk.try_route<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit, t: u64) {
     let i = w.stack[t].i
-    let s = w.stack[t].stubs[i].clone()
-    let kind = w.kinds[s.piece]
-    let exits = kit.all.list[kind].exits(s.port)
+    let piece = w.stubs[i].piece
+    let port = w.stubs[i].port
+    let kind = w.kinds[piece]
+    let exits = kit.all.list[kind].exits(port)
     let r = w.stack[t].r
     if r == exits.len() {
         w.stack[t].phase = .Stubs
@@ -509,17 +514,19 @@ fn Walk.try_route<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std
         return
     }
     w.stack[t].r += 1
-    let out = w.stack[t].stubs.find_index { o => o.piece == s.piece && o.port == exits[r] }
+    let out = w.stubs.find_index { o => o.piece == piece && o.port == exits[r] }
     let .Some(o) = out else { return }  // that end is not open
     if w.legs.len() >= MOST_LEGS {
         w.cut = true
         return
     }
-    let at = w.stack[t].stubs[o].at.clone()
-    w.stubs.clear()
-    for k in 0..w.stack[t].stubs.len() { if k != i && k != o { w.stubs.push(w.stack[t].stubs[k].clone()) } }
-    w.legs.push(.Through { piece: s.piece, entry: s.port, exit: exits[r] })
-    let next = Visit.new(move at, w.stack[t].used, w.stack[t].slack + w.stack[t].gap, s.piece, .Some(kit.all.list[kind].ports[exits[r]].kind), w.stack[t].handed, w.stack[t].joiner, .Transit)
+    let at = w.stubs[o].at.clone()
+    for number in [std.num.max(i, o), std.num.min(i, o)] {
+        let .Some(stub) = w.stubs.try_remove(number) else { continue }
+        w.taken.push(Taken { number, stub })
+    }
+    w.legs.push(.Through { piece, entry: port, exit: exits[r] })
+    let next = Visit.new(move at, w.stack[t].used, w.stack[t].slack + w.stack[t].gap, piece, .Some(kit.all.list[kind].ports[exits[r]].kind), w.stack[t].handed, w.stack[t].joiner, .Transit)
     w.stack.push(next)
 }
 
@@ -545,12 +552,10 @@ fn Walk.sort_moves<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
             if w.floors[k].len() > 0 { if at.sinks_below(w.floors[k][m.entry]) { continue } }
             let child = at.laid(w.local[k].steps[way])
             let score = w.score(child)
-            let rest = kit.about[k].rank << 40 | kit.letter[k] << 16 | m.entry << 8 | m.exit
-            let i = choices.len()
-            while i > 0 && (choices[i - 1].score > score || choices[i - 1].score == score && choices[i - 1].rest > rest) { i -= 1 }
-            let _ = try choices.insert(i, Choice { score, rest, kind: k, way, child })
+            choices.push(Choice { score, rest: kit.about[k].rank << 40 | kit.letter[k] << 16 | m.entry << 8 | m.exit, kind: k, way, child })
         }
     }
+    choices.sort_by { a, b => if a.score < b.score { .Less } else if a.score > b.score { .Greater } else { a.rest.cmp(b.rest) } }
     let used = w.stack[t].used + 1
     let budget = w.budget(kit, t, used)
     w.stack[t].budget = budget
@@ -620,12 +625,12 @@ fn Walk.lay<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Stora
         if w.plates(kit, c.kind, s.piece) { continue }
         if (ends.any { e => e.at == s.at.turned_round() || w.wish.slop > 0.0 && gap_between(e.at, s.at, left).is_some() }) { ignore.push(s.piece) }
     }
-    let discs = kit.about[c.kind].discs[frame.facing()]
-    if w.field.blocked(discs, frame.shift(), kit.shapes.body[c.kind][0].radius, piece.underpass, ignore) {
+    let body = lying(kit, c.kind, frame, index)
+    if w.field.hit(body, ignore) {
         w.collisions += 1
         return
     }
-    w.field.bodies.push(lying(kit, c.kind, frame, index))
+    w.field.bodies.push(body)
     let joiner: Option<u64> = if arrived { .None } else { w.stack[t].joiner }
     if joiner is .Some(room) && w.nodes > ROOM_NODES {
         if w.field.bodies[w.field.bodies.len() - 1].meets(w.joiners[room].body) {
@@ -659,31 +664,6 @@ fn Walk.lay<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Stora
     w.stack.push(next)
 }
 
-/// Whether a piece that lies `by` from the origin overlaps any but those to `ignore`.
-pub fn Field.blocked(f: Field, discs: Discs, by: Point, radius: f64, underpass: bool, ignore: Vec<u64>) -> bool {
-    let hull = discs.hull.moved(by)
-    for b in f.bodies {
-        let limit = radius + b.radius - TOUCH
-        if !hull.near(b.hull, limit) || ignore.contains(b.owner) { continue }
-        let square = limit * limit
-        for d in discs.points {
-            let x = d.x + by.x
-            let y = d.y + by.y
-            if x - b.hull.x1 >= limit || b.hull.x0 - x >= limit || y - b.hull.y1 >= limit || b.hull.y0 - y >= limit { continue }
-            let z = d.z + by.z
-            for q in b.points {
-                let dx = x - q.x
-                let dy = y - q.y
-                if dx * dx + dy * dy >= square { continue }
-                let up = z - q.z
-                if up >= CLEARANCE || up <= -CLEARANCE || (b.underpass && up <= -UNDERPASS) || (underpass && up >= UNDERPASS) { continue }
-                return true
-            }
-        }
-    }
-    false
-}
-
 /// Takes back what led to the last place.
 fn Walk.leave<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(mut w: Walk<P, T>, kit: Kit) {
     let .Some(gone) = w.stack.try_pop() else { return }
@@ -691,7 +671,10 @@ fn Walk.leave<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Sto
         .Nothing => {}
         .Transit => {
             let _ = w.legs.try_pop()
-            w.stubs = w.stack[w.stack.len() - 1].stubs.clone()
+            for _ in 0..2u64 {
+                let .Some(back) = w.taken.try_pop() else { break }
+                let _ = try w.stubs.insert(back.number, back.stub.clone())
+            }
         }
         .Piece { kind, opened } => {
             let _ = w.legs.try_pop()
@@ -802,9 +785,7 @@ fn Walk.look_ahead<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + st
             }
         }
     }
-    let targets: Vec<P> = []
-    if w.wish.reversing { for s in w.stubs { targets.push(s.at.turned_round()) } }
-    w.stack[t].outlook = Outlook { transits, turns, targets, junctions, most_turn }
+    w.stack[t].outlook = Outlook { transits, turns, junctions, most_turn }
 }
 
 /// What is left with so many pieces used.
@@ -845,8 +826,8 @@ fn Walk.can_end<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.S
     let slack = w.query_slack(t)
     if w.wish.plain && at.turn_to(w.anchor) <= turns && w.tables.allows(at, moves.to_u64(), slack, w.nodes) { return true }
     if !w.wish.reversing { return false }
-    for i in 0..w.stack[t].outlook.targets.len() {
-        let q = at.onto(w.stack[t].outlook.targets[i], w.anchor)
+    for i in 0..w.stubs.len() {
+        let q = at.onto(w.stubs[i].at.turned_round(), w.anchor)
         if q.turn_to(w.anchor) <= turns && w.tables.allows(q, moves.to_u64(), slack, w.nodes) { return true }
     }
     if budget.slots <= 0 { return false }

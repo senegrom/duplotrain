@@ -253,8 +253,7 @@ fn Networks.lay_next<P: duplo.Nav + std.Clone + std.Eq + std.Storable, T: duplo.
             let facing = frame.laid(s.local[kind].ports[port]).turned_round()
             s.open.for_each { e, q => if e != end && q == facing { near.push(e.piece) } }
         }
-        let discs = kit.about[kind].discs[frame.facing()]
-        if s.field.blocked(discs, frame.shift(), kit.shapes.body[kind][0].radius, piece.underpass, near) { continue }
+        if s.field.hit(duplo.lying(kit, kind, frame, s.placed.len()), near) { continue }
         let _ = s.open.shift_remove(end)
         s.joints.push((end, duplo.End { piece: s.placed.len(), port: entry }))
         s.put(kit, kind, frame, .Some(entry))

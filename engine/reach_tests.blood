@@ -1,0 +1,209 @@
+/// The tables of a search may say no only where there is no way. They are held against searches without any tables, and against ways that are laid by hand.
+namespace duplo
+
+/// Tables that know nothing about any place.
+struct NoTables<P> { places: Vec<P> }
+
+impl<P: std.Storable> Tables<P> for NoTables<P> {
+    fn allows(mut t: Self, at: P, moves: u64, slack: Option<f64>, nodes: i64) -> bool { true }
+    fn transit_floor(mut t: Self, kind: u64) -> i64 { -1 }
+    fn is_decided(t: Self) -> bool { true }
+}
+
+/// Whether the ends that the walk may still close into are the open ends of the junctions in its layout. A teardrop closes into one of them, and leaves the end
+/// that it was meant to reach.
+fn Walk.knows_its_ends<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(w: Walk<P, T>, kit: Kit, found: Found) -> bool {
+    let open: Vec<(u64, u64)> = [(e.piece, e.port) for e in found.layout.open_ends(kit.all) if e != w.target && kit.all.list[found.layout.placed[e.piece].kind].is_junction()]
+    let mine: Vec<(u64, u64)> = [(s.piece, s.port) for s in w.stubs if found.layout.joined(port_of(s.piece, s.port)).is_none()]
+    open.sort()
+    mine.sort()
+    open == mine && w.stubs.len() - mine.len() == (if found.reversing { 1 } else { 0 })
+}
+
+/// Everything that a walk finds, as `Finds`.
+fn walked<P: Nav + std.Clone + std.Eq + std.Storable, T: Tables<P> + std.Storable>(kit: Kit, move search: Option<Walk<P, T>>) -> Finds {
+    let out = Finds { all: [], stop: "no such search", nodes: 0, longest: 0 }
+    let .Some(w) = search else { return out }
+    out.stop = ""
+    while out.stop.len() == 0 {
+        match w.next(kit) {
+            .Progress => {}
+            .Candidate(found) => {
+                if !w.knows_its_ends(kit, found) { out.stop = "the walk knows other open ends than its layout has" }
+                let _ = w.keep()
+                out.all.push(found.clone())
+            }
+            .Exhausted | .PieceLimit => out.stop = "exhausted"
+            _ => out.stop = "a limit"
+        }
+    }
+    out.nodes = w.nodes
+    out
+}
+
+/// A search with every kind of places and tables: on the grid with tables and without, then the same with exact numbers.
+fn four_ways(kit: Kit, base: Layout, box: str, ends: Option<(End, End)>, wish: Wish) -> Vec<Finds> { four_ways_within(kit, base, box, ends, wish, Limits { nodes: 1000000, results: 1000, pieces: 400 }) }
+
+fn four_ways_within(kit: Kit, base: Layout, box: str, ends: Option<(End, End)>, wish: Wish, most: Limits) -> Vec<Finds> {
+    let owned = box_in(kit.all, box)
+    [
+        walked(kit, Walk.new<Spot, Reach<Spot, Spot, Span>>(kit, base, owned, ends, wish, most, { at => grid_place(at) }, { ways, anchor, returns => Reach.new<Spot, Spot, Span>(on_grid(ways), grid_zeros(), anchor, wish.slop, most.nodes, returns) }))
+        walked(kit, Walk.new<Spot, NoTables<Spot>>(kit, base, owned, ends, wish, most, { at => grid_place(at) }, { _, _, _ => NoTables<Spot> { places: [] } }))
+        walked(kit, Walk.new<Place, Reach<Place, Pose, WideSpan>>(kit, base, owned, ends, wish, most, { at => any_place(at) }, { ways, anchor, returns => Reach.new<Place, Pose, WideSpan>(ways, all_zeros(), anchor, wish.slop, most.nodes, returns) }))
+        walked(kit, Walk.new<Place, NoTables<Place>>(kit, base, owned, ends, wish, most, { at => any_place(at) }, { _, _, _ => NoTables<Place> { places: [] } }))
+    ]
+}
+
+/// What is wrong with such finds, or nothing: all have to be the same in the same order, `some` at least, and with tables a search takes no more steps than without.
+fn apart(kit: Kit, all: Vec<Finds>, some: u64) -> str {
+    let told: Vec<str> = [std.text.join(f.told(kit), "; ") for f in all]
+    for i in 0..all.len() {
+        if all[i].stop != "exhausted" || told[i] != told[0] { return "way $i: ${all[i].stop}, ${told[i]}\n   way 0: ${told[0]}" }
+        if i % 2 == 1 && all[i - 1].nodes > all[i].nodes { return "${all[i - 1].nodes} steps with tables, ${all[i].nodes} without" }
+    }
+    if all[0].all.len() < some { "only ${told[0]}" } else { "" }
+}
+
+test "a search finds the same loops without its tables, and with exact numbers" {
+    let kit = Kit.new()
+    let none = Layout.empty(kit.all)
+    for (box, wish, some) in [
+        ("curve 12", Wish { fewest: 4 }, 1u64), ("curve 6, switch 2, straight 1", Wish { fewest: 4, reversing: true }, 0), ("curve 4, straight 2, crossing 1", Wish { fewest: 2, reversing: true, slop: 3.0 }, 0)
+    ] { assert apart(kit, four_ways(kit, none, box, .None, wish), some) == "" }
+}
+
+test "a search closes a gap in the same ways without its tables, and with exact numbers" {
+    let kit = Kit.new()
+    // Track that hangs in the air at an odd place, with a bridge in the box.
+    let high = chain_from(kit.all, spot_of("317", "-90", "41", 4), "curve 0>1 *8")?
+    assert apart(kit, four_ways(kit, high, "curve 4, straight 1, ramp 1, span 1", .Some(ends_of(high, 1)), Wish {}), 1) == ""
+    // Half a circle that begins 5 mm beside the end of its straight: with a straight and the other half the ends are 5 mm apart.
+    let l = chain(kit.all, "straight 0>1")?
+    let first = l.put(CURVE, spot_of("131", "4", "0", 0))
+    let aside = grown(kit.all, l, port_of(first, 1), "curve 0>1 *5")?
+    for (slop, some) in [(4.9f64, 0u64), (5.0, 1), (10.0, 1)] {
+        let all = four_ways(kit, aside, "curve 6, straight 1", .Some(ends_of(aside, 1)), Wish { fewest: 1, slop })
+        assert apart(kit, all, some) == ""
+        assert all[0].all.len() == some && all[0].all.all { found => (found.gap - 5.0).abs() < 0.000001 }
+    }
+    // Through a switch that lies there, and into it.
+    let open = chain(kit.all, "switch 0>1, curve 0>1 *7")?
+    assert apart(kit, four_ways(kit, open, "curve 4, straight 1, switch 1", .Some(ends_of(open, 1)), Wish { fewest: 1, reversing: true }), 1) == ""
+}
+
+test "a search off the grid finds the same without its tables" {
+    let kit = kit_of("fine 64: arc 512 15")?
+    let l = chain_from(kit.all, spot_of("317", "-90", "41", 5), "fine 0>1 *16")?
+    let all = four_ways(kit, l, "fine 8, straight 1", .Some(ends_of(l, 1)), Wish {})
+    assert all[0].stop == "no such search" && all[1].stop == "no such search"
+    assert apart(kit, all[2..].to_vec(), 1) == ""
+}
+
+/// Numbers that look like chance and are always the same.
+struct Dice { state: u64 }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}
+
+test "with tables and without, a search finds the same in any small box and from any small base" {
+    // Pieces that turn by a quarter, so that a few of them close: without tables a search goes everywhere.
+    let kit = kit_of("bend 40: arc 64 90; bar 40: run 64; up 40: climb 128 160; fork 40: run 128 | arc 64 90; cross 40: run 128 | at 64 -64 90, run 128")?
+    let bases = ["", "", "fork 0>1", "cross 0>1, bend 0>1", "bend 0>1, fork 2>0", "bar 0>1, up 0>1", "fork 1>0, cross 2>3, bend 1>0"]
+    let d = Dice { state: 26 }
+    let closed: u64 = 0
+    let turned: u64 = 0
+    for _ in 0..80u64 {
+        let words = bases[d.below(bases.len())]
+        let base = if words.is_empty() { Layout.empty(kit.all) } else { chain(kit.all, words)? }
+        let ends = if words.is_empty() { Option<(End, End)>.None } else {
+            let last = legs_in(kit.all, words)
+            Option<(End, End)>.Some((port_of(base.len() - 1, last[last.len() - 1].2), port_of(0, last[0].1)))
+        }
+        let box: Vec<str> = ["bend ${2 + d.below(5)}"]
+        for id in ["bar", "up", "fork", "cross"] { if d.below(5) < 2 { box.push("$id 1") } }
+        let wish = Wish { fewest: 1, reversing: d.below(3) > 0, slop: if d.below(3) == 0 { 65.0 } else { 0.0 }, use_all: d.below(5) == 0 }
+        let most = Limits { nodes: 1000000, results: 1000, pieces: 7 }
+        let all = four_ways_within(kit, base, std.text.join(box, ", "), ends, wish, most)
+        assert apart(kit, all, 0) == ""
+        // What fits exactly is found once.
+        let keys: Set<str> = Set.new()
+        for f in all[0].all {
+            if f.reversing { turned += 1 } else { closed += 1 }
+            assert wish.slop > 0.0 || keys.insert(f.layout.added_key(kit.all, base))
+        }
+    }
+    assert closed > 100 && turned > 100
+}
+
+// ---- the tables themselves ----
+
+test "the tables allow every way that there is, exactly and with play, whatever they may cost" {
+    let kit = kit_of("fine 64: arc 317/3 15")?
+    let steps: Vec<Pose> = []
+    for kind in 0..kit.all.list.len() { for m in kit.about[kind].moves { steps.push(m.step.clone()) } }
+    let coarse: Vec<Pose> = [s.clone() for s in steps if s is .Grid(_)]
+    assert steps.len() > coarse.len()
+    let d = Dice { state: 2037 }
+    let five = [("3", "4"), ("5", "0"), ("-5", "0"), ("0", "5"), ("4", "-3")]
+    for nodes in [0i64, 100, 20000] {
+        for slop in [0.0f64, 5.0] {
+            // The same tables for all ways, as a search has them.
+            let near = spot_of("317", "-290", "77", 4)
+            let odd = spot_of("317", "-290", "77", 7)
+            let goal = grid_place(near).get()?
+            let on = Reach.new<Spot, Spot, Span>(on_grid(coarse), grid_zeros(), goal, slop, 100000, [])
+            let off = Reach.new<Place, Pose, WideSpan>(steps, all_zeros(), odd.exact(), slop, 100000, [])
+            let slack: Option<f64> = if slop > 0.0 { .Some(slop) } else { .None }
+            for length in 0..=14u64 {
+                for _ in 0..4u64 {
+                    let way = Pose.origin()
+                    let fine = Pose.origin()
+                    for _ in 0..length {
+                        way = way.then(coarse[d.below(coarse.len())])
+                        fine = fine.then(steps[d.below(steps.len())])
+                    }
+                    // From here `way` leads to the goal, or with play to a place 5 mm from it.
+                    let (x, y) = five[d.below(5)]
+                    let aside = if slop > 0.0 { spot_of(x, y, "0", 0) } else { Pose.origin() }
+                    let start = aside.then(near).then(way.inverse())
+                    let from = grid_place(start).get()?
+                    assert on.ask(from, length, slack, nodes) && on.ask(from, length + 3, slack, nodes)
+                    assert off.ask(aside.then(odd).then(fine.inverse()).exact(), length, slack, nodes)
+                }
+            }
+        }
+    }
+}
+
+test "the tables say no where nothing leads home, once they have been paid for" {
+    let straight = on_grid([Pose.of(place_in("128", "0", "0"))])
+    let r = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 0.0, 100000, [])
+    for n in 0..13u64 {
+        let far = Spot { a: -2560 * n.to_i64(), ..ORIGIN }
+        assert r.ask(far, n, .None, 100000) && (n == 0 || !r.ask(far, n - 1, .None, 100000))
+        assert !r.ask(Spot { z: 1, ..far }, n, .None, 100000) && !r.ask(Spot { h: 6, ..far }, n, .None, 100000)
+    }
+    // Nothing may be spent: the answer is maybe.
+    let poor = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 0.0, 0, [])
+    assert poor.ask(Spot { a: 1000000000, ..ORIGIN }, 1, .None, 0) && !poor.is_decided()
+    // Play counts as the crow flies: 5 mm from the end of the straight, 3 along and 4 across.
+    let play = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 5.0, 100000, [])
+    let beside = grid_place(Pose.of(place_in("-131", "-4", "0"))).get()?
+    assert play.ask(beside, 1, .Some(5.0), 100000) && !play.ask(beside, 1, .Some(4.9), 100000)
+    // Any amount of it, but never a height.
+    let any = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 1e308, 100000, [])
+    assert any.ask(Spot { a: 20, ..ORIGIN }, 0, .Some(1e308), 100000) && !any.ask(Spot { a: 20, z: 1, ..ORIGIN }, 0, .Some(1e308), 100000)
+}
+
+fn place_in(x: str, y: str, z: str) -> Place { Place { x: number(x), y: number(y), z: number(z), heading: 0 } }
+
+test "the tables keep their last 4096 answers and give the right ones after that" {
+    let straight = on_grid([Pose.of(place_in("128", "0", "0"))])
+    let r = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 0.0, 100000, [])
+    for round in 0..2u64 {
+        for n in 0..5000i64 { assert r.ask(Spot { a: -n, ..ORIGIN }, 2, .None, 100000) == (n % 2560 == 0) }
+        assert r.kept.len() == 4096 && r.places.len() == 4096
+    }
+}

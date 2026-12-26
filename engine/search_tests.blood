@@ -51,7 +51,7 @@ test "two road plates never lie side by side" {
 }
 
 test "a loop that does not close exactly tells its gap, and only if joints have play" {
-    let kit = kit_with("[{\"id\": \"stretched\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": 130}]}]}]")?
+    let kit = kit_of("stretched 64: run 130")?
     let box = "curve 12, straight 1, stretched 1"
     assert loops(kit, box, Wish { use_all: true }, 20).all.len() == 0
     let f = loops(kit, box, Wish { use_all: true, slop: 3.0 }, 20)
@@ -64,6 +64,11 @@ test "what no loop can hold stays in the box, also when all pieces must be used"
     for use_all in [false, true] {
         let f = loops(kit, "curve 12, buffer 2, offramp 1", Wish { fewest: 4, use_all }, 10)
         assert f.told(kit) == ["loop 0.0 0: curve 0>1 *12"] && f.stop == "exhausted"
+    }
+    // It costs no steps either.
+    for (box, rest, reversing) in [("curve 12, buffer 2, offramp 1", "curve 12", false), ("curve 12, switch 1, span 1", "curve 12, switch 1", true)] {
+        let wish = Wish { fewest: 4, reversing }
+        assert loops(kit, box, wish, 100).nodes == loops(kit, rest, wish, 100).nodes
     }
 }
 
@@ -97,7 +102,7 @@ test "a teardrop is found once, whichever way round its lobe is driven" {
 }
 
 test "a teardrop's junction may turn the rest of the circle" {
-    let kit = kit_with("[{\"id\": \"hook\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": {\"alg\": [0, 0, 64, 0]}, \"degrees\": -300}]}]}]")?
+    let kit = kit_of("hook 64: arc 0,0,64 -300")?
     let box = "straight 1, crossing 1, hook 1"
     let f = loops(kit, box, Wish { fewest: 2, reversing: true }, 10)
     assert f.all.len() == 2 && f.all.all { found => found.reversing } && f.stop == "exhausted"
@@ -165,7 +170,7 @@ test "bridges lie in loops only as their parts join" {
 
 test "a step aside that floats take for none still has its side" {
     // Two half turns of 0.0000000000000000088 mm.
-    let kit = kit_with("[{\"id\": \"hairpin\", \"width\": 8, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": {\"alg\": [\"-1.41421356237309504\", 1, 0, 0]}, \"degrees\": 180}]}]}]")?
+    let kit = kit_of("hairpin 8: arc -1.41421356237309504,1 180")?
     let f = loops(kit, "hairpin 2", Wish { fewest: 2 }, 10)
     assert f.all.len() == 1 && f.stop == "exhausted"
 }
@@ -240,6 +245,33 @@ test "junctions that lie in the gap close it with nothing new" {
     assert f.told(kit) == ["loop 0.0 6: @1 0>1, @2 0>1"] && f.stop == "exhausted" && f.all[0].layout.links().len() == 3
 }
 
+test "a junction that is a road plate leads onto track, but not onto another plate" {
+    let kit = kit_with("""
+        [{"id": "square", "width": 160, "end_overhang": 16, "paths": [{"segments": [{"type": "straight", "run": 128}]},
+                                                                      {"start": {"x": 64, "y": -64, "heading_deg": 90}, "segments": [{"type": "straight", "run": 128}]}]}]
+        """)?
+    for (last, closes) in [(STRAIGHT, 1u64), (LEVEL_CROSSING, 0)] {
+        let l = chain(kit.all, "straight 0>1")?
+        let _ = l.put(kit.all.find("square").get()?, spot_of("128", "0", "0", 0))
+        let far = l.put(last, spot_of("256", "0", "0", 0))
+        let f = ways(kit, l, (port_of(0, 1), port_of(far, 0)), "", Wish {}, MANY)
+        assert f.all.len() == closes && f.stop == "exhausted"
+    }
+}
+
+test "the ends of a junction that lies there count for what the box can join" {
+    // Over the ramp and an arch the track goes on through the junction, whose far end is another ramp's top.
+    let kit = kit_with("""
+        [{"id": "odd", "width": 64, "port_kinds": ["track", "ramp_top", "track", "track"],
+          "paths": [{"segments": [{"type": "straight", "run": 128}]}, {"start": {"x": 64, "y": -64, "heading_deg": 90}, "segments": [{"type": "straight", "run": 128}]}]}]
+        """)?
+    let l = chain(kit.all, "ramp 0>1")?
+    let _ = l.put(kit.all.find("odd").get()?, spot_of("512", "0", "384/5", 0))
+    let far = l.put(SPAN, spot_of("640", "0", "384/5", 0))
+    let f = ways(kit, l, (port_of(0, 1), port_of(far, 0)), "span 1", Wish { fewest: 1 }, MANY)
+    assert f.told(kit) == ["loop 0.0 4: span 0>1, @1 0>1"]
+}
+
 test "a walk of more than 800 pieces and passes is cut off, and the search says so" {
     let kit = Kit.new()
     let (l, ends) = loose_row(kit.all, "crossing 0>1 *800")?
@@ -267,18 +299,18 @@ test "no piece goes below the floor that the track stands on" {
 }
 
 test "a piece that dips lies only where its dip has room" {
-    for (dip, fits) in [("-40", false), ("-1/1000000000000", false), ("-1/7", false), ("40", true)] {
-        let kit = kit_with("[{\"id\": \"probe\", \"width\": 40, \"paths\": [{\"segments\": [{\"type\": \"ramp\", \"run\": 128, \"rise\": \"$dip\"}, {\"type\": \"ramp\", \"run\": 128, \"rise\": {\"alg\": [\"${if dip.starts_with("-") { dip[1..].clone() } else { "-$dip" }}\", 0, 0, 0]}}]}]}]")?
+    for (down, up, fits) in [("-40", "40", false), ("-1/1000000000000", "1/1000000000000", false), ("-1/7", "1/7", false), ("40", "-40", true)] {
+        let kit = kit_of("probe 40: climb 128 $down, climb 128 $up")?
         let l = Layout.empty(kit.all)
         let near = l.put(STRAIGHT, spot_of("-128", "0", "0", 0))
         let far = l.put(STRAIGHT, spot_of("256", "0", "0", 0))
         for ends in [(port_of(near, 1), port_of(far, 0)), (port_of(far, 0), port_of(near, 1))] {
             assert (ways(kit, l, ends, "probe 1", Wish { fewest: 1 }, MANY).all.len() > 0) == fits
             // Raised on bricks there is room for all of them.
-            let up = l.clone()
-            for (i, x) in [(near, "-128"), (far, "256")] { up.placed[i].at = spot_of(x, "0", "80", 0) }
-            let _ = up.put(STRAIGHT, spot_of("0", "1000", "0", 0))
-            assert ways(kit, up, ends, "probe 1", Wish { fewest: 1 }, MANY).all.len() > 0
+            let high = l.clone()
+            for (i, x) in [(near, "-128"), (far, "256")] { high.placed[i].at = spot_of(x, "0", "80", 0) }
+            let _ = high.put(STRAIGHT, spot_of("0", "1000", "0", 0))
+            assert ways(kit, high, ends, "probe 1", Wish { fewest: 1 }, MANY).all.len() > 0
         }
     }
 }
@@ -427,7 +459,7 @@ fn eight(kit: Kit, near: str, far: str) -> Layout fails { Refused } {
 }
 
 test "the last piece may touch the junction that it is laid from" {
-    let kit = kit_with("[${std.text.join(["{\"id\": \"near$n\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": {\"alg\": [0, 0, ${64 + 128 * n}, 0]}, \"degrees\": 150}]}]}, {\"id\": \"far$n\", \"width\": 64, \"paths\": [{\"segments\": [{\"type\": \"arc\", \"radius\": {\"alg\": [0, 0, ${64 + 128 * n}, 0]}, \"degrees\": -150}]}]}" for n in 0..3u64], ", ")}]")?
+    let kit = kit_of("near1 64: arc 0,0,192 150; near2 64: arc 0,0,320 150; far0 64: arc 0,0,64 -150; far1 64: arc 0,0,192 -150")?
     let cases: Vec<(str, str, Vec<u64>, str, (End, End), bool)> = [
         // The walk lays the crossing, goes round the far lobe and leaves the crossing by the arm that it had left open.
         ("straight 0>1, near1 0>1 *2, straight 0>1", "straight 0>1, far1 0>1 *2, straight 0>1", [8, 5, 4, 3, 2, 1, 0], "crossing 1, straight 4, far1 2", (port_of(0, 0), port_of(1, 1)), false)

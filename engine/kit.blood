@@ -4,16 +4,12 @@ namespace duplo
 /// A way to lay a piece: the open end after it as seen from the one before, and the side it leads to: 1 is left, -1 right, 0 straight on.
 pub struct Move { entry: u64, exit: u64, step: Pose, side: i64 }
 
-/// The first cloud of a piece's body, turned.
-pub struct Discs { points: Vec<Point>, hull: Hull }
-
 /// One kind of piece. Turns are in steps of 15 degrees.
 pub struct Traits {
     moves: Vec<Move> = []  // the different ways to lay it
     frames: Vec<Pose> = []  // where it lies with this port joined to an open end, as seen from that end
     ways: Vec<Way> = []
     entries: Vec<u64> = []  // the ports that make a difference when it is joined by one of them
-    discs: Vec<Discs> = []  // turned by twelve steps of 30 degrees, then by 24 of 15 with exact sines
     span: f64 = 0.0  // the largest distance between two of its ports
     turn: i64 = 0  // the most that one of its routes turns
     circle: i64 = 0  // the most that a closed walk can turn in it, in degrees
@@ -21,7 +17,7 @@ pub struct Traits {
     passes: i64 = 0  // how often a walk can drive through it again,
     returns: i64 = 0  // and how often after one of the moves
     spare: i64 = 0  // the ports that are left open when a walk has laid it
-    lines: Vec<Vec<Point>> = []  // the middle of its routes, every 4 mm
+    lines: Vec<Vec<Point>> = []  // only for the box: the middle of its routes, every 4 mm
     drawn: Vec<Vec<Point>> = []  // and every 10 mm
 }
 
@@ -30,15 +26,21 @@ pub struct Kit {
     about: Vec<Traits>  // per piece
     shapes: Shapes
     prints: Footprints
+    turns: Vec<(f64, f64)>  // cosine and sine for the headings of a search: twelve steps of 30 degrees, then 24 of 15 from exact numbers
     order: Vec<u64>  // the pieces by the letters of their names,
     letter: Vec<u64>  // and the place of each in that order
 }
 
-/// For the pieces of the box.
+/// For the pieces of the box, with what the editor needs to draw them and to keep them inside a room.
 pub fn Kit.new() -> Kit {
     let all = Pieces.new()
     let used: Vec<u64> = [i for i in 0..all.list.len()]
-    Kit.of(all, used)
+    let kit = Kit.of(all, used)
+    for kind in used {
+        kit.about[kind].lines = kit.all.list[kind].centrelines(4.0)
+        kit.about[kind].drawn = kit.all.list[kind].centrelines(10.0)
+    }
+    kit
 }
 
 /// For any catalogue. It serves only for layouts and searches with the pieces in `used`.
@@ -48,11 +50,13 @@ pub fn Kit.of(move all: Pieces, used: Vec<u64>) -> Kit {
     order.sort_by { a, b => all.list[a].id.cmp(all.list[b].id) }
     let letter: Vec<u64> = Vec.filled(n, 0)
     for i in 0..n { letter[order[i]] = i }
+    let about: Vec<Traits> = Vec.filled(n, Traits {})
+    for kind in used { about[kind] = all.list[kind].traits() }
+    let turns: Vec<(f64, f64)> = [direction(2 * h) for h in 0..12i64]
+    for h in 0..HEADINGS { turns.push((cosine(h).to_f64(), sine(h).to_f64())) }
     let shapes = Shapes.new(all, used)
     let prints = Footprints.new(all, used)
-    let about: Vec<Traits> = []
-    for kind in 0..n { about.push(if used.contains(kind) { all.list[kind].traits(shapes.body[kind]) } else { Traits {} }) }
-    Kit { all, about, shapes, prints, order, letter }
+    Kit { all, about, shapes, prints, turns, order, letter }
 }
 
 /// The ports in `open`, one bit for each, that a route joins to another one of them.
@@ -72,8 +76,8 @@ fn Piece.others(p: Piece, one: u64, two: u64) -> u64 {
     out
 }
 
-fn Piece.traits(p: Piece, body: Vec<Cloud>) -> Traits {
-    let t = Traits { ways: p.ways(), entries: p.entries(), lines: p.centrelines(4.0), drawn: p.centrelines(10.0) }
+fn Piece.traits(p: Piece) -> Traits {
+    let t = Traits { ways: p.ways(), entries: p.entries() }
     let ports = p.ports.len()
     let climbs = false
     for entry in 0..ports {
@@ -103,13 +107,6 @@ fn Piece.traits(p: Piece, body: Vec<Cloud>) -> Traits {
         t.spare = std.num.max(0i64, t.spare)
     }
     t.rank = if ports > 2 || climbs { 2 } else if p.overhang > 0.0 { 1 } else { 0 }
-    for h in 0..36i64 {
-        let (cos, sin) = if h < 12 { direction(2 * h) } else { (cosine(h - 12).to_f64(), sine(h - 12).to_f64()) }
-        let points: Vec<Point> = []
-        for q in body[0].points { points.push(Point { x: cos * q.x - sin * q.y, y: sin * q.x + cos * q.y, z: q.z }) }
-        let hull = Hull.of(points)
-        t.discs.push(Discs { points, hull })
-    }
     t
 }
 

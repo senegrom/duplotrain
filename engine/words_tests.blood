@@ -62,6 +62,41 @@ fn kit_with(file: str) -> Kit fails { Refused } {
     Kit.of(move all, every)
 }
 
+/// Pieces of one's own in words, beside those of the box: `hill 40: climb 128 -1/7, arc 64 90; cross 40: run 128 | at 64 -64 90, run 128` are two that are 40 mm
+/// wide. The second path of `cross` begins 64 mm ahead and 64 to the right, a quarter turned to the left; a fourth number would raise it. Lengths are as in `number`.
+fn kit_of(words: str) -> Kit fails { Refused } {
+    let pieces: Vec<str> = []
+    for piece in words.split("; ") {
+        let head = piece.split(": ")
+        let name = head[0].split(" ")
+        let paths: Vec<str> = []
+        for path in head[1].split(" | ") {
+            let start = ""
+            let segments: Vec<str> = []
+            for part in path.split(", ") {
+                let w = part.split(" ")
+                match w[0] {
+                    "at" => start = "\"start\":{\"x\":${w[1]},\"y\":${w[2]},\"heading_deg\":${w[3]},\"z\":${if w.len() > 4 { w[4].clone() } else { "0" }}},"
+                    "run" => segments.push("{\"type\":\"straight\",\"run\":${in_a_catalogue(w[1])}}")
+                    "arc" => segments.push("{\"type\":\"arc\",\"radius\":${in_a_catalogue(w[1])},\"degrees\":${w[2]}}")
+                    _ => segments.push("{\"type\":\"ramp\",\"run\":${in_a_catalogue(w[1])},\"rise\":${in_a_catalogue(w[2])}}")
+                }
+            }
+            paths.push("{$start\"segments\":[${std.text.join(segments, ",")}]}")
+        }
+        pieces.push("{\"id\":\"${name[0]}\",\"width\":${name[1]},\"paths\":[${std.text.join(paths, ",")}]}")
+    }
+    kit_with("[${std.text.join(pieces, ",")}]")?
+}
+
+/// A length as a catalogue has it: one fraction, or four for 1, √2, √3 and √6.
+fn in_a_catalogue(length: str) -> str {
+    let parts = length.split(",")
+    if parts.len() == 1 { return "\"$length\"" }
+    while parts.len() < 4 { parts.push("0") }
+    "{\"alg\":[${std.text.join(["\"$p\"" for p in parts], ",")}]}"
+}
+
 // ---- searches ----
 
 /// What a search has found, in this order, why it ended, and to how many places it went.

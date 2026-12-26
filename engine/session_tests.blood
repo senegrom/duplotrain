@@ -178,8 +178,7 @@ test "nobody lays more than there is, unless the box is without limits" {
     assert p.pieces() == 5 && p.session.layout().stones.len() == 2
     p.ask("unlimited", "\"on\":false")
     p.ask("check", "")
-    let .List(missing) = p.told("missing") else { return }
-    assert missing.len() == 2 && missing[0].get("missing") is .Some(n) && n.whole() == .Some(3)
+    assert p.told("missing") is .List(missing) && missing.len() == 2 && missing[0].get("missing") is .Some(n) && n.whole() == .Some(3)
 }
 
 test "a count is a whole number from 0 to 10000, or the digits that were typed" {

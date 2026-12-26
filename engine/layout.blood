@@ -215,12 +215,8 @@ pub fn Layout.floor(l: Layout, all: Pieces) -> Alg {
 pub struct Footprints { list: Vec<Vec<Rect>> }
 
 pub fn Footprints.new(all: Pieces, used: Vec<u64>) -> Footprints {
-    let list: Vec<Vec<Rect>> = []
-    for kind in 0..all.list.len() {
-        let row: Vec<Rect> = []
-        if used.contains(kind) { for h in 0..HEADINGS { row.push(all.list[kind].footprint(h)) } }
-        list.push(row)
-    }
+    let list: Vec<Vec<Rect>> = Vec.filled(all.list.len(), [])
+    for kind in used { list[kind] = all.list[kind].footprints() }
     Footprints { list }
 }
 

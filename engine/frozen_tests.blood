@@ -280,10 +280,10 @@ fn fact(all: Pieces, kind: u64, key: str) -> str {
             o.close(']')
         }
         "distinct_entries" => o.indices(p.entries())
-        "max_span" => o.float(p.traits(p.body()).span)
-        "turn_capacity" => o.whole(p.traits(p.body()).turn)
-        "spare_passes" => o.whole(p.traits(p.body()).passes)
-        "circle_turn" => o.whole(p.traits(p.body()).circle)
+        "max_span" => o.float(p.traits().span)
+        "turn_capacity" => o.whole(p.traits().turn)
+        "spare_passes" => o.whole(p.traits().passes)
+        "circle_turn" => o.whole(p.traits().circle)
         "on_grid" => {
             let on = p.ports.all { q => q.at is .Grid(_) }
             for entry in 0..ports {
@@ -306,7 +306,7 @@ fn fact(all: Pieces, kind: u64, key: str) -> str {
         "swept" => o.clouds(p.swept())
         "footprints" => {
             o.open('[')
-            for h in 0..HEADINGS { o.rect(p.footprint(h)) }
+            for r in p.footprints() { o.rect(r) }
             o.close(']')
         }
         "centrelines" => {

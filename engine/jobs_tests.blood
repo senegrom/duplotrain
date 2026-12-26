@@ -74,11 +74,10 @@ test "a whole bridge needs two ramps, two arches, room for four pieces, and both
     let ends = ends_of(flat, 1)
     for (box, there) in [("ramp 2, span 2", true), ("ramp 1, span 2", false), ("ramp 2, span 1", false)] { assert (pair_of(kit, flat, box, ends, 26).cursors.any { c => c.stage == "standard bridge" }) == there }
     // It counts for four pieces of what may be laid.
-    for c in pair_of(kit, flat, "curve 16, straight 4, ramp 2, span 2", ends, 24).cursors {
-        if c.stage == "standard bridge" { assert c.limits.pieces == 21 && !c.blocked && c.box == [(CURVE, 16), (STRAIGHT, 4), (BRIDGE, 1)] }
-    }
-    let shallow = pair_of(kit, flat, "ramp 2, span 2", ends, 3)
-    for c in shallow.cursors { if c.stage == "standard bridge" { assert c.blocked } }
+    let p = pair_of(kit, flat, "curve 16, straight 4, ramp 2, span 2", ends, 24)
+    assert [(c.limits.pieces, c.blocked) for c in p.cursors if c.stage == "standard bridge"] == [(21, false), (21, false)]
+    assert p.cursors.all { c => c.stage != "standard bridge" || c.box == [(CURVE, 16), (STRAIGHT, 4), (BRIDGE, 1)] }
+    assert [c.blocked for c in pair_of(kit, flat, "ramp 2, span 2", ends, 3).cursors if c.stage == "standard bridge"] == [true, true]
     let up = chain(kit.all, "ramp 0>1")?
     assert !(pair_of(kit, up, "ramp 2, span 2", ends_of(up, 1), 26).cursors.any { c => c.stage == "standard bridge" })
     // The floor is where the lowest track lies.

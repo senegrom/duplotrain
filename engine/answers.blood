@@ -490,7 +490,7 @@ fn Out.state_fields(mut o: Out, s: Session) {
     o.key("undo_label")
     if last > 0 { o.text(s.edits[last].label) } else { o.null() }
     o.key("redo_label")
-    if s.future.len() > 0 { o.text(s.future[s.future.len() - 1].1.label) } else { o.null() }
+    if s.undone.len() > 0 { o.text(s.undone[s.undone.len() - 1].label) } else { o.null() }
     o.key("revision")
     o.whole(s.revision)
     o.key("instance")

@@ -26,7 +26,7 @@ pub trait Nav {
     /// The heading in steps of 15 degrees.
     fn course(p: Self) -> i64
     fn shift(p: Self) -> Point
-    /// Which of the 36 turned sets of discs of a piece belongs to its heading: see `Kit.discs`.
+    /// Which of the 36 pairs of cosine and sine belongs to its heading: see `Kit.turns`.
     fn facing(p: Self) -> u64
     fn pose(p: Self) -> Pose from {}
     /// The place with its uncertainty, in 1e-9 mm.
@@ -283,7 +283,7 @@ fn Alg.enclosed(x: Alg) -> (rational.Rational, rational.Rational) {
 
 /// The same bounds as `Span` for exact numbers: without play the twelve fractions that a place consists of and four sums of
 /// them, with play eight distances and the four fractions of the height.
-@derive(Eq)
+@derive(Eq, Hash)
 pub struct WideSpan { low: Vec<rational.Rational>, high: Vec<rational.Rational> }
 
 /// The directions in which distances are bounded.
