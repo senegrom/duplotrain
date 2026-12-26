@@ -98,6 +98,22 @@ test "a refused body is waited for no longer than it takes to come, and only wha
     }
 }
 
+test "what cannot be read is refused at once, whatever body the request before it had" {
+    provide { Quiet } {
+        let h = Host.open(0)?
+        defer Host.close(move h)
+        let c = dial(h)?
+        defer std.sys.Net.close_quiet(move c)
+        say(c, "${post(h, "/api/state", KEEP, 2)}{}")?
+        h.turn(0)?
+        h.turn(0)?
+        assert told(heard(c)) == "200"
+        say(c, "nonsense\r\n\r\n")?
+        h.turn(0)?
+        assert told(heard(c)) == "400|"
+    }
+}
+
 test "of a refused body no more than 64 KB is taken in" {
     provide { Quiet } {
         let h = Host.open(0)?

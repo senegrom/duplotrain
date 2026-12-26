@@ -27,13 +27,12 @@ pub fn Catalogue.new() -> Catalogue {
     c
 }
 
+/// A file holds the list itself, or an object with the list in it.
+fn Json.list_of_pieces(j: Json) -> Option<view Json> { if j is .Table(_) { j.get("pieces") } else { .Some(j) } }
+
 /// Takes in what a file holds. `path` is its name in messages.
 pub fn Catalogue.add(mut c: Catalogue, path: str, data: Json) fails { Refused } {
-    let pieces = data.clone()
-    if data is .Table(_) {
-        let .Some(inside) = data.get("pieces") else { fail Refused { text: "catalogue $path has no 'pieces' key" } }
-        pieces = inside.to_owned()
-    }
+    let .Some(pieces) = data.list_of_pieces() else { fail Refused { text: "catalogue $path has no 'pieces' key" } }
     let .List(specs) = pieces else { fail Refused { text: "catalogue $path must hold a list of pieces" } }
     let seen: Set<str> = Set.new()
     for spec in specs {

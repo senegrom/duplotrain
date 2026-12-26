@@ -106,16 +106,17 @@ test("a client that resets a kept connection ends it, and nobody hears of it", a
 
 test("head and body leave together and wait for no confirmation", async () => {
   // Apart, the body would wait on a kept connection until the client has confirmed the head: 40 ms and more for each request.
-  const line = await open(port), begun = performance.now();
+  const line = await open(port), took = [];
   for (let i = 1; i <= 100; i++) {
-    const first = happens(line.socket, "data"), old = line.answer.length;
+    const first = happens(line.socket, "data"), old = line.answer.length, begun = performance.now();
     line.send(post("/api/state"));
     const [piece] = await first;
     await line.answers(i);
+    took.push(performance.now() - begun);
     assert.equal(line.answer.length - old, piece.length);
   }
   line.socket.destroy();
-  assert.ok(performance.now() - begun < 3000);
+  assert.ok(took.sort((a, b) => a - b)[50] < 30);  // some may take longer on a busy computer
 });
 
 // ---- bodies that come late, slowly or never ----

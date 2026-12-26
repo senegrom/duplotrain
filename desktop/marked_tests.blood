@@ -18,6 +18,9 @@ test "wide characters take two cells, marks and joined characters none" {
 
 test "a tab goes on to the next multiple of eight cells, also behind characters that take no room" {
     assert shown_in(plain("a\tb\t12345678\tc\n\t\td"), 60, false) == "a       b       12345678        c\n                d\n"
+    let m = Marked.of("a ", DIM)
+    m.add("\tb", DIM)
+    assert shown_in(m, 60, true) == "\u{1b}[2ma \u{1b}[0m\u{1b}[2m      \u{1b}[0m\u{1b}[2mb\u{1b}[0m\n"  // every part for itself
     // A joiner takes the blank with it.
     assert shown_in(plain("\u{200d}\u{200d}\tx"), 60, false) == "\u{200d}\u{200d} x\n"
 }

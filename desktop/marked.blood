@@ -95,12 +95,14 @@ fn Marked.without_tabs(m: Marked) -> Marked {
         let piece = m.part(from, if tab { i + 1 } else { i })
         from = i + 1
         if tab {
-            let look = piece.paint[piece.paint.len() - 1].look
-            piece.keep(piece.chars.len() - 1)
-            piece.chars.push(' ')
+            let last = piece.chars.len() - 1
+            piece.chars[last] = ' '
             let fill = (8 - (at + cells(piece.chars)) % 8) % 8
-            for _ in 0..fill { piece.chars.push(' ') }
-            while piece.paint.len() < piece.chars.len() { piece.paint.push(Paint { look }) }
+            let look = piece.paint[last].look
+            for _ in 0..fill {
+                piece.chars.push(' ')
+                piece.paint.push(Paint { look })
+            }
         }
         at += cells(piece.chars)
         out.append(piece)

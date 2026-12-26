@@ -8,6 +8,9 @@ test "between two points off a letter's curve lies one on it" {
     let first = o[0].parts[0]
     let by = first.by.get()?
     assert by.x == 479.0 && by.y == 991.0 && first.to.x == 393.0 && first.to.y == 875.5
+    // On pixels a curve is followed closely: under this one lie two thirds of 20 x 10.
+    let bow = Contour { start: Dot { x: 10.0, y: 10.0 }, parts: [Pull { by: .Some(Dot { x: 20.0, y: 30.0 }), to: Dot { x: 30.0, y: 10.0 } }] }
+    assert (ink([flattened(bow)]) - 400.0 / 3.0).abs() < 3.0
     // Every curve ends where it began.
     for contour in o { assert distance_between(contour.start, contour.parts[contour.parts.len() - 1].to) == 0.0 }
 }
@@ -27,7 +30,7 @@ test "a character that is not there is a box" {
     let box = text_contours("\u{4e2d}", Dot { x: 0.0, y: 0.0 }, 2048.0, 1.0)
     assert box.len() == 2 && box[0].parts.len() == 4 && box[1].parts.len() == 4 && text_width("\u{4e2d}", 2048.0) == 1229.0
     // All that a title says by itself is there, and what the languages of Western Europe need.
-    for c in "0123456789 +-.,#()|_ abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ äöüßÄÖÜéèêçñåøæœŒ°×–„“’€".chars() { assert letter(c) > 0 }
+    for c in "0123456789 +-.,#()|_ abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ äöüßÄÖÜéèêçñåøæœŒ°×–„“’€™".chars() { assert letter(c) > 0 }
 }
 
 test "small text is sharp: capital and small letters begin and end with a row of pixels" {
