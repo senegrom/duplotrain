@@ -27,9 +27,9 @@ jobs:
           - {system: windows-x86_64, os: windows-latest, target: windows-x64}
           # With a C library of its own, so that it runs on every Linux.
           - {system: linux-x86_64, os: ubuntu-26.04, target: x86_64-unknown-linux-musl}
-          - {system: macos-arm64, os: macos-15, target: macos-arm64}
+          - {system: macos-arm64, os: macos-26, target: macos-arm64}
           # Blood does not run on Intel Macs, but builds programs for them.
-          - {system: macos-x86_64, os: macos-15, target: macos-x64}
+          - {system: macos-x86_64, os: macos-26, target: macos-x64}
     defaults:
       run:
         shell: bash
@@ -40,6 +40,17 @@ jobs:
       - uses: ./.github/actions/setup-blood
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy musl-dev
+      - name: Lead three calls of Blood's library to their present versions
+        # Intel Macs have every call for facts about files twice. By their plain names they give a record of old
+        # times, and whether a folder is taken for one is a matter of luck.
+        if: matrix.system == 'macos-x86_64'
+        run: |
+          for call in lstat fstat fstatat; do
+            printf '.globl _%s\n_%s: jmp _%s$INODE64\n' $call $call $call
+          done | clang -arch x86_64 -x assembler -c - -o "$RUNNER_TEMP/calls.o"
+          ar -rcs "$RUNNER_TEMP/libcalls.a" "$RUNNER_TEMP/calls.o"
+          sed -i '' 's/windows: Link/macos: Link { libs: ["calls"] }, windows: Link/' desktop/package.blood
+          echo "LIBRARY_PATH=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build and pack, with the licences of all that is compiled in
         run: |
           folder=duplotrain-$SYSTEM program=duplotrain
@@ -49,6 +60,9 @@ jobs:
           mkdir "$folder"
           # Without --lto full Apple's linker does not take the program for Intel Macs.
           blood build duplotrain.main --release --lto full --target "$TARGET" -o "$folder/$program"
+          if [ "$SYSTEM" = macos-x86_64 ] && nm -u "$folder/$program" | grep -Ew '_([fl]?stat|fstatat|f?statfs|getfsstat|[a-z]*dir(_r|at)?)$' | grep -v 'mkdir\|rmdir\|addchdir'; then
+            echo "::error::the program asks for a record of old times"; exit 1
+          fi
           cp LICENSE engine/LICENSE-* desktop/LICENSE-* "$folder"
           # What Blood's library has from others stands in the compiler's archive.
           notices=$(find "$RUNNER_TEMP/blood" -maxdepth 2 -name THIRD-PARTY-NOTICES.md)
@@ -77,7 +91,7 @@ jobs:
         include:
           - {system: windows-x86_64, os: windows-2022, program: duplotrain.exe}
           - {system: linux-x86_64, os: ubuntu-22.04, program: duplotrain}
-          - {system: macos-arm64, os: macos-14, program: duplotrain}
+          - {system: macos-arm64, os: macos-15, program: duplotrain}
           - {system: macos-x86_64, os: macos-15-intel, program: duplotrain}
     defaults:
       run:

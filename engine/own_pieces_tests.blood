@@ -10,6 +10,16 @@ fn read_own(text: str) -> Pieces fails { Refused } {
 /// A piece of one route, which is a straight line. `run` is its length as JSON.
 fn a_line(id: str, run: str) -> str { "{\"id\": \"$id\", \"paths\": [{\"segments\": [{\"type\": \"straight\", \"run\": $run}]}]}" }
 
+test "only a piece that can stand in a layout is found by its name" {
+    let all = Pieces.new()
+    assert all.find("span") is .Some(SPAN) && all.list[BRIDGE].id == "_completion_bridge" && all.find("_completion_bridge").is_none()
+}
+
+test "a file holds a list of pieces, or an object with that list" {
+    let list = "[${a_line("one", "8")}, ${a_line("two", "16")}]"
+    assert read_own(list)?.list.len() == REAL_PIECES + 2 && read_own("{\"pieces\": $list}")?.list.len() == REAL_PIECES + 2
+}
+
 test "a number may have any exponent, also the smallest whole number there is" {
     for power in ["-9223372036854775808", "-9223372036854775809", "9223372036854775807", "65", "-65"] {
         let said = try {
@@ -64,11 +74,19 @@ test "a level ramp is a straight, and the same route twice is not the same as on
         [{"id": "level", "paths": [{"segments": [{"type": "straight", "run": 64}, {"type": "ramp", "run": 64, "rise": 0}]}]},
          {"id": "doubled", "paths": [
             {"segments": [{"type": "straight", "run": 64}]}, {"segments": [{"type": "straight", "run": 64}]}, {"start": {"y": 100}, "segments": [{"type": "straight", "run": 64}]}
+         ]},
+         {"id": "circles", "paths": [
+            {"segments": [{"type": "straight", "run": 64}, {"type": "arc", "radius": 100, "degrees": 180}, {"type": "arc", "radius": 100, "degrees": 180}]},
+            {"segments": [{"type": "straight", "run": 64}]},
+            {"start": {"x": 64, "y": -300, "heading_deg": 180}, "segments": [{"type": "straight", "run": 64}]},
+            {"start": {"x": 64, "y": -300, "heading_deg": 180}, "segments": [{"type": "straight", "run": 64}, {"type": "arc", "radius": 100, "degrees": 180}, {"type": "arc", "radius": 100, "degrees": 180}]}
          ]}]
         """)?
     assert all.list[REAL_PIECES].entries() == [0]
     // Turned round it has its routes at the same places, but two where there was one.
     assert all.list[REAL_PIECES + 1].entries() == [0, 1, 2, 3]
+    // Turned round it is the same, but only if a straight is not taken for one with a full circle behind it.
+    assert all.list[REAL_PIECES + 2].entries() == [0, 1]
 }
 
 test "a box with many long pieces needs little memory for each" {
@@ -95,4 +113,20 @@ test "a teardrop has one description, also if its first piece has two ways to th
     let one = signature(kit, [REAL_PIECES, CURVE], 0, from_0, .Some(End { piece: 0, port: 3 }), true, true)
     let other = signature(kit, [REAL_PIECES, CURVE], 0, from_2, .Some(End { piece: 0, port: 1 }), true, true)
     assert kit.about[REAL_PIECES].way(4, 1).same == (2, 3) && one == other
+}
+
+/// Whether a straight of a metre (`kind` 1 of the test's own) or two (`kind` 0) at the origin and one of two metres overlap, which begins here and has this heading.
+fn long_ones_overlap(all: Pieces, kind: u64, x: i64, y: i64, heading: i64) -> bool {
+    let l = Layout.empty(all)
+    let _ = l.put(REAL_PIECES + kind, Pose.origin())
+    let _ = l.put(REAL_PIECES, Pose.of(Place { x: Alg.whole(x), y: Alg.whole(y), z: Alg.whole(0), heading }))
+    l.overlaps(all, Shapes.new(all, [REAL_PIECES, REAL_PIECES + 1]), 0)
+}
+
+test "two long pieces overlap where they cross, however far along that is" {
+    let all = read_own("[${a_line("long", "2000")}, ${a_line("half", "1000")}]")?
+    for x in [0i64, 505, 511, 519, 990, 1500, 1990] { assert long_ones_overlap(all, 0, x, -1000, 6) && long_ones_overlap(all, 0, x, 1000, 18) && long_ones_overlap(all, 1, x, -1000, 6) == (x < 1000) }
+    for x in [-60i64, 2060] { assert !long_ones_overlap(all, 0, x, -1000, 6) && !long_ones_overlap(all, 0, x, 1000, 18) }
+    // Side by side their edges may touch.
+    for (x, heading) in [(0i64, 0i64), (1900, 12)] { assert long_ones_overlap(all, 0, x, 37, heading) && !long_ones_overlap(all, 0, x, 39, heading) }
 }

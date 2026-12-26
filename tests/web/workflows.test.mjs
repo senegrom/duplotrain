@@ -122,7 +122,8 @@ test("a program is made for every system, and asked from outside on a machine th
   assert(attempt.includes('node --test "tests/desktop/*.test.mjs"') && attempt.includes("needs: build\n"));
   // Nothing of the computer it runs on: no DLL that Windows may lack, no C library of a new Linux, no newest macOS.
   assert(make.includes("target: x86_64-unknown-linux-musl}") && make.includes("MACOSX_DEPLOYMENT_TARGET: '13.0'") && attempt.includes("vcruntime140.dll (exit 1)"));
-  assert(readText(path.join(ROOT, "desktop/package.blood")).includes('windows: Link { libs: ["libvcruntime"] }'));
+  const manifest = readText(path.join(ROOT, "desktop/package.blood"));
+  assert(manifest.includes('windows: Link { libs: ["libvcruntime"] }') && !manifest.includes("macos:"));  // which the workflow adds for Intel Macs
 });
 
 test("whoever takes a program gets the licences of all that is compiled into it", () => {
