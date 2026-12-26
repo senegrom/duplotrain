@@ -97,7 +97,7 @@ jobs:
         include:
           - {system: linux-x86_64, os: ubuntu-26.04, program: duplotrain, tests: true}
           - {system: windows-x86_64, os: windows-latest, program: duplotrain.exe, tests: true}
-          - {system: macos-arm64, os: macos-latest, program: duplotrain, tests: false}
+          - {system: macos-arm64, os: macos-latest, program: duplotrain, tests: true}
     defaults:
       run:
         shell: bash
