@@ -1,44 +1,32 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
-build/
-dist/
-.venv/
-venv/
+# What the compiler keeps, and the program
+.blood/
+*.exe
+/duplotrain
 
-# Tooling caches
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
+# The site: CI builds and publishes its own copy
+webapp/dist/
 
-# Editors / OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
+# Playwright, from package-lock.json, and what its test runs leave
+node_modules/
+test-results/
 
-# Generated layout output
+# What a test leaves when an answer differs from the recorded one
+tests/data/*.new
+
+# Layouts and pictures that the program writes
 out/
 *.svg
 *.png
 !docs/**/*.svg
 !docs/**/*.png
-!src/duplotrain/static/*.svg
-!src/duplotrain/static/*.png
-!src/duplotrain/static/icons/*.png
+!page/**/*.svg
+!page/**/*.png
 
-# Web app build artifacts (CI builds and deploys its own copy to Pages)
-webapp/dist/
-webapp/vendor/
-# Playwright, from package-lock.json, and what its test runs leave
-node_modules/
-test-results/
-# scratch output of the Lean axiom audit step
+# Scratch output of the Lean axiom audit step
 theory/lean/audit.log
-.blood/
-*.exe
-/duplotrain
+
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

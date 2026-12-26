@@ -3,7 +3,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readText } from "./common.mjs";
 import PAGE from "./page-folder.cjs";
+import { EDITOR_SCRIPTS } from "./site.mjs";
 
 const TARGET = new URL("../desktop/page.blood", import.meta.url);
 const TYPES = {
@@ -12,8 +14,7 @@ const TYPES = {
 };
 // The program hands out these files and no others.
 export const FILES = [
-  "editor.html", "editor.js", "editor-geometry.js", "editor-projects.js", "editor-train.js", "editor-search.js",
-  "editor-offline.js", "editor.css", "manifest.webmanifest", "favicon.ico", "apple-touch-icon.png",
+  "editor.html", ...EDITOR_SCRIPTS, "editor.css", "manifest.webmanifest", "favicon.ico", "apple-touch-icon.png",
   "icons/duplotrain-favicon-v1.ico",
   ...["tab-16", "tab-32", "apple-152", "apple-167", "apple-180", "app-192", "app-512", "maskable-512"]
     .map(name => `icons/duplotrain-${name}-v1.png`),
@@ -22,8 +23,8 @@ export const typeOf = name => TYPES[name.split(".").pop()];
 
 /** A file as it is handed out: line ends do not depend on how the repository was checked out. */
 export function content(name) {
-  const bytes = readFileSync(join(PAGE, name));
-  return /text|json/.test(typeOf(name)) ? Buffer.from(bytes.toString("utf8").replaceAll("\r\n", "\n")) : bytes;
+  const file = join(PAGE, name);
+  return /text|json/.test(typeOf(name)) ? Buffer.from(readText(file)) : readFileSync(file);
 }
 
 export function source() {

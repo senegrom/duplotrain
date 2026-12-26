@@ -15,46 +15,46 @@ send this non-simple media type. Local programmatic clients can use JSON
 without browser-only headers. These protections do not authenticate other
 processes already running on the local machine.
 
-Ambiguous/chunked framing, oversized or truncated bodies, malformed JSON and
-JSON nested more than 64 levels deep are rejected before dispatch; the browser
-engine applies the same depth limit before parsing, since its WebAssembly stack
-overflows long before Python's recursion limit would.
-Every response, the server's own error pages included, prohibits framing and
-MIME sniffing. A rejected request must leave the entire session unchanged;
-`tests/test_http_security.py` verifies this using real local sockets.
+Ambiguous/chunked framing, oversized or truncated bodies, malformed JSON and JSON
+nested more than 64 levels deep are rejected before anything is done. The engine
+looks at the depth before it parses, on this computer and in the browser alike: a
+reader that calls itself for every level would run out of stack, first of all the
+small one of a WebAssembly module. Every response, the refusal of a request that
+cannot be read included, prohibits framing and MIME sniffing. A rejected request must
+leave the entire session unchanged; `tests/desktop/security.test.mjs` verifies this
+using real local sockets.
 
-Request bodies have an absolute 10-second read deadline that a client trickling
-bytes cannot extend. A rejected body is drained for at most 0.25 s and 64 KiB;
-the connection then closes gracefully, flushing its response, sending FIN and
-discarding input for at most 0.5 s and 64 KiB, so a client reads the refusal even
-after chunked, malformed or late input (`finish()` in `duplotrain/gui.py` gives the
-reasons). A response that cannot be written ends the connection: nothing follows a
-partly written answer. Regressions send each such body late and still read the
-status, and check that the waits are bounded.
+Request bodies have an absolute 10-second read deadline that a client trickling bytes
+cannot extend. A rejected body is drained for at most 0.25 s and 64 KiB; the
+connection then closes gracefully, flushing its response, sending FIN and discarding
+input for at most 0.5 s and 64 KiB, so a client reads the refusal even after chunked,
+malformed or late input (`Caller.part` in `desktop/host.blood` gives the reasons). A
+response that cannot be written ends the connection: nothing follows a partly written
+answer. Regressions send each such body late and still read the status, and check
+that the waits are bounded.
 
-Every response closes its connection in that way and says so, a page or a file
-served and a refusal alike, with one exception: an editor request the session
-answered, with its result or with the state for a stale revision, leaves the
-connection open for the next one, for an HTTP/1.1 client that asks for it
-(`keep-alive` among its `Connection` options, as browsers send, and no `close`),
-and for at most ten idle seconds. A client that does not ask, a script holding on
-to its connection, is answered and closed as before: kept unasked, its connection
-would end under it after those idle seconds. Its body was read whole,
-so nothing unread is left on the connection, and the next request is checked like
-any first one. A search asks some forty times a second: on a connection each,
-every request left a closed one waiting out its minutes in the system's tables,
-thousands at a time; on one connection none is left. A response leaves in one
-write, head and body together, on a connection that sends small segments at once
-(`TCP_NODELAY`): a body written after its head would wait for the client to
-acknowledge the head, which a client waiting for the body puts off. A client that
-resets a connection, as a closing browser resets those it kept, ends it without
-a report, and a request older than HTTP/1.0, which names no host, is refused for
-that like any other.
+Every response closes its connection in that way and says so, a page or a file served
+and a refusal alike, with one exception: an editor request the session answered, with
+its result or with the state for a stale revision, leaves the connection open for the
+next one, for an HTTP/1.1 client that asks for it (`keep-alive` among its
+`Connection` options, as browsers send, and no `close`), and for at most ten idle
+seconds. A client that does not ask, a script holding on to its connection, is
+answered and closed as before: kept unasked, its connection would end under it after
+those idle seconds. Its body was read whole, so nothing unread is left on the
+connection, and the next request is checked like any first one. A search asks many
+times a second: on a connection each, every request left a closed one waiting out its
+minutes in the system's tables, thousands at a time; on one connection none is left.
+A response leaves in one write, head and body together, on a connection that sends
+small segments at once (`TCP_NODELAY`): a body written after its head would wait for
+the client to acknowledge the head, which a client waiting for the body puts off. A
+client that resets a connection, as a closing browser resets those it kept, ends it
+without a report. A request that is neither HTTP/1.1 nor HTTP/1.0, one with a line
+that is no header field and one whose head is longer than 128 KiB are refused before
+anybody looks at what they ask for.
 
-The listener lets up to 64 callers wait for it (`request_queue_size`), where
-`socketserver` keeps five. A browser loads the page over six connections at a
-time: a server that does not get to accept for some seconds, on a loaded
-machine, then answers late. A caller the listener does not keep is refused by
+The listener lets up to 64 callers wait for it. A browser loads the page over six
+connections at a time: a server that does not get to accept for some seconds, on a
+loaded machine, then answers late. A caller the listener does not keep is refused by
 Windows after two seconds, and a page loaded then lacks a script it needs.
 
 The static application has no listener at all: its engine runs in a worker of the
@@ -62,33 +62,37 @@ page, with the same rules for every request.
 
 ## Reproducible dependency downloads
 
-Both workflows use read-only repository tokens (only the Pages deploy job
-also holds Pages-write and OIDC tokens), disable checkout credential persistence,
-and pin actions to upstream commit SHAs. Version comments allow
-Dependabot to maintain those pins, and it checks Python and GitHub Actions
-dependencies weekly. The Lean workflow downloads the versioned
-elan Linux release archive, checks its reviewed SHA-256 before extracting or
-executing it, and uses the `lean-toolchain` version and the axiom audit.
+Both workflows use read-only repository tokens (only the Pages deploy job also holds
+Pages-write and OIDC tokens), disable checkout credential persistence, and pin
+actions to upstream commit SHAs. Version comments allow Dependabot to maintain those
+pins; weekly it checks them and Playwright, the only npm package here, whose version
+and digests `package-lock.json` pins and whose installation runs no scripts. The
+Blood compiler comes from its release archive and the Lean workflow's elan from its
+own, each compared with a reviewed SHA-256 before it is unpacked or run; Lean also
+uses the `lean-toolchain` version and the axiom audit. The compiler fetches one
+package of Blood's own, `rational`, at the commit in `package.lock`, and refuses
+contents that do not have the digest there.
 
 The static builder downloads nothing: the web app's engine is the committed file
 `engine/duplotrain.wasm`. `engine/duplotrain.json` names the compiler's version and
-the SHA-256 of the sources and of the file, and `tests/test_engine.py` fails when
-they do not belong together, or when the file answers one of the compared requests
-differently from the Python package. The module has no imports: it can reach neither the network
-nor the page.
+the SHA-256 of the sources and of the file, and `tests/web/engine.test.mjs` fails
+when they do not belong together. CI also compiles the sources again and fails when
+that gives other bytes than the committed file. The module has no imports: it can
+reach neither the network nor the page.
 
-`tests/test_build_security.py` checks the page's policy and the workflow hardening
-invariants without network access. CI builds and tests the actual bundle
-([editor.md](editor.md#checks-and-deployment)).
+`tests/web/site.test.mjs` checks the page's policy and `tests/web/workflows.test.mjs`
+the workflow hardening invariants, both without network access. CI builds and tests
+the actual bundle ([editor.md](editor.md#checks-and-deployment)).
 
 ## Editor consistency and recoverable saves
 
-Every mutating API route (including the search jobs and restore) requires an
-integer `revision` copied from the state the client actually displayed. The HTTP
-server checks it under the same session lock as the mutation. Missing, malformed or
-stale revisions receive HTTP 409 with `code: "stale_revision"` and the current
-`state`, without changing the session. The read-only state request does not
-require a revision. Non-browser JSON clients must follow this contract too.
+Every mutating API route (including the search jobs and restore) requires an integer
+`revision` copied from the state the client actually displayed. The local server
+answers one request after the other, in one thread, so nothing comes between that
+check and the change. Missing, malformed or stale revisions receive HTTP 409 with
+`code: "stale_revision"` and the current `state`, without changing the session. The
+read-only state request does not require a revision. Non-browser JSON clients must
+follow this contract too.
 
 Revisions restart at 0 in every engine process or worker, so the state also
 carries a random engine `instance`. The editor sends it with the revision, and

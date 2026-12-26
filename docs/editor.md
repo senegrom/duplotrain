@@ -1,33 +1,38 @@
 # The editor
 
-`duplotrain.editor` owns the session (the exact layout, its bounded history,
-owned pieces and stones, sandbox mode, candidates and revision) and the API
-dispatcher of the desktop version. `duplotrain.gui` is only its local HTTP host, the
-static asset routes and the launcher. The browser build runs a second engine in a
-worker, `engine/duplotrain.wasm`, which answers the same requests with the same
-bytes ([engine/README.md](../engine/README.md)). HTML, CSS and JavaScript are
-packaged source files served by both hosts: `editor.js` owns the API snapshot and the interaction state, and five
-companion deferred scripts hold derived canvas and picking geometry, project
-and backup presentation, train presentation, interactive jobs and offline controls; their load order and the
-single DOMContentLoaded initialiser are part of the tested contract, and the
-local host serves them from an explicit allowlist. The static build injects
-the worker bootstrap and stamps the bundle with the content of the engine and of
-every editor source. Local hosting security and the
+The engine owns the session (the exact layout, its bounded history, owned pieces and
+stones, sandbox mode, suggestions and revision) and answers every request
+([engine/README.md](../engine/README.md)). It has two hosts. `duplotrain gui` is a
+program with the engine compiled in: it serves the page on this computer and hands
+the page's requests to the engine. The app in the browser runs the engine in a
+worker, as the one file `engine/duplotrain.wasm`, which answers the same requests
+with the same bytes.
+
+HTML, CSS and JavaScript are source files in [`page/`](../page), the same for both
+hosts: `editor.js` owns the API snapshot and the interaction state, and five
+companion deferred scripts hold derived canvas and picking geometry, project and
+backup presentation, train presentation, interactive jobs and offline controls; their
+load order and the single DOMContentLoaded initialiser are part of the tested
+contract.
+
+The program has the page's files built in, as `desktop/page.blood`, and serves those
+and no others: `node scripts/build-page.mjs` writes them anew after a change of the
+page. The static build injects the worker bootstrap and stamps the bundle with the
+content of the engine and of every editor source. Local hosting security and the
 revision protocol are described in [security.md](security.md).
 
 ## History
 
-Every edit commits the exact layout together with the owned track and stone
-counts and the sandbox flag, so undo and redo restore all of them; layouts are
-immutable and shared between history entries. The history holds at most 200
-entries, each with a label the Undo and Redo buttons show; beyond that the
-oldest entry becomes the start, so every remaining step undoes exactly the edit
-its label names. A new edit clears redo; a no-op or rejected edit, such as
-clearing an empty layout, submitting an unchanged count or a count the session
-refuses, keeps it. Opening a project is one undoable change. A session recovered
-into an engine (autosave on a fresh engine, a worker or server restart) starts a
-new history instead: undoing it could only empty the engine, and autosave would
-then replace the recovered checkpoint. Ctrl or Cmd+Z undoes, Shift+Ctrl or Cmd+Z and Ctrl+Y redo,
+Every edit commits the exact layout together with the owned track and stone counts
+and the sandbox flag, so undo and redo restore all of them. The history holds at most
+200 entries, each with a label the Undo and Redo buttons show; beyond that the oldest
+entry becomes the start, so every remaining step undoes exactly the edit its label
+names. A new edit clears redo; a no-op or rejected edit, such as clearing an empty
+layout, submitting an unchanged count or a count the session refuses, keeps it.
+Opening a project is one undoable change. A session recovered into an engine
+(autosave on a fresh engine, a worker or server restart) starts a new history
+instead: undoing it could only empty the engine, and autosave would then replace the
+recovered checkpoint. Ctrl or Cmd+Z undoes, Shift+Ctrl or Cmd+Z and Ctrl+Y redo,
 never inside a text input. Viewport and search settings are presentation, not
 history, and history is not persisted across engine restarts.
 
@@ -125,11 +130,12 @@ canvas use direct painting.
 
 Every candidate preview the engine sends is compact: it carries `format`
 (`duplotrain-preview/1`), `base_revision`, `base_count` and `placements` with
-drawing-only widths and sampled lines, and for a road plate how far it lies past
-its connectors: the canvas paints it as long as Check layout takes it. It reuses the first `base_count` current
-placements only while their exact geometry is unchanged; otherwise `base_count`
-is zero and all geometry is included. Exact candidate layouts stay in the
-session; drawing payloads are never inputs to candidate application.
+drawing-only widths and sampled lines, and for a road plate how far it lies past its
+connectors: the canvas paints it as long as Check layout takes it. The page draws the
+first `base_count` placements of its state, which are the whole layout that was
+searched, and the preview's own after them, and only while `base_revision` is the
+state's revision. Exact candidate layouts stay in the session; drawing payloads are
+never inputs to candidate application.
 
 ## Inventory
 
@@ -142,16 +148,15 @@ reports the shortages.
 ## Check layout
 
 `/api/check` is a revision-checked, read-only report of open connectors and
-incompatible joints (two ends that meet but cannot join among them), sampled
-overlaps between non-neighbouring pieces under the solver's width, height and
-underpass rules, shortages of track and action stones against the owned
-counts, and pieces the catalogue marks provisional.
-Each finding focuses and highlights its pieces. Layouts of 128 pieces or more
-shortlist candidate pairs through the collision field's bounds index and run
-the same pair tests on that superset. At most 200 overlapping pairs are
-reported, and reaching that bound marks the check incomplete. A clean
-report is a model result at 8 mm sampling, not a physical-clearance guarantee,
-and manual layouts stay editable whatever it says.
+incompatible joints (two ends that meet but cannot join among them), sampled overlaps
+between non-neighbouring pieces under the solver's width, height and underpass rules,
+shortages of track and action stones against the owned counts, and pieces the
+catalogue marks provisional. Each finding focuses and highlights its pieces. Every
+pair of pieces is compared: the boxes around them first, and their sampled discs only
+where those come near each other. At most 200 overlapping pairs are reported, and
+reaching that bound marks the check incomplete. A clean report is a model result at 8
+mm sampling, not a physical-clearance guarantee, and manual layouts stay editable
+whatever it says.
 
 ## Autosave
 
@@ -242,25 +247,24 @@ loads its best route or counterexample into these trace controls.
 
 ## Offline installation and updates
 
-The browser-engine app offers **Make available offline** on HTTPS or localhost.
-It is opt-in; simply opening the app does not install a service worker. The build
-emits a manifest of the exact editor, engine, icon and manifest assets,
-including byte lengths and SHA-256 digests. An offline version is named by a
-digest of what that manifest serves, so a build whose served content differs
-installs as a new version even where its build stamp is unchanged (the Pages CSP
-tag, the web manifest and the icons are not part of the stamp). The engine is a
-committed file and text assets ship with LF newlines, so one commit names one
-offline version on every build host. An offline version is marked
-ready only after all resources verify and the completion marker is written. A
-download fails once no bytes arrive for a minute, not when a slow but steady
-link needs longer for the engine file. An installation cut short, by a lost
-connection or the browser's time limit for one task, keeps the files it verified
-and resumes from them, though each file must still arrive within that five-minute
-limit (the engine needs about 31 kbit/s, a third of that where the host compresses it); the page waits as long as the service
-worker reports that it is still working, and a failed installation names its
-reason. Cached
-responses preserve the build's CSP and MIME headers. Project/autosave data is
-not stored in these application-code caches.
+The browser-engine app offers **Make available offline** on HTTPS or localhost. It is
+opt-in; simply opening the app does not install a service worker. The build emits a
+manifest of the exact editor, engine, icon and manifest assets, including byte
+lengths and SHA-256 digests. An offline version is named by a digest of what that
+manifest serves, so a build whose served content differs installs as a new version
+even where its build stamp is unchanged (the Pages CSP tag, the web manifest and the
+icons are not part of the stamp). The engine is a committed file and text assets ship
+with LF newlines, so one commit names one offline version on every build host. An
+offline version is marked ready only after all resources verify and the completion
+marker is written. A download fails once no bytes arrive for a minute, not when a
+slow but steady link needs longer for the engine file. An installation cut short, by
+a lost connection or the browser's time limit for one task, keeps the files it
+verified and resumes from them, though each file must still arrive within that
+five-minute limit (the engine needs about 35 kbit/s, a third of that where the host
+compresses it); the page waits as long as the service worker reports that it is still
+working, and a failed installation names its reason. Cached responses preserve the
+build's CSP and MIME headers. Project/autosave data is not stored in these
+application-code caches.
 
 The status shows the loaded build and whether the complete corresponding version
 is available. A check says when it finds nothing newer. An update, found by a
@@ -270,48 +274,64 @@ an unsaved design. Applying it requires confirmation,
 rechecks readiness and waits for activation before reloading. Download a project
 first: an explicit reload still resets in-memory undo and search progress.
 
-A failed installation, failed digest or storage quota error does not replace an
-older verified version or delete unrelated application caches; running out of
-space deletes only the unfinished version. Versioned asset
-URLs keep old live tabs on coherent resources: activating a version keeps the
-version that was active before it and every version an open tab reports running,
-so a tab left open across several updates can still restart its engine offline;
-the other older versions, such as a waiting update that was superseded, are
-deleted. An open tab that does not answer within 1.5 seconds (a page older than
-this handshake, a suspended tab), a tab that opens meanwhile, or a reported build
-no complete version holds keeps every version for that activation. Another
-version's unfinished installation is left alone until it has made no progress
-for an hour, and then deleted.
-Browser eviction or missing entries can remove offline availability, so readiness
-is checked and installation can be repaired online. This is not a permanent
-storage guarantee or a substitute for portable project backups. The desktop local
-HTTP host remains a separate offline-capable Python program and does not install
-this browser service worker.
+A failed installation, failed digest or storage quota error does not replace an older
+verified version or delete unrelated application caches; running out of space deletes
+only the unfinished version. Versioned asset URLs keep old live tabs on coherent
+resources: activating a version keeps the version that was active before it and every
+version an open tab reports running, so a tab left open across several updates can
+still restart its engine offline; the other older versions, such as a waiting update
+that was superseded, are deleted. An open tab that does not answer within 1.5 seconds
+(a page older than this handshake, a suspended tab), a tab that opens meanwhile, or a
+reported build no complete version holds keeps every version for that activation.
+Another version's unfinished installation is left alone until it has made no progress
+for an hour, and then deleted. Browser eviction or missing entries can remove offline
+availability, so readiness is checked and installation can be repaired online. This
+is not a permanent storage guarantee or a substitute for portable project backups.
+The local editor needs no network either, being a program of its own, and does not
+install this browser service worker.
 
 ## Checks and deployment
 
-The application workflow lints, runs the node suite once, runs the Python
-suite on three interpreters (3.12 to 3.14), smoke-tests the CLI on a minimal
-install, builds the Pages bundle once as an immutable artifact, and runs the
-Chromium and WebKit browser suites against that artifact after verifying its
-digest. The deploy job
-of the same run publishes that artifact only after every gate passes on a push
-to `main` or a manual run there; it has no checkout and no build step, and
-nothing is selected across workflows. Because the Pages action selects the
-artifact by name, the deploy job first downloads it by the build job's artifact
-ID and checks the same digest: a same-name upload from any other job would carry
-a new ID, and the deploy would fail rather than publish it.
+The application workflow runs the Node tests of the page, the build scripts and the
+workflows themselves; compiles the page's engine again and compares it with the
+committed file; checks and tests both Blood packages on Linux, Windows and a Mac with
+an Apple chip, builds the program there, asks it from outside and keeps it with the
+run; builds the Pages bundle once as an immutable artifact; and runs the Chromium and
+WebKit browser suites against that artifact, after verifying its digest, and against
+the program built for Linux. The deploy job of the same run publishes that artifact
+only after every gate passes on a push to `main` or a manual run there; it has no
+checkout and no build step, and nothing is selected across workflows. Because the
+Pages action selects the artifact by name, the deploy job first downloads it by the
+build job's artifact ID and checks the same digest: a same-name upload from any other
+job would carry a new ID, and the deploy would fail rather than publish it.
 
-The offline browser tests boot the built app in a fresh profile under the
-production CSP; any page error fails them. One installs the offline version,
-stops the resource server, reloads the real engine from the cache and recovers
-the confirmed session. The other keeps a tab open while a second tab installs
-and applies three updates through the editor's own buttons, checks that the last
-activation kept the version active before it and the open tab's and deleted the
-one between them, then stops
-the server and restarts the first tab's engine from its own version. Chromium
-serves them over HTTP loopback. WebKit needs HTTPS under that policy, so its
-variants run only on the disposable GitHub-hosted runner, which installs a
-short-lived test CA by explicit opt-in (`DUPLOTRAIN_TEST_SYSTEM_CA=1`) and
-removes it afterwards; elsewhere they are skipped. `tests/browser/tls.py` and
-`tests/browser/test_path_web.py` give the details.
+The browser tests are Playwright's, for Node; any error that a page does not catch
+fails them. `both.spec.mjs` holds what must work the same on the local editor and on
+the built app. For the local editor a test starts the program itself and sets and
+reads its session over its API, as another client does.
+
+```sh
+npm ci && npx playwright install chromium webkit
+npx playwright test                       # or --project=chromium, --project=webkit
+```
+
+The program is the one built into the repository's folder, or the command line in
+`DUPLOTRAIN`. The built app is the one in the folder `DUPLOTRAIN_STATIC_DIST`;
+without it, which CI does not allow, the tests build one from the sources. They issue
+the server's certificate with `openssl`, which must be on the PATH (Git for Windows
+brings one). Where a browser or the program is missing the run fails and says what to
+do; no test is skipped for that. WebKit skips the pinch, since only Chromium can be
+sent two fingers, and the offline tests except on CI, as below.
+
+The offline browser tests boot the built app in a fresh profile under the production
+CSP. One installs the offline version, stops the resource server, reloads the real
+engine from the cache and recovers the confirmed session. The other keeps a tab open
+while a second tab installs and applies three updates through the editor's own
+buttons, checks that the last activation kept the version active before it and the
+open tab's and deleted the one between them, then stops the server and restarts the
+first tab's engine from its own version. Chromium serves them over HTTP loopback.
+WebKit needs HTTPS under that policy, so its variants run only on the disposable
+GitHub-hosted runner, which installs a short-lived test CA by explicit opt-in
+(`DUPLOTRAIN_TEST_SYSTEM_CA=1`) and removes it afterwards; elsewhere they are
+skipped. `tests/browser/tls.mjs` and `tests/browser/offline.spec.mjs` give the
+details.

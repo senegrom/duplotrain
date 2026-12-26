@@ -36,8 +36,8 @@ test("the page and its manifest name only files that there are", async () => {
   assert.ok(content("apple-touch-icon.png").equals(content("icons/duplotrain-apple-180-v1.png")));
 });
 
-for (const path of ["/icons/../editor.html", "/static/editor.html", "/editor.html", "/icons/duplotrain-app-192-v1.png/", "/ICONS/duplotrain-app-192-v1.png",
-  "/icons/duplotrain-app-192-v2.png", "/duplotrain-icon.svg", "/duplotrain-icon.svg.bak", "/pyproject.toml", "/icons/duplotrain-app-192-v1.png/..", "/icons/", "/icons",
+for (const path of ["/icons/../editor.html", "/page/editor.html", "/editor.html", "/icons/duplotrain-app-192-v1.png/", "/ICONS/duplotrain-app-192-v1.png",
+  "/icons/duplotrain-app-192-v2.png", "/duplotrain-icon.svg", "/duplotrain-icon.svg.bak", "/package.json", "/icons/duplotrain-app-192-v1.png/..", "/icons/", "/icons",
   "/%65ditor.js", "/?page", "/index.html?page", "/api/state", "editor.js", "//editor.js", "/caf\xc3\xa9"])
   test(`nothing else is: ${JSON.stringify(path)}`, async () => {
     const answer = await get(path);

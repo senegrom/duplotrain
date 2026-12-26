@@ -1,6 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: "pip"
+  # Playwright, which package.json pins for the browser tests.
+  - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
