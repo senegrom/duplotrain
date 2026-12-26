@@ -45,8 +45,8 @@ jobs:
           BLOOD_WASM_LD: /usr/bin/wasm-ld-21
       - run: git diff --exit-code --stat engine
   program:
-    # Both packages are checked and tested, and the program built, on all three systems. It is kept with the
-    # run: the browser tests take the one for Linux.
+    # Both packages are checked and tested, and the program built, on all three systems. The browser tests take
+    # the one for Linux; those for people come from programs.yml.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -80,15 +80,11 @@ jobs:
           PROGRAM: ${{ matrix.program }}
       - run: node --test "tests/desktop/*.test.mjs" # asks the program from outside
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
         with:
-          name: duplotrain-${{ matrix.system }}
-          # With the licences of what is compiled into it.
-          path: |
-            ${{ matrix.program }}
-            LICENSE
-            engine/LICENSE-blood.txt
-            desktop/LICENSE-dejavu.txt
-            desktop/LICENSE-terminal.txt
+          name: program-for-the-browser-tests
+          path: duplotrain
+          retention-days: 1
           if-no-files-found: error
   build:
     # A read-only job builds one artifact at this run's exact checkout. Both
@@ -154,7 +150,7 @@ jobs:
           tar --extract --file tested-bundle/artifact.tar --directory webapp/dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: duplotrain-linux-x86_64
+          name: program-for-the-browser-tests
           path: program
       - run: chmod +x program/duplotrain # an artifact keeps no permissions
       - run: npx playwright test --project=${{ matrix.browser }}

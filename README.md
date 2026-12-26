@@ -1,9 +1,9 @@
 # duplotrain
 
 Model LEGO® DUPLO® train track and find every layout that **loops nicely** — given
-the pieces you actually own. It is a program for the command line ([build
-it](#build--use)) with a track editor of its own; the editor also runs [in the
-browser](https://senegrom.github.io/duplotrain/), with nothing to install.
+the pieces you actually own. It is a program for the command line ([get
+it](#download-build--use)) with a track editor of its own; the editor also runs [in
+the browser](https://senegrom.github.io/duplotrain/), with nothing to install.
 
 ## The state law
 
@@ -129,14 +129,17 @@ arc chords (`{"chord": {"radius": 256, "degrees": 30}}`, a multiple of 30
 degrees). A file is not trusted: [what it may
 hold](docs/search-correctness.md#catalogue-files-have-limits).
 
-## Build & use
+## Download, build & use
 
-`duplotrain` is one file that needs nothing installed beside it, written in
-[Blood](https://blood-lang.org). [Version
+`duplotrain` is one file that needs nothing installed beside it. The [release
+page](https://github.com/senegrom/duplotrain/releases/latest) has it ready-made for
+Windows, Linux and macOS, and says how to start it on each.
+
+It is written in [Blood](https://blood-lang.org). To build it yourself, take [version
 0.0.21](https://github.com/anomalyco/blood/releases/tag/v0.0.21) of the compiler,
 which [needs](https://github.com/anomalyco/blood/blob/v0.0.21/README.md) Clang 16 or
-later, and on Windows Visual Studio's C++ Build Tools as well, builds it in the
-repository's folder:
+later, and on Windows Visual Studio's C++ Build Tools as well. In the repository's
+folder:
 
 ```
 blood pkg fetch
@@ -144,11 +147,7 @@ blood build duplotrain.main --release -o duplotrain
 ```
 
 The first line fetches the one package of Blood's that `package.lock` names; once on
-a computer is enough. On Windows write `-o duplotrain.exe`. CI builds it for Linux
-(x86-64), Windows and macOS (arm64) as well: whoever is signed in to GitHub finds the
-three programs among the artifacts of any recent run of the [application
-checks](https://github.com/senegrom/duplotrain/actions/workflows/app-check.yml) (they
-come without their permission to run: `chmod +x duplotrain`).
+a computer is enough. On Windows write `-o duplotrain.exe`.
 
 ```
 duplotrain pieces                                        # the catalogue
