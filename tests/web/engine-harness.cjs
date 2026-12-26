@@ -37,7 +37,6 @@ function open(module) {
   const session = lend(encoder.encode("00c0ffee00c0ffee"), (at, n) => engine.open_session(at, n, 32));
   return {
     pass(seconds) { now += seconds * 1000; },
-    size() { return engine.memory.buffer.byteLength; },
     ask(path, body) {
       const length = lend(encoder.encode(path), (p, pathLength) => lend(encoder.encode(body), (b, bodyLength) =>
         engine.dispatch(session, now, p, pathLength, b, bodyLength) >>> 0));
@@ -123,7 +122,7 @@ function write(more) {
   console.log(`${sessions.length} sessions`);
 }
 
-module.exports = {ENGINE, difference, load, open, read};
+module.exports = {ENGINE, difference, load, read};
 if (require.main === module) {
   if (process.argv[2] === "--write") write(process.argv[3]);
   else if (process.argv[2]) compare(process.argv[2], process.argv[3]);
