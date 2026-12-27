@@ -35,4 +35,5 @@ What is worth knowing before a change:
   a user can type or load may lead there.
 
 The letters in pictures are from the font DejaVu Sans; its licence is in
-`LICENSE-dejavu.txt`.
+`LICENSE-dejavu.txt`. How outlines are painted follows the library Anti-Grain Geometry,
+whose notice is in `LICENSE-agg.txt`.

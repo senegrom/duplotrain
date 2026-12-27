@@ -62,16 +62,20 @@ page, with the same rules for every request.
 
 ## Reproducible dependency downloads
 
-Both workflows use read-only repository tokens (only the Pages deploy job also holds
-Pages-write and OIDC tokens), disable checkout credential persistence, and pin
-actions to upstream commit SHAs. Version comments allow Dependabot to maintain those
+All workflows use read-only repository tokens, disable checkout credential
+persistence, and pin actions to upstream commit SHAs. Two jobs hold more: the Pages
+deploy job Pages-write and OIDC tokens, and the job that publishes a release, which
+runs for a version tag only, the right to write to the repository. Neither checks out
+or runs anything of it. Version comments allow Dependabot to maintain those
 pins; weekly it checks them and Playwright, the only npm package here, whose version
 and digests `package-lock.json` pins and whose installation runs no scripts. The
 Blood compiler comes from its release archive and the Lean workflow's elan from its
 own, each compared with a reviewed SHA-256 before it is unpacked or run; Lean also
 uses the `lean-toolchain` version and the axiom audit. The compiler fetches one
 package of Blood's own, `rational`, at the commit in `package.lock`, and refuses
-contents that do not have the digest there.
+contents that do not have the digest there. The C library that becomes part of the
+ready-made program for Linux is not pinned: it is `musl-dev` as the runner's Ubuntu
+has it, which `apt` checks against Ubuntu's signatures.
 
 The static builder downloads nothing: the web app's engine is the committed file
 `engine/duplotrain.wasm`. `engine/duplotrain.json` names the compiler's version and

@@ -6,5 +6,6 @@ Package {
         Dep { name: "duplo", source: .Path { path: "../engine" } }
         Dep { name: "rational", source: .Blood }
     ]
-    ffi: Ffi { symbols: ["GetStdHandle", "GetConsoleScreenBufferInfo"] }
+    // The C runtime of Visual C++ becomes part of the program: not every Windows has its DLL.
+    ffi: Ffi { symbols: ["GetStdHandle", "GetConsoleScreenBufferInfo"], windows: Link { libs: ["libvcruntime"] } }
 }

@@ -295,15 +295,27 @@ install this browser service worker.
 The application workflow runs the Node tests of the page, the build scripts and the
 workflows themselves; compiles the page's engine again and compares it with the
 committed file; checks and tests both Blood packages on Linux, Windows and a Mac with
-an Apple chip, builds the program there, asks it from outside and keeps it with the
-run; builds the Pages bundle once as an immutable artifact; and runs the Chromium and
-WebKit browser suites against that artifact, after verifying its digest, and against
-the program built for Linux. The deploy job of the same run publishes that artifact
+an Apple chip, builds the program there and asks it from outside; builds the Pages
+bundle once as an immutable artifact; and runs the Chromium and WebKit browser suites
+against that artifact, after verifying its digest, and against the program built for
+Linux. The deploy job of the same run publishes that artifact
 only after every gate passes on a push to `main` or a manual run there; it has no
 checkout and no build step, and nothing is selected across workflows. Because the
 Pages action selects the artifact by name, the deploy job first downloads it by the
 build job's artifact ID and checks the same digest: a same-name upload from any other
 job would carry a new ID, and the deploy would fail rather than publish it.
+
+The ready-made programs on the release page come from a workflow of their own,
+`programs.yml`. It builds the program for Windows, Linux and both kinds of Mac, so
+that each needs nothing of the computer it runs on, tries every one of them on a
+machine that did not build it, and publishes them when a version tag is pushed. For a
+new version write its number into `desktop/package.blood` and into `VERSION` in
+`desktop/commandline.blood` (a test compares the two), and start the workflow by hand
+on `main`: then it builds and tries, but publishes nothing. Then push an annotated tag
+such as `v0.2.0`, made with `git tag -a v0.2.0 -F notes.md`, whose message is a title,
+an empty line and the release's text; Git leaves out its lines that begin with `#`. If
+the tag names another version than the program does, is not annotated or has no text,
+nothing is published.
 
 The browser tests are Playwright's, for Node; any error that a page does not catch
 fails them. `both.spec.mjs` holds what must work the same on the local editor and on

@@ -1,0 +1,188 @@
+name: Ready-made programs
+# Builds the program for every system and tries each one on another machine. For a tag such as v0.2.0 it
+# publishes them as a release, with the tag's message as its text; otherwise it only builds and tries.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/programs.yml'
+      - '.github/actions/setup-blood/**'
+      - '**/package.blood'
+      - '**/LICENSE*'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: programs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: windows-x86_64, os: windows-latest, target: windows-x64}
+          # With a C library of its own, so that an older Linux will do.
+          - {system: linux-x86_64, os: ubuntu-26.04, target: x86_64-unknown-linux-musl}
+          - {system: macos-arm64, os: macos-26, target: macos-arm64}
+          # Blood does not run on Intel Macs, but builds programs for them.
+          - {system: macos-x86_64, os: macos-26, target: macos-x64}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Take the C library that needs no AVX2
+        # By itself this Ubuntu takes the one for newer processors (amd64v3).
+        if: runner.os == 'Linux'
+        run: |
+          sudo sed -i '/Architecture-Variants/d' /etc/apt/apt.conf.d/*
+          sudo apt-get update -q && sudo apt-get install -qy musl-dev
+      - name: Lead three calls of Blood's library to their present versions
+        # Intel Macs have every call for facts about files twice. By their plain names they give a record of old
+        # times, and whether a folder is taken for one is a matter of luck.
+        if: matrix.system == 'macos-x86_64'
+        run: |
+          for call in lstat fstat fstatat; do
+            printf '.globl _%s\n_%s: jmp _%s$INODE64\n' $call $call $call
+          done | clang -arch x86_64 -x assembler -c - -o "$RUNNER_TEMP/calls.o"
+          ar -rcs "$RUNNER_TEMP/libcalls.a" "$RUNNER_TEMP/calls.o"
+          sed -i '' 's/windows: Link/macos: Link { libs: ["calls"] }, windows: Link/' desktop/package.blood
+          echo "LIBRARY_PATH=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Build the program
+        run: |
+          folder=duplotrain-$SYSTEM program=duplotrain
+          if [ "$RUNNER_OS" = Windows ]; then program=duplotrain.exe; fi
+          # For every processor with SSE4.2, not only for those with AVX2.
+          case "$SYSTEM" in *x86_64) export BLOOD_CPU=x86-64-v2 ;; esac
+          mkdir "$folder"
+          # Without --lto full Apple's linker does not take the program for Intel Macs.
+          blood build duplotrain.main --release --lto full --target "$TARGET" -o "$folder/$program"
+          if [ "$SYSTEM" = macos-x86_64 ]; then
+            libraries=$(xcrun --show-sdk-path)/usr/lib
+            twice=$(grep -rhoE '_[A-Za-z0-9_]+\$INODE64' "$libraries/system" "$libraries/libSystem.B.tbd" | sed 's/\$INODE64//' | sort -u)
+            [ -n "$twice" ]
+            if nm -u "$folder/$program" | tr -d ' ' | grep -Fx "$twice"; then
+              echo "::error::the program makes calls that give records of old times on Intel Macs"; exit 1
+            fi
+          fi
+        env:
+          TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+      - name: Pack it with the licences of all that is compiled in, and a word on how it starts
+        run: |
+          folder=duplotrain-$SYSTEM
+          version=$(sed -n 's/^ *version: "\([^"]*\)".*/\1/p' desktop/package.blood)
+          [ -n "$version" ]
+          sed "s/VERSION/$version/" scripts/package-readme.txt > "$folder/README.txt"
+          cp LICENSE "$folder/LICENSE.txt"
+          cp engine/LICENSE-* desktop/LICENSE-* "$folder"
+          # What Blood's library has from others stands in the compiler's archive, where the files have other names.
+          notices=$(find "$RUNNER_TEMP/blood" -maxdepth 2 -name THIRD-PARTY-NOTICES.md)
+          sed -e 's/\[LICENSE\](LICENSE)/[LICENSE-blood.txt](LICENSE-blood.txt)/' \
+            -e 's/\[UNICODE-LICENSE.txt\](UNICODE-LICENSE.txt)/[LICENSE-unicode.txt](LICENSE-unicode.txt)/' "$notices" > "$folder/LICENSE-blood-others.md"
+          cp "${notices%/*}/UNICODE-LICENSE.txt" "$folder/LICENSE-unicode.txt"
+          case "$RUNNER_OS" in
+            Windows)
+              # To be double-clicked. Explorer unpacks an archive into a folder of its name, so this one has none.
+              printf '@"%%~dp0duplotrain.exe" gui\r\n@pause\r\n' > "$folder/start-editor.cmd"
+              (cd "$folder" && 7z a "../$folder.zip" .) ;;
+            Linux)
+              cp /usr/share/doc/musl-dev/copyright "$folder/LICENSE-musl.txt"
+              tar --owner=0 --group=0 --numeric-owner -czf "$folder.tar.gz" "$folder" ;;
+            macOS) tar --uid 0 --gid 0 --numeric-owner -czf "$folder.tar.gz" "$folder" ;;
+          esac
+          ls -l "$folder" "$folder".*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duplotrain-${{ matrix.system }}
+          path: duplotrain-${{ matrix.system }}.*
+          if-no-files-found: error
+  try:
+    # As whoever downloads it: on a machine that did not build it, an older one where there is one.
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: windows-x86_64, os: windows-2022, program: duplotrain.exe}
+          - {system: linux-x86_64, os: ubuntu-22.04, program: duplotrain}
+          - {system: macos-arm64, os: macos-15, program: duplotrain}
+          - {system: macos-x86_64, os: macos-15-intel, program: duplotrain}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DUPLOTRAIN: duplotrain-${{ matrix.system }}/${{ matrix.program }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: duplotrain-${{ matrix.system }}
+      - name: Unpack it, and ask it for its version
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "-o${DUPLOTRAIN%/*}" duplotrain-*.zip; else tar -xzf duplotrain-*.tar.gz; fi
+          version=$("$DUPLOTRAIN" --version)
+          echo "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then [ "$version" = "duplotrain, version ${GITHUB_REF_NAME#v}" ]; fi
+      - run: DUPLOTRAIN="\"$(pwd -W 2> /dev/null || pwd)/$DUPLOTRAIN\"" node --test "tests/desktop/*.test.mjs"
+      - name: Use it on a processor without AVX2, which this machine has
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy qemu-user
+          qemu-x86_64 -cpu Nehalem "$DUPLOTRAIN" solve --curve 12 -o old
+      - name: Open the editor as a double click does
+        if: runner.os == 'Windows'
+        run: |
+          (cd "${DUPLOTRAIN%/*}" && BROWSER=curl.exe cmd //c start-editor.cmd < /dev/null &)
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8137/ | grep '<title>'
+          taskkill //F //IM duplotrain.exe
+      - name: Use it on a Windows without Visual C++'s DLL, which this machine has
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Service docker # which does not always run by itself
+          docker run --rm -v "$PWD\duplotrain-windows-x86_64:C:\app" mcr.microsoft.com/windows/servercore:ltsc2022 `
+            cmd /c "if exist C:\Windows\System32\vcruntime140.dll (exit 1) else C:\app\duplotrain.exe solve --curve 12 -o C:\out"
+  publish:
+    # It builds nothing, and runs nothing of what the other jobs hand over.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: try
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: duplotrain-*
+          merge-multiple: true
+      - name: Publish them under the tag, with its message
+        run: |
+          set -euo pipefail
+          [ "$(ls duplotrain-* | wc -l)" = 4 ]
+          sha256sum duplotrain-* > SHA256SUMS.txt
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag" --jq .message > message.md
+          # A title, an empty line and the text, which says how the program starts: nothing goes out without it.
+          [[ -z $(sed -n 2p message.md) && -n $(sed -n 3p message.md) ]]
+          tail -n +3 message.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "duplotrain ${GITHUB_REF_NAME#v}" --notes-file notes.md duplotrain-* SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}

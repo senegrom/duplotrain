@@ -1,0 +1,11 @@
+Pictures are painted after the library Anti-Grain Geometry (desktop/pixels.blood): how much of a pixel an outline covers, and how
+far the corners of a line may reach. The code is written anew in Blood. This is the notice of that library.
+
+Anti-Grain Geometry - Version 2.4
+Copyright (C) 2002-2005 Maxim Shemanarev (http://www.antigrain.com)
+
+Permission to copy, use, modify, sell and distribute this software
+is granted provided this copyright notice appears in all copies.
+This software is provided "as is" without express or implied
+warranty, and with no claim as to its suitability for any purpose.
+

@@ -215,6 +215,9 @@ test "the tables say no where nothing leads home, once they have been paid for" 
     // Nothing may be spent: the answer is maybe.
     let poor = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 0.0, 0, [])
     assert poor.ask(Spot { a: 1000000000, ..ORIGIN }, 1, .None, 0) && !poor.is_decided()
+    // A layer may cost all that is left, but no more.
+    let layers = Layers.new<Spot>(ORIGIN, [Spot { a: 2560, ..ORIGIN }, Spot { d: 2560, ..ORIGIN }])
+    assert layers.extend(1, 1) == 0 && layers.len() == 1 && layers.extend(1, 2) == 2 && layers.len() == 2
     // Play counts as the crow flies: 5 mm from the end of the straight, 3 along and 4 across.
     let play = Reach.new<Spot, Spot, Span>(straight, grid_zeros(), ORIGIN, 5.0, 100000, [])
     let beside = grid_place(Pose.of(place_in("-131", "-4", "0"))).get()?

@@ -98,7 +98,7 @@ test "a new change ends what could be done again, a refused one and one that cha
     p.ask("state", "")
     assert p.saved() == before
     p.ask("attach", "\"piece\":\"curve\",\"entry\":0,\"at\":[0,1]")
-    assert p.revision == revision + 1 && p.session.future.len() == 0
+    assert p.revision == revision + 1 && p.session.future.len() == 0 && p.session.undone.len() == 0
     // Nothing on the floor to clear: nothing happens.
     let empty = Page.new()
     empty.ask("clear", "")
