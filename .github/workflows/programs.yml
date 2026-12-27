@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - {system: windows-x86_64, os: windows-latest, target: windows-x64}
-          # With a C library of its own, so that it runs on every Linux.
+          # With a C library of its own, so that an older Linux will do.
           - {system: linux-x86_64, os: ubuntu-26.04, target: x86_64-unknown-linux-musl}
           - {system: macos-arm64, os: macos-26, target: macos-arm64}
           # Blood does not run on Intel Macs, but builds programs for them.
@@ -40,8 +40,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-blood
-      - name: Take the C library for every PC
-        # By itself this Ubuntu takes the one for processors with AVX2 (amd64v3).
+      - name: Take the C library that needs no AVX2
+        # By itself this Ubuntu takes the one for newer processors (amd64v3).
         if: runner.os == 'Linux'
         run: |
           sudo sed -i '/Architecture-Variants/d' /etc/apt/apt.conf.d/*
